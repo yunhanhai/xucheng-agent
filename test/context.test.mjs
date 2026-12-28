@@ -51,6 +51,27 @@ test('交接预算不足时压缩旧进度和命令输出，保留任务、用�
   assert.ok(output.startsWith('…') && output.endsWith('期望 36') && output.isWellFormed())
 })
 
+test('搜索结果过长时逐步精简命中片段，给必要文件和上次失败的命令输出留空间', () => {
+  const input = {
+    code: { contents: [{ path: 'a.mjs', text: 'export const price = 120' }], search: {
+      query: 'price', matches: Array.from({ length: 20 }, (_, i) => ({ path: 'a.mjs', line: i + 1, text: 'price'.repeat(60) }))
+    } },
+    lastRealTest: { id: 'first', passed: false, exitCode: 1, output: 'expected 125, actual 120' }
+  }
+  for (const limit of [384, 160]) {
+    const packed = fitContext([system, handoff(input)], limit)
+    const actual = JSON.parse(packed.messages.at(-1).content)
+    assert.ok(packed.tokens <= limit)
+    assert.equal(actual.code.search.truncated, true)
+    const hits = actual.code.search.matches
+    assert.deepEqual(hits[0], { path: 'a.mjs', line: 1 })
+    if (limit === 384) assert.equal(hits.length, 20)
+    else assert.ok(hits.length < 20)
+    assert.deepEqual(actual.code.contents, input.code.contents)
+    assert.deepEqual(actual.lastRealTest, input.lastRealTest)
+  }
+})
+
 test('必要文件本身超出预算时等待人调整，避免无限换会话或截断后发送', () => {
   const messages = [system, handoff({ code: { contents: [{ path: 'calc.mjs', text: 'a'.repeat(3000) }] } })]
   assert.throws(() => fitContext(messages, 512), error => {
@@ -80,10 +101,12 @@ test('Chat 仅在成功返回有效用量时调用回调，缺失和错误用量
   assert.deepEqual(measured, [1244])
 })
 
-test('Codex 取最近一次上下文用量，单轮临时会话兼容只给出总量的通知', () => {
+test('Codex 取最近一次上下文用量，续接线程不把跨轮总量当作本轮上下文', () => {
   const last = { totalTokens: 123, cachedInputTokens: 20 }, total = { totalTokens: 456 }
   assert.equal(codexTokenCount({ last, total }), 123)
   assert.equal(codexTokenCount({ total }), 456)
+  assert.equal(codexTokenCount({ total }, true), undefined)
+  assert.equal(codexTokenCount({ last, total }, true), 123)
   assert.equal(codexTokenCount({ last: { totalTokens: 0 }, total }), 456)
   assert.equal(codexTokenCount({ total: { totalTokens: -1 } }), undefined)
   assert.equal(codexTokenCount(null), undefined)

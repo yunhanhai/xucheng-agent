@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { digest, git, regularPath } from './code-workspace.mjs'
 
@@ -7,6 +7,7 @@ const maxFile = 128 * 1024
 async function fileValue(root, name) {
   const path = await regularPath(root, name)
   try {
+    if ((await stat(path)).size > maxFile) throw new Error('文件超过 128 KiB：' + name)
     const bytes = await readFile(path)
     if (bytes.length > maxFile || bytes.includes(0)) throw new Error('文件超过 128 KiB 或含二进制内容：' + name)
     const text = new TextDecoder('utf8', { fatal: true }).decode(bytes)
@@ -15,6 +16,31 @@ async function fileValue(root, name) {
     if (error.code !== 'ENOENT') throw error
     return { path: name, sha256: null, text: null }
   }
+}
+
+// Ask Git for names only. Apply the same file checks as readFiles before returning any text.
+export async function searchCode(root, query, signal) {
+  const found = await git(root, ['grep', '--untracked', '--no-textconv', '-Ilz', '-F', '-e', query, '--'], { signal })
+  const paths = found.toString().split('\0').filter(Boolean)
+  const result = { query, matches: [], skipped: 0, truncated: paths.length > 32 }
+  for (const path of paths.slice(0, 32)) {
+    signal.throwIfAborted()
+    let file
+    try { file = await fileValue(root, path) }
+    catch { result.skipped++; continue }
+    if (file.text === null) continue
+    for (const [index, line] of file.text.split(/\r?\n/).entries()) {
+      const at = line.indexOf(query)
+      if (at < 0) continue
+      if (result.matches.length === 20) {
+        result.truncated = true
+        return result
+      }
+      const start = Math.max(0, at - 60)
+      result.matches.push({ path, line: index + 1, text: line.slice(start, start + 300).toWellFormed() })
+    }
+  }
+  return result
 }
 
 export async function codeContext(goal) {
@@ -32,6 +58,12 @@ export function codeActions(raw) {
   const data = JSON.parse(raw)
   const reads = data.readFiles ?? []
   const edits = data.edits ?? []
+  const search = data.search
+  if (search != null && (data.status !== 'working' || typeof search !== 'string' || !search.trim() ||
+      search.length > 200 || /[\r\n\0]/.test(search))) {
+    throw new Error('请用 working 和 search 提供 1 至 200 个字符的单行检索文本。')
+  }
+  if (search && edits.length) throw new Error('请先搜索并查看当前代码，再提交修改。')
   if (!Array.isArray(reads) || reads.length > 16 || reads.some(x => typeof x !== 'string') ||
       !Array.isArray(edits) || edits.length > 16 || new Set(edits.map(x => x?.path)).size !== edits.length) {
     throw new Error('每轮最多读取或修改 16 个不同文件。')
@@ -46,7 +78,7 @@ export function codeActions(raw) {
     if (edit.text === null && edit.beforeSha256 === null) throw new Error('删除文件必须提供已有内容的 SHA-256。')
   }
   if (data.status === 'done' && reads.length) throw new Error('请先读取所需文件，再报告完成。')
-  return { reads, edits, runTest: data.status === 'working' && data.runTest === true }
+  return { reads, edits, search, runTest: data.status === 'working' && data.runTest === true }
 }
 
 export async function validateEdits(goal, edits) {

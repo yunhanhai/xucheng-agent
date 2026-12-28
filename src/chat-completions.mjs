@@ -43,9 +43,11 @@ function scrub(text, key) {
 }
 
 // The adapter makes one stateless request. The daemon owns the conversation and retry policy.
-export async function chatCompletion(connection, messages, signal, onUsage) {
+export async function chatCompletion(connection, messages, signal, onUsage, { onDispatch } = {}) {
   const deadline = AbortSignal.timeout(120000)
   let response, body
+  signal.throwIfAborted()
+  onDispatch?.()
   try {
     response = await fetch(connection.baseUrl + '/chat/completions', {
       method: 'POST', redirect: 'manual', signal: AbortSignal.any([signal, deadline]),

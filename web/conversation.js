@@ -112,21 +112,33 @@ function checkLine(g, check) {
 }
 
 function assistant(g, step, index, check) {
-  const { result, at } = step
+  const { result, at, native, search } = step
+  const guard = step.input.guard
+  const round = guard ? `<span class="round-count">第 ${esc(guard.round)} / ${esc(guard.rounds)} 轮</span>` : ''
   const reads = step.readFiles || step.input.code?.contents?.filter(file => file.text !== null && file.path !== 'AGENTS.md').map(file => file.path) || []
   const actions = []
+  if (native?.mode === 'rebuilt') actions.push(operation('rotate-ccw', '已从本段检查点恢复上下文'))
   if (reads.length) actions.push(operation('file-text', '读取 ' + reads.join('、')))
+  if (search) actions.push(operation('search', `搜索「${search.query}」 · ${search.count} 处${search.truncated ? '（部分）' : ''}`))
   for (const path of step.editedFiles || []) actions.push(operation('file-pen-line', '编辑 ' + path, 'files', '', '', path))
   if (check) actions.push(checkLine(g, check))
   const text = result.answer || result.summary
-  const progress = result.status === 'working' && !check && !step.editedFiles?.length
+  const progress = result.status === 'working' && !check && !search && !step.editedFiles?.length
+  const details = [result.answer && result.summary !== result.answer && result.summary, result.evidence].filter(Boolean)
+  if (search?.locations?.length) details.push('匹配位置\n' + search.locations.join('\n'))
+  if (search?.skipped) details.push(`搜索跳过了 ${search.skipped} 个无法读取的文件。`)
+  if (native) {
+    const mode = { started: '新建', resumed: '续接', rebuilt: '重建' }[native.mode]
+    details.push(`Codex 线程（${mode}） ${native.threadId}`, `原生轮次 ${native.turnId}`)
+    if (native.rebuildReason) details.push(native.rebuildReason)
+  }
   return `<article class="assistant-message" aria-label="续程 Agent" ${progress ? 'data-progress' : ''}>
-    <div class="byline"><img src="icon.png" alt="">续程${timestamp(at)}</div>
+    <div class="byline"><img src="icon.png" alt="">续程${timestamp(at)}${round}</div>
     ${actions.length ? `<div class="operations">${actions.join('')}</div>` : ''}
     <div class="reply">${markdown.render(text)}</div>
     ${result.status === 'blocked' && result.next ? `<p class="prose">${esc(result.next)}</p>` : ''}
     <div class="message-controls"><button type="button" data-action="copy" data-step="${index}" aria-label="复制回复" title="复制回复">${icon('copy')}</button>
-    ${result.evidence || result.answer && result.summary !== result.answer ? `<details data-detail="${index}"><summary>执行详情</summary><p class="prose">${esc([result.answer && result.summary, result.evidence].filter(Boolean).join('\n'))}</p></details>` : ''}</div>
+    ${details.length ? `<details data-detail="${index}"><summary>执行详情</summary><p class="prose">${esc(details.join('\n'))}</p></details>` : ''}</div>
   </article>`
 }
 
@@ -188,6 +200,7 @@ export function conversationParts(g) {
     pending.length = 0
     if (event.step) {
       part.replies++
+      if (event.step.input?.handoff) part.transfer = event.step.input
       part.session = event.step.input?.session
       part.task = event.step.input?.plan?.task
       part.usage = event.step.usage
@@ -290,6 +303,26 @@ const reasons = {
   '服务要求更换会话': '服务要求切换', '用户已核对中断的请求': '中断核对后继续'
 }
 
+function handoffDetails(g, part) {
+  const { handoff, lastRealTest } = part.transfer
+  const { number, turns, rounds, requests, summary, noteCount, editedFiles, lastTestMatches, next } = handoff
+  const count = requests == null ? '' : ` · ${requests} 次请求`
+  const rows = []
+  if (summary) rows.push(['上次进度', summary])
+  if (noteCount) rows.push(['最近追问', g.notes[noteCount - 1].text])
+  if (editedFiles.length) rows.push(['最近编辑', editedFiles.join('、')])
+  if (lastRealTest) {
+    const result = lastRealTest.passed ? '通过' : lastRealTest.reason === 'cancelled' ? '中断' : '失败'
+    const match = lastTestMatches == null ? '' : lastTestMatches ? ' · 接手时文件一致' : ' · 文件已有变化'
+    rows.push(['上次验收', `${commandLabel(g.testCmd)} · ${result}${match}`])
+  }
+  rows.push(['接下来', next])
+  return `<details class="handoff" data-detail="handoff-${esc(part.id)}">
+    <summary>交接记录<span>${esc(`来自第 ${number} 段 · ${turns} / ${rounds} 轮${count}`)}</span>${icon('chevron-down')}</summary>
+    <dl>${rows.map(([key, value]) => `<dt>${key}</dt><dd>${esc(value)}</dd>`).join('')}</dl>
+  </details>`
+}
+
 export function conversation(log, g, parts) {
   // Keep the same message nodes, text selection and open reports when the first handoff occurs.
   for (const part of parts) {
@@ -335,6 +368,9 @@ export function conversation(log, g, parts) {
       const errorOnly = !part.replies && part.events.some(event => event.error)
       button.querySelector('.reply-count').textContent = errorOnly ? '执行记录' : part.replies ? part.replies + ' 条回复' : '等待回复'
       section.querySelector('.session-body').hidden = !open
+      if (part.transfer && !section.querySelector('.handoff')) {
+        section.querySelector('h2').insertAdjacentHTML('afterend', handoffDetails(g, part))
+      }
     }
     renderEvents(section.querySelector('.session-body'), part.events)
     if (part.replies >= 6) showProgress(section, g.id, part.id, initial)

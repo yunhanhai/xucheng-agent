@@ -14,7 +14,7 @@ const summarizing = '你是负责最终交付的主会话。所有子任务均�
 
 const codeInstructions = {
   planning: '每个子任务只能按需运行用户预设的 testCmd。整体验收由后台在汇总完成后统一执行，计划中不要单独分配运行命令或等待系统测试的任务。',
-  executing: '项目整体验收在主会话汇总后自动运行。若本项需要先运行配置命令，必须在 JSON 顶层返回 "status":"working","runTest":true，后台执行 testCmd，下一轮 lastRealTest 给出退出码和输出。文字说明不会触发测试。已有结果满足要求时直接返回 done，避免重复调用。',
+  executing: '整体验收在主会话汇总后运行。若本项要求提前测试，请调用 runTest。已有结果满足要求时直接返回 done。',
   summarizing: '后台在本次 done 后执行整体验收，失败由专门的子任务修复。请直接汇总已知成果，不要等待命令返回。'
 }
 

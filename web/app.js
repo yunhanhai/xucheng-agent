@@ -495,9 +495,10 @@ function projectForm() {
 }
 
 function guardForm(g) {
-  openForm('调整会话守护', `<p class="guard-current">最新会话 · ${guardText(g)}</p>
+  const requests = g.session.requests == null ? '' : ` · 已发起 ${g.session.requests} 次请求`
+  openForm('调整会话守护', `<p class="guard-current">第 ${g.session.number} 段 · ${guardText(g)}${requests}</p>
     ${guardFields(g)}
-    <p class="guard-help">保存后从下一轮生效。优先使用模型报告的 token 数，缺少用量时按文本估算。</p>`, '保存设置', async data => {
+    <p class="guard-help">保存后从下一轮生效。网络重试会增加请求次数。上下文优先采用服务用量，缺少时按文本估算。</p>`, '保存设置', async data => {
     await api.invoke({ command: 'guards', id: g.id, rounds: Number(data.get('rounds')), contextTokens: Number(data.get('contextTokens')) })
     toast('守护设置已保存，从下一轮生效。')
   })

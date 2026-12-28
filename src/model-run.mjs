@@ -15,9 +15,12 @@ const system = '你是续程 Agent 的文本执行器。每轮推进用户目标
 const codeSystem = '你是续程 Agent 的代码执行器，在目标专属 Git 工作树里推进用户目标。' +
   '遵守工作区 AGENTS.md，先核对已有文件、改动与实际测试记录，按事实更新累计进展。' +
   '只输出 JSON，含 status（working/done/blocked）、summary、next、evidence；done 还需 answer 说明改动。' +
-  'code.files 是可用路径。需要读文件时返回 readFiles 字符串数组（最多16项），下一轮 code.contents 给出 UTF-8 文本和 SHA-256。'
+  '工具放在 JSON 顶层。code.files 列出前 1000 个项目文件。用 working 和 search 字符串按原文查找，下一轮 code.search 给出匹配路径、行号和片段。' +
+  '读取用 working 和 readFiles 字符串数组（最多16项），下一轮 code.contents 给出 UTF-8 文本和 SHA-256。需要连用时直接请求下一步工具。'
 const editing = '修改用 edits 数组（最多16项），每项含 path、beforeSha256、text。先读后改，摘要必须匹配；新增文件摘要为 null，删除文件 text 为 null。' +
-  '文件上限128KiB。不要覆盖用户中途编辑。先读取子目录的 AGENTS.md 再修改其中代码。'
+  '文件上限128KiB。不要覆盖用户中途编辑。先读取子目录的 AGENTS.md 再修改其中代码。' +
+  '要在交付前测试，返回 "status":"working","runTest":true。后台在本轮编辑后运行预设 testCmd，下轮 lastRealTest 返回退出码和输出。' +
+  'code.lastTestMatches 为 false 时文件已经变化。只能按已收到的报告陈述测试结果，差异格式检查不验证代码行为。'
 
 function instructions(goal) {
   let prompt = system
@@ -27,11 +30,12 @@ function instructions(goal) {
     if (!goal.plan) prompt += '完成修改时返回 done，后台运行 testCmd，真实失败会出现在 lastRealTest，继续修正直到通过。'
   }
   if (goal.plan) prompt += planInstructions(goal.plan.stage, goal.executor === 'code')
-  return prompt + 'title 是首条消息，notes 是按时间排列的用户追问。优先回应最新要求，结合之前的回复，不要重复已完成的操作。用用户的语言直接回答，代码用 Markdown 代码块。'
+  return prompt + 'title 是首问，notes 是后续要求。按最新要求逐项核对验收。guard.prepare 为真时，在本轮 summary 写清累计结果、决定和约束，evidence 只列实测依据，next 写首个未完操作。' +
+    '接到 handoff 时按最新现场和实际报告续做，避免重放已完成的操作。任务完成即可交付。用用户的语言回答，代码用 Markdown 代码块。'
 }
 
 function session(number, reason, plan) {
-  const value = { id: randomUUID(), number, turns: 0, reason }
+  const value = { id: randomUUID(), number, turns: 0, requests: 0, reason }
   if (plan) {
     value.stage = plan.stage
     value.cycle = plan.cycle
@@ -50,11 +54,16 @@ export function modelFields(config, workspace, rounds, retries, expectText, cont
 }
 
 export function rotate(goal, reason) {
-  goal.session = session(goal.session.number + 1, reason, goal.plan)
+  const { id, number, turns, requests } = goal.session
+  goal.session = session(number + 1, reason, goal.plan)
+  goal.session.previous = { id, number, turns, requests, rounds: goal.rounds }
 }
 
 function changeRole(goal, reason) {
-  if (goal.executor === 'code') goal.readFiles = []
+  if (goal.executor === 'code') {
+    goal.readFiles = []
+    delete goal.search
+  }
   rotate(goal, reason)
 }
 
@@ -91,15 +100,43 @@ export function beginTurn(goal, workspace, code) {
   return turn
 }
 
+// A fast increase in context is a cue to keep a useful summary. Only the guard itself rotates.
+function guardFor(goal) {
+  const { turns, tokens = 0, id } = goal.session
+  const prior = goal.checkpoints.at(-2)
+  const growth = prior?.sessionId === id ? Math.max(0, tokens - (prior.usage?.tokens ?? tokens)) : 0
+  const round = turns + 1
+  return { round, rounds: goal.rounds, contextTokens: goal.contextTokens,
+    prepare: round >= goal.rounds || tokens + growth >= goal.contextTokens }
+}
+
+function nextStep(goal, last) {
+  const task = activeTask(goal.plan)
+  if (task && (last?.input.plan?.task?.id !== task.id || last.input.plan.task.revision !== task.revision)) {
+    return '按当前分工执行「' + task.title + '」，核对最新要求与已有成果。'
+  }
+  if (goal.plan?.stage === 'summarizing' && last?.input.plan?.stage !== 'summarizing') return '汇总各项成果并核对整体验收条件。'
+  if (last && goal.notes.length > (last.input.notes?.length ?? 0) && last.result.status !== 'working') return '按新增要求继续，保留已完成的工作。'
+  if (last?.check && !last.check.passed && last.check.id === goal.lastRealTest?.id) {
+    return '上次验收失败，先核对 lastRealTest 和当前文件，再修正未通过的部分。'
+  }
+  return last?.result.next || '按验收条件推进目标'
+}
+
 function turnMessages(goal, workspace, code = null) {
   const last = goal.checkpoints.at(-1)
+  const { previous, ...current } = goal.session
+  const freshSession = previous && last?.sessionId !== current.id
+  const recent = goal.checkpoints.slice(-8)
+  const editedFiles = [...new Set(recent.flatMap(step => step.editedFiles || []))].slice(-16)
   const handoff = {
     goalId: goal.id, title: goal.title, criteria: goal.criteria, notes: goal.notes,
-    session: goal.session, completedTurns: goal.checkpoints.length,
-    recentProgress: goal.checkpoints.slice(-8).map(({ number, result }) => ({
+    session: current, guard: guardFor(goal), completedTurns: goal.checkpoints.length,
+    ...(freshSession && { handoff: { ...previous, editedFiles, noteCount: goal.notes.length } }),
+    recentProgress: recent.map(({ number, result }) => ({
       number, summary: result.summary.slice(0, 1000), evidence: result.evidence.slice(0, 500)
     })),
-    lastProgress: last?.result ?? null, next: last?.result.next || '按验收条件推进目标',
+    lastProgress: last?.result ?? null, next: nextStep(goal, last),
     recentErrors: goal.errors.filter(error => error.code !== 'CONTEXT_BUDGET').slice(-8), workspace, expectText: goal.expectText,
     lastTextCheck: goal.lastCheck, lastRealTest: goal.lastRealTest ?? null,
     ...(goal.plan && { plan: planBrief(goal) }),
@@ -121,7 +158,7 @@ export function acknowledgeUnknown(goal, note) {
   goal.inFlight = null
 }
 
-export function completeTurn(goal, result, input, codeRun, usage, tasks) {
+export function completeTurn(goal, result, input, codeRun, { usage, tasks, native }) {
   const last = goal.checkpoints.at(-1)
   const newNotes = goal.notes.length !== input.notes.length
   goal.session.turns++
@@ -136,7 +173,8 @@ export function completeTurn(goal, result, input, codeRun, usage, tasks) {
   Object.assign(goal.session, usage)
   goal.checkpoints.push({
     number: goal.checkpoints.length + 1, at: new Date().toISOString(), pid: process.pid, kind: 'model',
-    sessionId: goal.session.id, attemptId: goal.inFlight.id, input, result, usage
+    sessionId: goal.session.id, attemptId: goal.inFlight.id, input, result, usage,
+    ...(native && { native })
   })
   if (goal.executor === 'code') {
     const step = goal.checkpoints.at(-1)
@@ -146,6 +184,12 @@ export function completeTurn(goal, result, input, codeRun, usage, tasks) {
       step.check = { id, passed, reason, exitCode }
     }
     goal.readFiles = codeRun.reads
+    if (codeRun.search) {
+      goal.search = codeRun.search
+      const { query, matches, truncated, skipped } = codeRun.search
+      step.search = { query, count: matches.length, truncated, skipped,
+        locations: matches.map(match => `${match.path}:${match.line}`) }
+    } else delete goal.search
     if (codeRun.check) goal.lastRealTest = codeRun.check
   }
   const revised = input.plan?.task && activeTask(goal.plan)?.revision !== input.plan.task.revision
@@ -190,7 +234,8 @@ export function failTurn(goal, error, usage) {
   if (error.answered) goal.session.turns++
   if (usage) Object.assign(goal.session, usage)
   const record = {
-    ...(goal.plan && { session: { ...goal.session }, task: activeTask(goal.plan) }),
+    session: { ...goal.session }, ...(goal.plan && { task: activeTask(goal.plan) }),
+    ...(goal.inFlight?.threadId && { threadId: goal.inFlight.threadId }),
     at: new Date(at).toISOString(), sessionId: goal.session.id, attemptId: goal.inFlight?.id ?? null,
     action, status: error.status ?? null, code: error.code || null, message: error.message
   }

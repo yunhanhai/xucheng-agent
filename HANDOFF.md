@@ -4,6 +4,8 @@
 
 ## 当前已完成
 
+- **0.3.1 Magpie 按段复用原生 Codex 线程。** `src/magpie.mjs`、`src/model-run.mjs` 和 `src/daemon.mjs` 按已确认回执续接，换段时创建新线程。答复轮数与模型请求尝试分别记录。编码任务使用 `medium`，文本任务保留 `low`。`src/code-files.mjs` 提供项目搜索，直接编程可在编辑前后运行预设命令。`web/conversation.js`、`web/app.js` 展示每轮进度、交接记录和原生回执。用法见 [README](README.md)。
+
 - **0.3.0 主会话规划、独立子会话和会话守护。** 新对话可选直接对话或主会话规划。主会话跨段分析，完整校验分工后依次派发，最后汇总。各项独立计量，共用代码目标的工作树。默认每段 100 轮、244,000 token，运行中可调。CLI 提供 `--plan`、`--context-tokens`、`guards` 和 `edit-task`。规划或自定义上限使用格式 5，兼容原格式 1 至 4。操作见 [README](README.md)。
 - `src/plan.mjs`、`src/model-run.mjs`、`src/context.mjs` 和两个模型适配器处理分配、实际用量、本地估算和交接压缩。`src/goals.mjs`、`src/daemon.mjs` 保存修订，取消尚在等待的旧回复，记录已经开始的写入和验收。子任务用 `runTest` 按需触发预设命令。主会话汇总后整体验收失败会产生修复任务，连续失败受重试预算约束。
 - `web/plan.js`、`web/app.js`、`web/conversation.js` 和 `web/find.js` 负责分段、任务目录、按范围查找、即时修改和守护设置。`src/feedback.cjs` 和 `web/feedback.js` 提供默认关闭的本机建议，开发版可看实时汇总。先勾选同意，再逐条预览并通过原生确认才可把固定文案带到 GitHub。最终由用户在网页上提交。入口与窄窗交互见 [DESIGN](DESIGN.md)。
@@ -69,6 +71,48 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.1 轮数实测与编程交接（2026-12-29）
+
+从 0.3.0 提交 `a848ba7` 接续。参考 `magpie-handoff` 0.8.3 对请求尝试和成功响应的区分、接近上限时准备摘要、接手前核对现场以及从首个未完成操作继续的做法。其 78 次请求和 180,000 输入 token 是特定供应商的预警值。续程保留按答复轮数和上下文进行换段的用户设置，直接使用本项目后台、磁盘存档和 Codex App Server。参考版本 [README](https://github.com/yunhanhai/magpie-handoff/blob/ad040a7bc75fc3f80379a29a9d6e4c63f882abf7/README.md) · [交接格式](https://github.com/yunhanhai/magpie-handoff/blob/ad040a7bc75fc3f80379a29a9d6e4c63f882abf7/plugins/pirten-handoff/skills/magpie-handoff/SKILL.md) · [计数与余量逻辑](https://github.com/yunhanhai/magpie-handoff/blob/ad040a7bc75fc3f80379a29a9d6e4c63f882abf7/plugins/pirten-handoff/skills/magpie-handoff/scripts/relay.py)
+
+**本机模拟服务与真实客户端。** `npm.cmd test` 74/74 通过。`npm.cmd run test:desktop` 完整 Electron 流程通过，使用 37 次本机模拟模型请求。包括两轮边界完成即停、追问时换段、旧存档、429 按时重试、暂停重启、强杀核对、守护调整、代码搜索、失败后跨段修复、工作树变化、键盘展开交接和历史回看。[后台](artifacts/turn-full.log) · [桌面](artifacts/turn-desktop-dev.log) · [轮次专项修复前](artifacts/turn-guard-before.log) · [专项复测](artifacts/turn-guard-trial.log)
+
+- 0.3.0 的 4 次测试请求在 Codex 端得到 4 个不同线程。改用 `thread/start` 和 `thread/resume` 后，本机模拟端点收到两组各 2 轮的真实 Codex CLI 请求。故意提供错位或缺失的回执时恢复已确认历史，一次调用仅提交一次。`test/native-turn.test.mjs` 使用已安装的 Windows Codex CLI 和隔离数据目录，在缺少 CLI 的机器上跳过此项。[原行为](artifacts/turn-codex-before.log) · [改后](artifacts/turn-codex-recover.log)
+- 默认 100 轮专项使用真实 Codex CLI 0.180.0，模型响应由本机 HTTP 生成。沿用 `GoalStore`、`beginTurn`、`codexTurn`、`completeTurn`，在第 52 和第 100 轮从磁盘重读目标。第 100 轮携带准备提示，第 101 轮请求头换成新线程、输入只含本轮交接，保留先前 100 项合计 300 元。第 102 轮复用第二线程完成。模拟端点记录 102 个原生轮次、2 个不同线程。[日志](artifacts/turn-100-verified.log) · [请求头及轮次](artifacts/turn-100-native.json)
+- 正常 CLI 与后台另跑 212 轮的模拟规划目标及 40 轮直接对话。第 100 轮子任务数 0，第 101 轮才完成规划。子任务执行 101、7、2 轮，主会话汇总 1 轮。模拟上报 244,000 token 后按同一子任务 ID 换段，最大本地输入估算 76,609 token。[记录](artifacts/turn-212.log)
+- 搜索用例验证未跟踪文件、忽略规则、二进制、超大文件、单行原文与结果上限。复现 20 条长片段超过 384 token 后优先保留命中位置。384 预算可保留全部 20 条位置，160 预算保留前若干位置，同时保留必要文件和失败输出。[最初超限](artifacts/turn-search-before.log) · [复测](artifacts/turn-search-final.log)
+
+**真实模型订单结算。** 只用本机 Magpie“xingchiapi-测试”，核对 `api.xingchiapi.com` 和 `xingchiapi/gpt-6.3-astra`，新建隔离示例 `scratch/turn-orders-031`。目标 `f8a23508-7d4a-441a-973e-0993ab3fd1be` 设置每段 2 轮、244,000 token。代码在示例的独立工作树，验收命令为 `node --permission --allow-fs-read=. check.mjs`。
+
+| 直接编程 | 实际观察 |
+| --- | --- |
+| 第 1 段 | 按 `splitCoupon` 搜索，得到 6 处命中，定位定义、调用和测试。第 2 轮请求读取规则、代码和测试。 |
+| 第 2 段 | 接收实际文件和上段进度，先在原实现复现失败，命令退出 1。三件商品各 100 分，2 分券错误分成了 3 分。第 4 轮读取报告，用 BigInt 和精确余数修复 `src/coupon.mjs`，新增独立测试。命令退出 0。 |
+| 第 3 段 | 收到修改路径和实际验收。第二次请求遇到真实 HTTP 502，原生末轮与已提交结果不一致。后台重建同段上下文继续核对，模型答复第 6 轮完成，命令再次退出 0。没有再写文件。 |
+
+初次检查脚本强制每段均只有一个原生线程，在 502 恢复处分支断言失败。逐条核对网关和检查点后补测，确认 3 段各 2 轮，派发次数为 2、2、3。6 次成功与 1 次 502，4 个原生线程，成功回执逐个匹配。唯一的两处文件写入在第 4 轮。网关估算 0.733304 美元。独立按精确余数排名复算 9,995 组订单，含 768 组大整数样例，29,985 项断言通过。桌面确认完成复验通过，退出码顺序 1、0、0、0。关窗后仍连接同一测试后台，随后已停止。[首轮及检查脚本断言](artifacts/turn-orders-dev.log) · [复核](artifacts/turn-orders-check.json) · [网关核对](artifacts/turn-gateway-first.json) · [独立验算](artifacts/turn-audit-first.json) · [复验](artifacts/turn-dev-finish.json) · [桌面交接](artifacts/turn-views/dev-edits.png)
+
+**解压版从同一对话追问。** 重启至后台 PID 30664，在原对话追加 `refundFor`。发出追问后关闭窗口，此时仍为前 6 轮。第 4 段收到上次完成前复验 ID `cd9a4198-7aaf-4932-b629-7104d506d9bf`，文件摘要匹配。第一次请求遇到真实 502，后台退避后自动继续。第 8 轮在原工作树编辑 `src/checkout.mjs` 和 `tests/refund.test.mjs`，保持上次的实现和测试逐字节一致。第 5 段接收通过的报告，第 9 轮给出退款额 199 分。重开桌面完成复验。合计 7 份命令报告，首次复现失败后其余 6 份通过，示例原仓库干净。[启动至关窗接续](artifacts/turn-portable-follow.log) · [追问和回复](artifacts/turn-orders-followup.json) · [交接截图](artifacts/turn-views/win-follow.png) · [复验截图](artifacts/turn-views/win-done.png) · [全部报告 ID](artifacts/turn-win-finish.json)
+
+实测 5 段共 9 轮有效答复，分布 2、2、2、2、1。网关实际 11 次，分段 2、2、3、3、1。两个 502 分别发生在第 3 段第 2 次和第 4 段第 1 次派发。包括重建在内共观察到 7 个不同的原生线程，9 份成功回执逐一与网关匹配。Magpie 计价字段合计估算 0.963444 美元，其他线路 0 次，结束后本程序临时密钥数 0。第 5 段完成后停止，剩一轮可用。底层原生线程属于续程独立数据目录，桌面在同一条目标下列出全部会话段。[路由与原生线程](artifacts/turn-gateway.json) · [各轮改动、报告、用量](artifacts/turn-orders-final.json) · [逐项检查](artifacts/turn-orders-verified.log)
+
+**代码与回答核对。** 三件各 100 分、券额 2 分，优惠为 `[1, 1, 0]`，实付 298 分，退第一件和第三件得 199 分。模型用精确整数运算避免大额乘积精度丢失，按原顺序决定余数并列，退货复用原订单分摊并去重。独立程序用逐对比较计算分配优先级，覆盖 9,995 组订单、49,975 组退款选择和输入不变性，最终 79,960 项断言全部通过。首次的分摊检查已包含在最终检查范围内。结果仅覆盖本次订单规则与小型 JavaScript 项目。真实供应商连续 100 轮、自然跑满 244k 上下文、真实 429、大仓库工具效率和跨语言项目仍待验证。搜索、读写、运行预设命令由续程后台执行，通用终端、浏览器和 MCP 仍在工具范围之外。[独立复算](artifacts/turn-audit-refund.json) · [实测源码目录](scratch/turn-orders-031/订单结算/worktrees/f8a23508-7d4a-441a-973e-0993ab3fd1be)
+
+**本机入口与交付。** [打开真实订单示例](artifacts/Open-Orders-0.3.1.cmd) 沿用原存档、模型和工作树，追问需要指定的 Magpie 服务。[打开 212 轮回放](artifacts/Open-Long-0.3.1.cmd) 用于阅读本机模拟记录。均已打开窗口验证，关闭后重连后台，目标存档字节一致。两个入口依赖当前 `artifacts` 和 `scratch` 位置，验证结束时已停止各自后台。[订单入口](artifacts/turn-launch-Orders.json) · [回放入口](artifacts/turn-launch-Long.json)
+
+Windows x64 未签名便携预览包使用 Electron 44.9.3、Node 26.13.1 和 npm 11.20.0。解压后 2,053 个文件逐项匹配，源码包 70 个文件。桌面测试 37 次本机模拟请求，包含窄窗口、交接折叠与键盘操作。模拟两次 429 的间隔为 16,454 和 5,019 毫秒。解压版打开 212 轮记录约 159 毫秒，三次查找分别约 57、19 和 25 毫秒。项目的 45 个 JS 模块语法检查通过。最终用校验脚本的 `-SyncHandoff` 更新两包的交接文件并复核 SHA-256。[构建日志](artifacts/turn-build.log) · [解压校验](artifacts/turn-test-copy.json) · [解压版桌面](artifacts/turn-desktop-win.log) · [212 轮回放](artifacts/turn-212-win.log) · [第 100 轮交接](artifacts/turn-views/long-main.png) · [包校验](artifacts/turn-release-verification.json)
+
+```powershell
+. .\scripts\project-env.ps1
+npm.cmd test
+npm.cmd run test:desktop
+# 第一次生成发布目录时执行 npm.cmd run dist:win
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.3.1-win-x64\Xucheng Agent.exe'
+& .\artifacts\verify-0.3.1.ps1
+```
+
+已核对进程、路径引用、Git 和文件用途。给 `scratch/codex-handoff-schema`、`scratch/turn-100-native`、`scratch/turn-codex-offline` 和 `scratch/portable-check-0.3.1` 加上 `_可删除+2026-12-29` 标记。102 轮原生线程实测数据在 `scratch/turn-100-native-37288`，两个入口分别使用 `scratch/turn-orders-031` 和 `scratch/turn-long-031`，保留这些目录和对应工作树。
 
 ### 0.3.0 长会话、任务调整和本机建议（2026-12-29）
 
@@ -625,6 +669,6 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 
 ## 下一步可直接执行
 
-下一步可继续验证多轮整体追问后重新规划的历史可读性，以及大型项目里读取多个文件、连续长输出和高频改任务时的上下文开销。真实模型测试仅限上文指定的 Magpie 测试服务。保留已有对话、测试现场、归档副本和验收报告。接手时核对 `git status -sb`、`git log -2 --oneline` 和远端 `main`。
+下一步可在较大的隔离代码库核对跨多段的检索和文件读取效率，检查长输出和多次补充需求后的重复读写、历史摘要、命令报告与实际修改是否仍匹配。真实模型测试仅限上文指定的 Magpie 测试服务。保留已有对话、测试现场、归档副本和验收报告。接手时核对 `git status -sb`、`git log -2 --oneline` 和远端 `main`。
 
 后续每次交接记录“本次实现及所在文件、运行过的命令与结果、未通过或未验证项、下一项可以动手的工作”。如有中断，以当前 Git 工作树、测试产物和持久状态重建事实。

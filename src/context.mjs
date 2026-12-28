@@ -25,6 +25,19 @@ export function fitContext(messages, limit, taskSummaries = []) {
   tokens = estimateTokens(fresh)
   if (tokens <= limit) return { messages: fresh, tokens }
 
+  // Search hits are discovery aids. Keep file locations ahead of snippets and retain the precise report.
+  const search = input.code?.search
+  if (search?.matches?.length) {
+    search.truncated = true
+    for (const hit of search.matches) delete hit.text
+    do {
+      current.content = JSON.stringify(input)
+      tokens = estimateTokens(fresh)
+      if (tokens <= limit) return { messages: fresh, tokens }
+      search.matches.length = Math.floor(search.matches.length / 2)
+    } while (search.matches.length)
+  }
+
   // Retain the latest reply if possible. Its cumulative summary and next action always carry over.
   if (input.lastProgress?.summary) {
     delete input.lastProgress.answer

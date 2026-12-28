@@ -208,6 +208,17 @@ main { position: relative; min-height: 0; flex: 1; overflow: auto; scrollbar-gut
 .session-toggle[aria-expanded=true] { margin-bottom: 16px; }
 .session:has(.session-body:not([hidden])) + .session { margin-top: 8px; }
 .session-title, .reply-count { flex: none; }
+.round-count { font-size: 12px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+.session:has(.session-body[hidden]) .handoff { display: none; }
+.handoff { margin: -7px 0 18px; border-radius: var(--radius); background: #f1f7f8; overflow-wrap: anywhere; }
+.handoff summary { display: flex; align-items: center; gap: 10px; padding: 7px 12px; margin: 0; color: var(--accent); border-radius: var(--radius); font-weight: 600; }
+.handoff summary:hover { background: #e8f1f3; }
+.handoff summary span { color: var(--muted); font-weight: 400; font-size: 12px; font-variant-numeric: tabular-nums; }
+.handoff .icon { margin-left: auto; width: 15px; height: 15px; }
+.handoff[open] .icon { transform: rotate(180deg); }
+.handoff dl { display: grid; grid-template-columns: max-content 1fr; margin: 0; padding: 6px 12px 14px; gap: 8px 16px; font-size: 13px; line-height: 1.7; }
+.handoff dt { color: var(--muted); }
+.handoff dd { margin: 0; min-width: 0; white-space: pre-wrap; }
 .session-reason, .reply-count, .session-summary { color: var(--muted); font-size: 12px; font-weight: 400; }
 .session-reason, .session-summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .session-toggle[aria-expanded=true] .session-summary, .session-toggle[aria-expanded=false] .session-reason { display: none; }
@@ -384,6 +395,9 @@ dialog footer { display: flex; justify-content: flex-end; gap: 10px; border-top:
   .session-toggle { padding-inline: 4px; gap: 6px; }
   .session-toggle[aria-expanded=false] { padding-inline: 8px; }
   .session-summary { font-size: 12px; }
+  .handoff summary { gap: 6px; padding-inline: 8px; }
+  .handoff dl { grid-template-columns: 1fr; gap: 3px; }
+  .handoff dd + dt { margin-top: 6px; }
   .operations, .session-body > .tool-result { padding-inline: 8px; }
   .tool-preview { margin-left: 0; }
   .preview-toggle { padding: 4px; font-size: 12px; }

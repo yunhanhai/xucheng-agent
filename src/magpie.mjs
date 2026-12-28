@@ -76,14 +76,15 @@ export function codexError(error, key) {
   return Object.assign(new Error(message), { code, status: status || undefined, notBefore: retryAfterAt(after) })
 }
 
-// Each request runs one turn on a fresh ephemeral thread. Prefer the latest context size.
-export function codexTokenCount(usage) {
-  const counts = [usage?.last?.totalTokens, usage?.total?.totalTokens]
+// A native thread can contain many turns. Only the latest usage describes its active context.
+export function codexTokenCount(usage, resumed = false) {
+  const counts = [usage?.last?.totalTokens]
+  if (!resumed) counts.push(usage?.total?.totalTokens)
   return counts.find(value => Number.isSafeInteger(value) && value > 0)
 }
 
 // The official client supplies one answer. The daemon retains the conversation, Git and command lifecycle.
-async function codexTurn({ baseUrl, name }, key, messages, signal, onUsage) {
+export async function codexTurn({ baseUrl, name }, key, messages, signal, onUsage, { previous, onDispatch, coding } = {}) {
   const clientHome = join(home, 'codex')
   const cwd = join(clientHome, 'input')
   await mkdir(cwd, { recursive: true })
@@ -105,34 +106,60 @@ async function codexTurn({ baseUrl, name }, key, messages, signal, onUsage) {
   const lines = createInterface({ input: child.stdout })
   child.on('error', () => lines.close())
   child.stdin.on('error', stop)
-  let answer = '', threadId, tokens
+  const settings = { model: name, modelProvider: 'magpie', cwd, approvalPolicy: 'never', sandbox: 'read-only',
+    developerInstructions: messages[0].content +
+      '通过约定的 JSON 字段调用续程后台提供的能力。仅依据最新输入和已确认的执行结果作答。只输出单个 JSON 对象，不要代码围栏。' }
+  const start = () => send('thread/start', { ...settings, ephemeral: false }, 2)
+  let answer = '', threadId, turnId, mode, tokens, rebuildReason
   try {
     send('initialize', { clientInfo: { name: '{{PATIENT_NAME_dwg35gc2}}', title: '续程 Agent', version: appInfo.version } }, 1)
     for await (const line of lines) {
       let packet
       try { packet = JSON.parse(line) } catch { throw new Error('无法读取 Codex 客户端响应。') }
       const { id, method, params, result, error } = packet
+      // A missing or diverged local transcript can be rebuilt from committed inputs and replies.
+      // Fallback is only allowed before submission, never after a turn/start of unknown outcome.
+      if (id === 4 && !threadId && error && /no rollout found|thread not found|not find thread|unknown thread/i.test(error.message)) {
+        rebuildReason = '本机原生会话记录缺失'
+        start()
+        continue
+      }
       if (error) throw codexError(error, key)
       if (id != null && method) throw new Error('Codex 请求了额外操作，请核对本轮进度。')
       if (id === 1) {
         send('initialized', {})
-        send('thread/start', { model: name, modelProvider: 'magpie', cwd, ephemeral: true, approvalPolicy: 'never',
-          sandbox: 'read-only', developerInstructions: messages[0].content +
-            '客户端负责执行文件操作与命令。只根据传入的数据作答，不使用工具。前面的记录是本会话历史，最后一条为本轮输入。只输出单个 JSON 对象，不要代码围栏。' }, 2)
-      } else if (id === 2) {
-        if (result.modelProvider !== 'magpie' || result.model !== name || !result.thread?.ephemeral) {
+        if (previous?.threadId && previous.turnId) send('thread/resume', { ...settings, threadId: previous.threadId }, 4)
+        else start()
+      } else if (id === 2 || id === 4) {
+        if (threadId) throw new Error('该请求已经派发，请核对本轮结果。')
+        if (result.modelProvider !== 'magpie' || result.model !== name || !result.thread?.id || result.thread.ephemeral !== false) {
           throw new Error('Codex 返回的网关、模型或会话模式与所选配置不符。')
         }
-        const text = messages.slice(1).map(({ role, content }) => role + '\n' + content).join('\n\n')
+        const last = result.thread.turns?.at(-1)
+        if (id === 4 && (result.thread.id !== previous.threadId || last?.id !== previous.turnId || last.status !== 'completed')) {
+          rebuildReason = '原生会话末轮与已保存的检查点不一致'
+          start()
+          continue
+        }
+        mode = id === 4 ? 'resumed' : messages.length > 2 ? 'rebuilt' : 'started'
+        const text = mode === 'rebuilt'
+          ? messages.slice(1).map(({ role, content }) => role + '\n' + content).join('\n\n')
+          : messages.at(-1).content
         threadId = result.thread.id
-        send('turn/start', { threadId, effort: 'low', input: [{ type: 'text', text }] }, 3)
-      } else if (method === 'thread/tokenUsage/updated' && threadId && params?.threadId === threadId) {
-        tokens = codexTokenCount(params.tokenUsage) ?? tokens
+        cancelled.throwIfAborted()
+        onDispatch?.({ threadId, mode })
+        send('turn/start', { threadId, effort: coding ? 'medium' : 'low', input: [{ type: 'text', text }] }, 3)
+      } else if (id === 3) {
+        turnId = result.turn.id
+      } else if (!turnId || params?.threadId !== threadId || (params.turnId ?? params.turn?.id) !== turnId) {
+        continue
+      } else if (method === 'thread/tokenUsage/updated') {
+        tokens = codexTokenCount(params.tokenUsage, mode === 'resumed') ?? tokens
       } else if (method === 'item/completed' && params.item.type === 'agentMessage' && params.item.phase !== 'commentary') {
         answer = params.item.text
       } else if (method === 'turn/completed') {
         if (params.turn.status !== 'completed') throw codexError(params.turn.error, key)
-        if (tokens) onUsage?.(tokens)
+        onUsage?.(tokens, { threadId, turnId, mode, rebuildReason })
         return answer
       }
     }
@@ -146,14 +173,14 @@ async function codexTurn({ baseUrl, name }, key, messages, signal, onUsage) {
   }
 }
 
-export async function magpieCompletion(connection, messages, signal, onUsage) {
+export async function magpieCompletion(connection, messages, signal, onUsage, options) {
   const { name, baseUrl } = connection
   if (!directModel(name) || await gateway() !== baseUrl) throw new Error('Magpie 地址或模型有变化，请核对当前设置。')
   signal.throwIfAborted()
   const access = await magpie(['gateway-key', 'issue', '--ttl', '4m', '--name', 'Xucheng Agent', '--models', name, '--json'])
   try {
     if (!access.key || access.models?.length !== 1 || access.models[0] !== name) throw new Error('Magpie 未能限定到所选模型。')
-    return await codexTurn(connection, access.key, messages, signal, onUsage)
+    return await codexTurn(connection, access.key, messages, signal, onUsage, options)
   } finally {
     // Issued keys also expire if the daemon is interrupted before cleanup.
     if (access.id) await magpie(['gateway-key', 'remove', access.id]).catch(() => {})

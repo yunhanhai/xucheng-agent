@@ -11,6 +11,8 @@ export async function git(cwd, args, options = {}) {
     '--no-pager', '--literal-pathspecs', '-c', 'color.ui=false', '-c', 'core.quotePath=false', ...args
   ], cwd, options)
   options.signal?.throwIfAborted()
+  // git grep uses exit 1 for a successful search with no matches.
+  if (args[0] === 'grep' && result.code === 1 && !result.reason && !result.stderr.length) return result.stdout
   if (result.code !== 0 || result.reason) throw new Error(outputText(result))
   return result.stdout
 }

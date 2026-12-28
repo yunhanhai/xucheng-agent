@@ -16,7 +16,7 @@ export function guardFields(options) {
   return `<div class="pair guard-fields">
     <label class="field">每会话轮数<input name="rounds" type="number" required min="1" max="10000" value="${options.rounds}"></label>
     <label class="field">上下文上限（token）<input name="contextTokens" type="number" required min="1" max="10000000" value="${options.contextTokens ?? defaultTokens}"></label>
-  </div><p class="guard-help">任一项达到上限，下一轮自动换段，接着当前任务继续。主会话和每个子任务分别计量。</p>`
+  </div><p class="guard-help">一次模型答复计一轮。达到上限后，下一轮在新会话段接着做。任务已完成时等你追问。</p>`
 }
 
 export function guardText(g) {

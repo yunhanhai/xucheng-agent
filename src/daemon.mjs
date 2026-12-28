@@ -10,7 +10,7 @@ import { activeTask, readPlan } from './plan.mjs'
 import { readProgress } from './model-policy.mjs'
 import { inspectWorkspace } from './workspace-evidence.mjs'
 import { ensureWorktree, snapshot } from './code-workspace.mjs'
-import { codeActions, codeContext, validateEdits, writeEdits } from './code-files.mjs'
+import { codeActions, codeContext, searchCode, validateEdits, writeEdits } from './code-files.mjs'
 import { verifyCode } from './acceptance.mjs'
 import { CodeReview } from './code-review.mjs'
 import { environmentChecks } from './diagnostics.mjs'
@@ -36,8 +36,13 @@ async function modelTurn(id, signal) {
   try {
     connection = connectionFor(saved)
     if (saved.executor === 'code') {
-      await ensureWorktree(saved)
+      // snapshot also verifies the worktree and covers new files that git diff alone omits.
+      let lastTestMatches
+      if (saved.lastRealTest?.workspaceHash) lastTestMatches = (await snapshot(saved)).hash === saved.lastRealTest.workspaceHash
+      else await ensureWorktree(saved)
       code = await codeContext(saved)
+      if (saved.search) code.search = saved.search
+      if (lastTestMatches != null) code.lastTestMatches = lastTestMatches
     }
     workspace = await inspectWorkspace(saved.workspace, signal)
   } catch (error) {
@@ -60,11 +65,26 @@ async function modelTurn(id, signal) {
   const current = () => store.get(id).inFlight?.id === active.inFlight.id
   const controller = new AbortController()
   worker.request = controller
-  let progress, actions, usage, tasks
+  let progress, actions, usage, tasks, native
   try {
     const request = connection.transport === 'magpie' ? magpieCompletion : chatCompletion
+    const requestSignal = AbortSignal.any([signal, controller.signal])
+    const last = active.checkpoints.at(-1)
+    const previous = last?.sessionId === active.session.id ? last.native : null
+    const onDispatch = thread => {
+      requestSignal.throwIfAborted()
+      store.change(id, goal => {
+        if (goal.inFlight?.id !== active.inFlight.id || goal.inFlight.dispatchedAt) throw new Error('当前轮次已变更或已发送。')
+        goal.inFlight.dispatchedAt = new Date().toISOString()
+        if (thread) goal.inFlight.threadId = thread.threadId
+        if (goal.session.requests != null) goal.session.requests++
+      })
+    }
     let measured
-    const raw = await request(connection, messages, AbortSignal.any([signal, controller.signal]), count => { measured = count })
+    const raw = await request(connection, messages, requestSignal, (count, receipt) => {
+      measured = count
+      native = receipt
+    }, { previous, onDispatch, coding: active.executor === 'code' })
     if (!current()) return
     const estimate = active.inFlight.inputTokens + estimateTokens([{ content: raw }])
     usage = { tokens: measured ?? estimate, estimated: !measured, overhead: Math.max(0, (measured || 0) - estimate) }
@@ -79,16 +99,17 @@ async function modelTurn(id, signal) {
     return
   } finally { worker.request = null }
   signal.throwIfAborted()
-  const complete = codeRun => store.change(id, goal => completeTurn(goal, progress, handoff, codeRun, usage, tasks))
+  const complete = codeRun => store.change(id, goal => completeTurn(goal, progress, handoff, codeRun, { usage, tasks, native }))
   if (active.executor !== 'code') {
     complete()
     return
   }
-  let check, changed
+  let check, changed, search
   try {
     changed = await validateEdits(active, actions.edits)
+    if (actions.search) search = await searchCode(active.workspace, actions.search, signal)
     // Resolve every requested path before performing any writes.
-    await codeContext({ ...active, readFiles: actions.reads })
+    if (actions.reads.length) await codeContext({ ...active, readFiles: actions.reads })
   } catch (error) {
     signal.throwIfAborted()
     if (current()) complete({ reads: [], error: error.message })
@@ -103,7 +124,7 @@ async function modelTurn(id, signal) {
       signal.throwIfAborted()
     }
     const finalCheck = progress.status === 'done' && (!active.plan || active.plan.stage === 'summarizing')
-    if (finalCheck || active.plan?.stage === 'executing' && actions.runTest) {
+    if (finalCheck || actions.runTest && (!active.plan || active.plan.stage === 'executing')) {
       store.change(id, goal => { goal.inFlight.phase = 'check' })
       check = await verifyCode(active, active.inFlight.id, signal, (workerPid, report) => {
         store.change(id, goal => { Object.assign(goal.inFlight, { workerPid, report }) })
@@ -125,7 +146,8 @@ async function modelTurn(id, signal) {
     if (check) store.change(id, goal => { goal.lastRealTest = check })
     return
   }
-  complete({ reads: actions.reads, readChanged: !isDeepStrictEqual(active.readFiles, actions.reads), changed, check })
+  const readChanged = !isDeepStrictEqual(active.readFiles, actions.reads) || !isDeepStrictEqual(active.search, search)
+  complete({ reads: actions.reads, readChanged, changed, check, search })
 }
 
 async function drive(id, signal) {
@@ -186,11 +208,14 @@ function desktopGoal(goal) {
   }
   const checkpoints = goal.checkpoints.map(step => {
     if (step.kind !== 'model') return step
-    const { session, code, lastRealTest, plan } = step.input
+    const { session, guard, handoff, lastProgress, next, code, lastRealTest, plan } = step.input
     const readFiles = code?.contents?.filter(file => file.text !== null && file.path !== 'AGENTS.md').map(file => file.path)
-    return { ...step, readFiles, input: { session, lastRealTest: report(lastRealTest), plan: plan && { task: plan.task } } }
+    const input = { session, guard, lastRealTest: report(lastRealTest), plan: plan && { task: plan.task } }
+    if (handoff) input.handoff = { ...handoff, summary: lastProgress?.summary, next, lastTestMatches: code?.lastTestMatches }
+    return { ...step, readFiles, input }
   })
-  return { ...goal, checkpoints, lastRealTest: report(goal.lastRealTest) }
+  const { search, ...view } = goal
+  return { ...view, checkpoints, lastRealTest: report(goal.lastRealTest) }
 }
 
 async function dispatch(input) {

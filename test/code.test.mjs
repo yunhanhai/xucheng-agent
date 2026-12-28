@@ -5,9 +5,10 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { join } from 'node:path'
 import test from 'node:test'
 import { problem, progress, reply, service } from './model-support.mjs'
-import { until, waitForExit } from './support.mjs'
+import { fixture, until, waitForExit } from './support.mjs'
 import { GoalStore } from '../src/goals.mjs'
 import { CodeReview } from '../src/code-review.mjs'
+import { codeActions, searchCode } from '../src/code-files.mjs'
 
 function project(home, files = {}) {
   const repo = join(home, 'source')
@@ -39,6 +40,67 @@ async function submit(f, repo, title, ...args) {
   return f.run('submit', title, '--executor', 'code', '--project', repo, '--criteria', '真实验收命令通过',
     '--test', '["node","check.mjs"]', ...args)
 }
+
+test('项目搜索按原文匹配并限制结果，排除忽略文件、二进制和超大文件', async t => {
+  const f = fixture(t)
+  const { repo } = project(f.home, { '.gitignore': 'ignored.txt\n' })
+  const query = '金额.*(分)'
+  writeFileSync(join(repo, 'untracked.txt'), '标题\n' + query + '\n')
+  writeFileSync(join(repo, 'ignored.txt'), query)
+  writeFileSync(join(repo, 'zero.bin'), query + '\0')
+  writeFileSync(join(repo, 'large.txt'), query + 'x'.repeat(129 * 1024))
+  const signal = new AbortController().signal
+  const found = await searchCode(repo, query, signal)
+  assert.deepEqual(found.matches, [{ path: 'untracked.txt', line: 2, text: query }])
+  assert.equal(found.skipped, 1)
+  writeFileSync(join(repo, 'lines.txt'), (query + '\n').repeat(25))
+  const many = await searchCode(repo, query, signal)
+  assert.ok(many.truncated)
+  assert.equal(many.matches.length, 20)
+  for (const search of ['a\nb', '   ', 'a'.repeat(201), true]) {
+    assert.throws(() => codeActions(JSON.stringify({ status: 'working', search })), /检索/)
+  }
+})
+
+test('直接编程按两轮交接，搜索、读取、先验收、修复和复核均以实际工具结果为准', async t => {
+  const fixed = 'export const answer = 42\n'
+  const f = await service(t, (res, { input }, n) => {
+    if (n === 1) return reply(res, { ...progress('working', '定位定义'), search: 'const answer = ' })
+    if (n === 2) return reply(res, { ...read('calc.mjs'), runTest: true })
+    if (n === 3) {
+      const file = input.code.contents.find(item => item.path === 'calc.mjs')
+      return reply(res, { ...progress('working', '修正答案并核对命令'),
+        edits: [edit('calc.mjs', file.text, fixed)], runTest: true })
+    }
+    if (n === 4) return reply(res, { ...progress('working', '验证已写入文件'), readFiles: ['calc.mjs'], search: 'const answer = 0' })
+    assert.equal(n, 5)
+    reply(res, progress('done', '已验证为 42', '修改 calc.mjs，验收通过。'))
+  })
+  const { repo, git } = project(f.home)
+  const g = await submit(f, repo, '修正答案', '--rounds', '2')
+  const review = await f.state(g.id, 'review')
+  const [a, b, c, d, e] = f.requests.map(call => call.input)
+  assert.deepEqual(f.requests.map(call => call.input.session.number), [1, 1, 2, 2, 3])
+  assert.deepEqual(f.requests.map(call => call.messages.length), [2, 4, 2, 4, 2])
+  assert.equal(a.guard.rounds, 2)
+  assert.equal(b.guard.prepare, true)
+  assert.deepEqual(b.code.search.matches, [{ path: 'calc.mjs', line: 1, text: 'export const answer = 0' }])
+  assert.equal(c.handoff.id, b.session.id)
+  assert.equal(c.handoff.turns, 2)
+  assert.equal(c.lastRealTest.exitCode, 3)
+  assert.match(c.lastRealTest.output, /actual 0/)
+  assert.match(c.next, /验收失败/)
+  assert.equal(c.code.lastTestMatches, true)
+  assert.equal(d.lastRealTest.passed, true)
+  assert.match(d.lastRealTest.output, /verified 42/)
+  assert.deepEqual(e.code.search.matches, [])
+  assert.equal(e.code.contents.find(item => item.path === 'calc.mjs').text, fixed)
+  assert.deepEqual(e.handoff.editedFiles, ['calc.mjs'])
+  assert.equal(e.lastRealTest.id, d.lastRealTest.id)
+  assert.deepEqual(review.checkpoints.map(step => step.check?.exitCode), [undefined, 3, 0, undefined, 0])
+  assert.equal(review.session.turns, 1)
+  assert.equal(git('status', '--porcelain').toString(), '')
+})
 
 test('代码目标隔离、实际失败后修正、选择应用及保护用户编辑的撤销', async t => {
   const counts = new Map()
@@ -176,6 +238,7 @@ test('代码修改后追问遇到 429，暂停重启再换会话时保留现场�
   assert.deepEqual(handoff.input.recentErrors.map(error => error.action), ['retry', 'rotate'])
   assert.equal(handoff.input.lastProgress.summary, '已修正答案')
   assert.equal(handoff.input.lastRealTest.id, first.lastRealTest.id)
+  assert.equal(handoff.input.code.lastTestMatches, false)
   assert.match(handoff.input.lastRealTest.output, /verified 42/)
   assert.deepEqual(final.checkpoints.slice(0, 2), first.checkpoints)
   assert.deepEqual(final.checkpoints.map(step => step.pid), [f.pid, f.pid, restarted.pid, restarted.pid])
