@@ -1,5 +1,6 @@
 import { closePreview, commandLabel, conversation, conversationParts, defaultTest, diffLines, duplicateNumbers, esc,
   expandSession, icon, preview, projectLabels, readDiff, sessionDirectory } from './conversation.js'
+import { closeFind, moveFind, openFind, updateFind } from './find.js'
 
 const api = window.agent
 const $ = id => document.getElementById(id)
@@ -20,9 +21,10 @@ const optionsFor = folder => projectSettings.get(folder) || { testCmd: defaultTe
 const projectNames = g => projectLabels([...state.goals.map(item => item.project), g?.project, project])
 const prompt = $('prompt'), main = $('main'), latest = $('latest'), pageRoot = $('page-root')
 const retryStatus = $('retry-status')
-const conversationControls = [pageRoot, $('tools'), $('dock'), latest]
+const search = $('conversation-search'), findBar = $('find-bar'), findQuery = $('find-query'), foldHistory = $('fold-history')
+const conversationControls = [pageRoot, $('tools'), $('dock'), latest, $('find'), findBar, foldHistory]
 const positions = new Map()
-let reading
+let reading, searchTerm = '', composing = false
 const nearEnd = () => main.scrollHeight - main.clientHeight - main.scrollTop < 24
 
 function rememberDetails() {
@@ -36,27 +38,81 @@ main.addEventListener('toggle', event => {
   if (event.target.matches('details[data-detail]')) rememberDetails()
 }, true)
 
-function updateLatest() {
+function updateLatest(target) {
   latest.hidden = !reading || nearEnd()
   if (!reading) return
+  updateReadingPosition(target)
   if (latest.hidden) reading.seen = reading.count
   const unread = reading.count - reading.seen
   latest.classList.toggle('unread', unread > 0)
   latest.querySelector('span').textContent = unread > 0 ? `${unread} 条新回复` : '回到最新'
 }
+
+function updateReadingPosition(target) {
+  if (!reading || reading.parts < 2) return
+  const log = main.querySelector('.overview')
+  if (target) reading.point = { id: target.querySelector('.session-toggle').dataset.session, top: main.scrollTop }
+  if (reading.point?.top !== main.scrollTop) reading.point = null
+  let id = reading.point?.id
+  if (!id) {
+    const line = main.scrollTop + Math.min(92, main.clientHeight / 3)
+    const section = nearEnd() ? log.lastElementChild : [...log.children].findLast(item => item.offsetTop <= line)
+    id = (section || log.firstElementChild).querySelector('.session-toggle').dataset.session
+  }
+  const active = $('goals').querySelector('.session-link[aria-current=location]')
+  if (active?.dataset.session === id) return
+  active?.removeAttribute('aria-current')
+  const link = $('goals').querySelector(`.session-link[data-session="${CSS.escape(id)}"]`)
+  link?.setAttribute('aria-current', 'location')
+  if (target) link?.scrollIntoView({ block: 'nearest' })
+}
+
+function updateFoldButton() {
+  if (foldHistory.hidden) return
+  const collapse = !!main.querySelector('.session:not(:last-child) .session-toggle[aria-expanded=true]')
+  foldHistory.dataset.collapse = String(collapse)
+  const label = collapse ? '收起旧会话' : '展开全部'
+  foldHistory.title = label
+  foldHistory.setAttribute('aria-label', label)
+  foldHistory.innerHTML = icon(collapse ? 'chevrons-down-up' : 'chevrons-up-down') + `<span>${label}</span>`
+}
+
+function foldSessions() {
+  const sections = [...main.querySelectorAll('.session')]
+  const latestSession = sections.at(-1)
+  const collapse = foldHistory.dataset.collapse === 'true'
+  // Expanding history keeps the first visible heading or the line below it in place.
+  const anchor = collapse ? latestSession : sections.find(section => section.offsetTop + section.offsetHeight > main.scrollTop) || latestSession
+  const previous = anchor.offsetTop - main.scrollTop
+  for (const section of sections) {
+    expandSession(section.querySelector('.session-toggle'), !collapse || section === latestSession)
+  }
+  main.scrollTop = anchor.offsetTop - (collapse ? Math.min(previous, 14) : previous)
+  updateFoldButton()
+  updateLatest(anchor)
+}
+
 function goLatest() {
   const last = main.querySelector('.session:last-child .session-toggle[aria-expanded=false]')
   if (last) expandSession(last, true)
+  if (reading) reading.point = null
   main.scrollTop = main.scrollHeight
   updateLatest()
 }
-main.addEventListener('scroll', updateLatest)
-new ResizeObserver(updateLatest).observe(main)
+main.addEventListener('scroll', () => updateLatest())
+new ResizeObserver(() => updateLatest()).observe(main)
 for (const el of document.querySelectorAll('[data-icon]')) el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon))
 const compact = matchMedia('(max-width: 680px)')
+const sidebarButton = document.querySelector('[data-action=sidebar]')
 function showSidebar(show) {
   document.body.classList.toggle('rail-hidden', !show)
-  document.querySelector('[data-action=sidebar]').setAttribute('aria-expanded', String(show))
+  sidebarButton.setAttribute('aria-expanded', String(show))
+  document.querySelector('.board').inert = compact.matches && show
+  if (compact.matches && show) search.focus()
+}
+function dismissSidebar() {
+  showSidebar(false)
+  sidebarButton.focus({ preventScroll: true })
 }
 compact.addEventListener('change', () => showSidebar(!compact.matches))
 showSidebar(!compact.matches)
@@ -78,7 +134,7 @@ function focusKey() {
   const data = document.activeElement?.dataset
   if (data?.file) return `[data-file="${CSS.escape(data.file)}"]`
   if (!data?.action) return ''
-  return `[data-action="${CSS.escape(data.action)}"]` + ['id', 'tab', 'batch', 'session'].filter(key => data[key])
+  return `[data-action="${CSS.escape(data.action)}"]` + ['id', 'tab', 'batch', 'session', 'project'].filter(key => data[key])
     .map(key => `[data-${key}="${CSS.escape(data[key])}"]`).join('')
 }
 function restoreFocus(selector) { if (selector) document.querySelector(selector)?.focus({ preventScroll: true }) }
@@ -107,11 +163,37 @@ function goalLink(item, projectName, number) {
   const folder = item.project ? `<span class="goal-project" title="${esc(item.project)}">${esc(projectName)}</span>` : ''
   const origin = number ? `<span class="goal-origin">${goalNumber(number)}${item.base ? `<span>起点 ${commit(item.base)}</span>` : ''}</span>` : ''
   return `<button type="button" data-action="select" class="goal-link" data-id="${esc(item.id)}" aria-current="${item.id === selectedId}">
-    ${icon('message-square')}<span>
+    ${icon(item.project ? 'message-square-code' : 'message-square')}<span>
       <span class="goal-title" title="${esc(item.title)}">${esc(item.title)}</span>
       <span class="goal-meta">${folder}<span class="goal-state ${esc(item.state)}">${item.needsAttention ? '归档待核对' : stateLabel(item)}</span></span>
       ${origin}
     </span></button>`
+}
+
+function renderList(g, names, parts) {
+  const filter = $('filter').value
+  const visible = state.goals.filter(item => {
+    if (searchTerm && ![item.title, item.project, names.get(item.project)].some(value => value?.toLowerCase().includes(searchTerm))) return false
+    if (filter === 'attention') return !item.verifying && (item.needsAttention || ['blocked', 'review', 'paused'].includes(item.state))
+    return filter === 'all' || filter === 'active' && running(item) || filter === item.state
+  })
+  const numbers = duplicateNumbers(state.goals)
+  $('clear-search').hidden = !search.value
+  $('conversation-count').textContent = searchTerm ? ' · ' + visible.length : ''
+  const empty = searchTerm || filter !== 'all' ? '没有匹配的对话' : state.online ? '暂无对话' : '后台未连接'
+  $('goals').innerHTML = visible.reverse().map(item => {
+    const link = goalLink(item, names.get(item.project), numbers.get(item.id))
+    return item.id === g?.id ? link + sessionDirectory(item.id, parts) : link
+  }).join('') || `<p class="rail-empty">${empty}</p>`
+  return numbers
+}
+
+function filterConversations() {
+  searchTerm = search.value.trim().toLowerCase()
+  if (!state) return
+  const g = goal()
+  renderList(g, projectNames(g), g ? conversationParts(g) : [])
+  updateReadingPosition()
 }
 
 // Only the daemon schedules requests. Tick this label without rebuilding the conversation.
@@ -156,20 +238,16 @@ function render(force = false) {
   $('connection').textContent = state.online ? '后台已连接 · PID ' + state.daemon.pid : '后台未连接'
   $('create').disabled = !state.online || busy
   $('connection').classList.toggle('online', state.online)
-  const visible = state.goals.filter(item => $('filter').value === 'all' ||
-    $('filter').value === 'attention' && !item.verifying && (item.needsAttention || ['blocked', 'review', 'paused'].includes(item.state)) ||
-    $('filter').value === 'active' && running(item) || $('filter').value === item.state)
-  const g = goal(), names = projectNames(g), numbers = duplicateNumbers(state.goals)
+  const g = goal(), names = projectNames(g)
   const parts = g ? conversationParts(g) : []
-  $('goals').innerHTML = visible.reverse().map(item => {
-    const link = goalLink(item, names.get(item.project), numbers.get(item.id))
-    return item.id === g?.id ? link + sessionDirectory(item.id, parts) : link
-  }).join('') ||
-    `<p class="rail-empty">${state.online ? '暂无对话' : '后台未连接'}</p>`
+  const numbers = renderList(g, names, parts)
+  $('find').hidden = !g || g.executor === 'demo'
+  foldHistory.hidden = tab !== 'overview' || parts.length < 2
   const top = main.scrollTop, page = `${g?.id}:${tab}`
   const changedPage = lastPage !== page
-  if (reading) reading.top = nearEnd() ? null : top
+  if (reading) reading.top = nearEnd() && !findQuery.value ? null : top
   if (changedPage) {
+    closeFind()
     rememberDetails()
     reading = null; latest.hidden = true
   }
@@ -241,6 +319,8 @@ function render(force = false) {
       }
     }
     main.scrollTop = reading.top ?? (attention ? 0 : main.scrollHeight)
+    updateFoldButton()
+    if (!composing) updateFind()
     updateLatest()
   } else {
     if (tab === 'files') renderDiff()
@@ -266,6 +346,15 @@ function renderComposer(g, names = projectNames(g)) {
     prompt.value = drafts.get(key) || ''
   }
   const path = g ? g.project : project
+  const recent = $('recent-projects')
+  recent.hidden = !!g || !!path || !state.online || !names.size
+  if (recent.hidden) recent.replaceChildren()
+  else {
+    const projects = [...new Set(state.goals.map(item => item.project).filter(Boolean).reverse())].slice(0, 3)
+    recent.innerHTML = '<span>最近项目</span>' + projects.map(folder =>
+      `<button type="button" data-action="recent" data-project="${esc(folder)}" title="${esc(folder)}">${icon('folder-open')}<span>${esc(names.get(folder))}</span></button>`
+    ).join('')
+  }
   const blocked = g && (g.reviewTx || g.inFlight && !running(g))
   prompt.maxLength = g ? 4000 : 3000
   prompt.disabled = Boolean(blocked || g?.verifying)
@@ -290,6 +379,7 @@ function renderComposer(g, names = projectNames(g)) {
 function selectConversation(id) {
   // Keep navigation and refresh available while the outgoing page is still visible.
   navigation++
+  closeFind()
   for (const part of conversationControls) part.inert = true
   selectedId = id
   tab = 'overview'
@@ -321,6 +411,7 @@ async function sendMessage() {
       prompt.value = ''
       selectConversation(sent.id)
       $('filter').value = 'all'
+      searchTerm = search.value = ''
     }
     await refresh(true)
     if (selectedId === sent.id) { goLatest(); prompt.focus() }
@@ -685,6 +776,17 @@ async function act(action, element) {
     showSidebar(document.body.classList.contains('rail-hidden'))
     return
   }
+  if (action === 'hide-sidebar') return dismissSidebar()
+  if (action === 'clear-search') {
+    search.value = ''
+    filterConversations()
+    search.focus()
+    return
+  }
+  if (action === 'find') return findBar.hidden ? startFind() : closeFind(true)
+  if (action === 'find-close') return closeFind(true)
+  if (action === 'find-next' || action === 'find-prev') return revealHit(moveFind(action === 'find-next' ? 1 : -1))
+  if (action === 'fold-history') return foldSessions()
   if (action === 'new' || action === 'new-at-head' || action === 'select') {
     if (sending) return
     let hint = ''
@@ -714,6 +816,11 @@ async function act(action, element) {
     if (path && view === navigation && version === formVersion && !goal()) { selectProject(path); prompt.focus() }
     return
   }
+  if (action === 'recent' && !goal() && !sending) {
+    selectProject(element.dataset.project)
+    prompt.focus()
+    return
+  }
   if (action === 'options') return projectForm()
   if (action === 'session-index' || action === 'jump-session') {
     if (element.dataset.id !== selectedId || goal()?.id !== selectedId || pageRoot.inert) return
@@ -732,16 +839,22 @@ async function act(action, element) {
     expandSession(anchor, true)
     anchor.scrollIntoView({ block: 'start' })
     anchor.focus({ preventScroll: true })
-    updateLatest()
+    updateFoldButton()
+    updateLatest(anchor.closest('.session'))
     return
   }
   if (action === 'toggle-session') {
     expandSession(element, element.getAttribute('aria-expanded') !== 'true')
-    updateLatest()
+    updateFoldButton()
+    updateLatest(element.closest('.session'))
     return
   }
   if (action === 'latest') { goLatest(); (prompt.disabled || $('dock').hidden ? main : prompt).focus({ preventScroll: true }); return }
-  if (action === 'preview') return preview(element, goal())
+  if (action === 'preview') {
+    await preview(element, goal())
+    if (view === navigation && !composing) updateFind()
+    return
+  }
   if (action === 'copy') {
     const result = goal().checkpoints[Number(element.dataset.step)].result
     await navigator.clipboard.writeText(result.answer || result.summary)
@@ -843,7 +956,71 @@ document.addEventListener('click', event => {
     else notice(error.message)
   })
 })
-$('filter').addEventListener('change', () => render(true))
+function startFind() {
+  if ($('find').hidden || pageRoot.inert) return
+  if (compact.matches) showSidebar(false)
+  if (tab !== 'overview') { tab = 'overview'; render(true) }
+  openFind()
+}
+
+function revealHit(section) {
+  if (!section) return
+  updateFoldButton()
+  updateLatest(section)
+}
+
+$('filter').addEventListener('change', filterConversations)
+search.addEventListener('input', event => { if (!event.isComposing) filterConversations() })
+search.addEventListener('compositionend', filterConversations)
+findQuery.addEventListener('compositionstart', () => { composing = true })
+findQuery.addEventListener('compositionend', () => {
+  composing = false
+  revealHit(updateFind(true))
+})
+findQuery.addEventListener('input', event => {
+  if (!event.isComposing && !composing) revealHit(updateFind(true))
+})
+document.addEventListener('keydown', event => {
+  if ($('dialog').open || event.isComposing || event.keyCode === 229 || event.altKey) return
+  if (event.ctrlKey && !event.shiftKey) {
+    if (event.key.toLowerCase() === 'k') {
+      event.preventDefault()
+      showSidebar(true)
+      search.focus()
+      search.select()
+    } else if (event.key.toLowerCase() === 'f') {
+      event.preventDefault()
+      startFind()
+    }
+    return
+  }
+  if (event.key === 'Escape' && event.target === search && search.value) {
+    event.preventDefault()
+    search.value = ''
+    filterConversations()
+    return
+  }
+  if (event.key === 'Escape' && compact.matches && !document.body.classList.contains('rail-hidden')) {
+    event.preventDefault()
+    dismissSidebar()
+    return
+  }
+  if (event.target === search) {
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      $('goals').querySelector('.goal-link')?.click()
+    }
+    return
+  }
+  if (findBar.hidden || composing || findBar.inert) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeFind(true)
+  } else if (event.target === findQuery && event.key === 'Enter') {
+    event.preventDefault()
+    revealHit(moveFind(event.shiftKey ? -1 : 1))
+  }
+})
 $('form').addEventListener('change', event => {
   if (event.target.name !== 'executor') return
   const mode = event.target.value

@@ -132,10 +132,17 @@ function assistant(g, step, index, check) {
 // The same persisted sequence drives the sidebar and the conversation, including sessions with only errors.
 export function conversationParts(g) {
   const events = [{ key: 'title', at: g.createdAt, render: () => user(g.title, g.createdAt) }]
-  const last = g.lastRealTest
+  // Later turns carry earlier finish checks. Show ID-less legacy reports only when current.
+  const reports = new Map()
+  for (const step of g.checkpoints) {
+    const previous = step.input?.lastRealTest
+    if (previous?.id && previous.finishedAt) reports.set(previous.id, previous)
+  }
+  if (g.lastRealTest) reports.set(g.lastRealTest.id, g.lastRealTest)
   for (const [i, note] of (g.notes || []).entries()) events.push({ key: `note:${i}`, at: note.at, render: () => user(note.text, note.at) })
   for (const [index, step] of g.checkpoints.entries()) {
-    const check = step.check || (last?.id === step.attemptId ? last : null)
+    const check = step.check || (step.attemptId && reports.get(step.attemptId))
+    if (check?.id) reports.delete(check.id)
     events.push({ key: `step:${index}:${check?.id || ''}`, at: step.at, step, sessionId: step.sessionId || step.input?.session?.id,
       render: () => step.kind === 'model'
         ? assistant(g, step, index, check)
@@ -147,12 +154,12 @@ export function conversationParts(g) {
     // Older CODE_INTERRUPTED records precede the reconciliation for the same attempt.
     const sessionId = error.sessionId || (error.code === 'CODE_INTERRUPTED' && (errors[i + 1]?.sessionId || g.inFlight?.sessionId))
     events.push({ key: `error:${i}`, at: error.at, sessionId, error,
-      render: () => `<div class="event">${timestamp(error.at)}<span>${esc(text)}</span></div>` })
+      render: () => `<div class="event${error.action === 'reconciled' ? ' reconciled' : ''}">${timestamp(error.at)}<span>${esc(text)}</span></div>` })
   }
-  if (last && !g.checkpoints.some(step => step.attemptId === last.id)) {
-    const sessionId = last.id && (last.id === g.inFlight?.id ? g.inFlight.sessionId :
-      errors.find(error => error.attemptId === last.id)?.sessionId)
-    events.push({ key: `check:${last.id || last.finishedAt}`, at: last.finishedAt, sessionId, render: () => checkLine(g, last) })
+  for (const report of reports.values()) {
+    const sessionId = report.id && (report.id === g.inFlight?.id ? g.inFlight.sessionId :
+      errors.find(error => error.attemptId === report.id)?.sessionId)
+    events.push({ key: `check:${report.id || report.finishedAt}`, at: report.finishedAt, sessionId, render: () => checkLine(g, report) })
   }
   let activity = ''
   if (g.verifying) activity = '正在复验'
@@ -202,7 +209,7 @@ export function sessionDirectory(goalId, parts) {
     const at = part.events[0]?.at
     const label = '会话 ' + (part.session?.number || part.number)
     return `<li><button type="button" class="session-link" data-action="jump-session" data-id="${esc(goalId)}"
-      data-session="${esc(part.id)}" ${latest ? 'aria-current="step"' : ''} title="${esc(part.summary)}">
+      data-session="${esc(part.id)}" ${latest ? 'data-latest' : ''} title="${esc(part.summary)}">
       <span>${esc(label)}${latest ? '<small>最新</small>' : at ? timestamp(at) : ''}</span>
       <span class="session-excerpt">${esc(part.summary)}</span></button></li>`
   })
@@ -266,7 +273,8 @@ export function conversation(log, g, parts) {
       button.querySelector('.session-title').textContent = '会话 ' + (part.session?.number || part.number)
       button.querySelector('.session-reason').textContent = reasons[reason] || reason || ''
       button.querySelector('.session-summary').textContent = part.summary
-      button.querySelector('.reply-count').textContent = part.replies + ' 条回复'
+      const errorOnly = !part.replies && part.events.some(event => event.error)
+      button.querySelector('.reply-count').textContent = errorOnly ? '执行记录' : part.replies + ' 条回复'
       section.querySelector('.session-body').hidden = !open
     }
     renderEvents(section.querySelector('.session-body'), part.events)

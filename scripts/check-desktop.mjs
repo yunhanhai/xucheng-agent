@@ -176,10 +176,28 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   async function compose(text) {
     await evaluate(`(()=>{const input=document.getElementById('prompt');input.focus();input.value=${JSON.stringify(text)};input.dispatchEvent(new Event('input'));return true})()`)
   }
-  async function enter() {
+  async function press(key, modifiers = 0) {
+    const code = key.length === 1 ? 'Key' + key.toUpperCase() : key
+    const windowsVirtualKeyCode = { Enter: 13, Escape: 27 }[key] || key.toUpperCase().charCodeAt(0)
+    const event = { key, code, modifiers, windowsVirtualKeyCode }
     // Native buttons also need the character event to activate on Enter.
-    await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' })
-    await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+    await cdp('Input.dispatchKeyEvent', { type: 'keyDown', ...event, text: key === 'Enter' ? '\r' : '' })
+    await cdp('Input.dispatchKeyEvent', { type: 'keyUp', ...event })
+  }
+  const enter = () => press('Enter')
+  const ctrl = 2, shift = 8
+  async function findText(text) {
+    await evaluate("document.getElementById('find-query').select();true")
+    await cdp('Input.insertText', { text })
+    return evaluate("document.getElementById('find-count').textContent")
+  }
+  function currentHit() {
+    return evaluate(`(()=>{
+      const range = [...CSS.highlights.get('active-hit')][0]
+      const hit = range.getBoundingClientRect(), view = main.getBoundingClientRect()
+      const part = range.startContainer.parentElement.closest('.session-body')
+      return [range.toString(), part.id, hit.height > 0 && hit.top >= view.top && hit.bottom <= view.bottom]
+    })()`)
   }
   async function submit() {
     await evaluate("document.getElementById('form').requestSubmit();true")
@@ -193,6 +211,10 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     await evaluate('window.scrollTo(0,0);true')
     const image = await cdp('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
     await writeFile(join(output, name + '.png'), Buffer.from(image.data, 'base64'))
+  }
+  async function scrollMessages(top) {
+    // Chromium defers native scroll events until a covered test window can paint again.
+    await evaluate(`main.scrollTop=${top}; if (document.hidden) main.dispatchEvent(new Event('scroll')); true`)
   }
   async function checkReadingButton() {
     const bounds = await evaluate(`(()=>{
@@ -325,9 +347,19 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   await evaluate("document.getElementById('send').click();true")
   await until('已完成的对话可接着问', () => evaluate("document.querySelectorAll('.reply').length===2 && document.querySelector('.overview').textContent.includes('75')"))
   const textGoal = (await f.run('list')).find(item => item.title === question)
+  await press('f', ctrl)
+  assert.equal(await evaluate('document.activeElement.id'), 'find-query')
+  assert.equal(await findText('检查 total 是否'), '1 / 1')
+  assert.deepEqual(await currentHit(), ['检查 total 是否', 'part-1', true], '跨行内代码定位整段文字')
+  assert.equal(await findText('775 元'), '1 / 1')
+  assert.deepEqual(await currentHit(), ['775 元', 'part-1', true], '定位长表格末行')
+  await press('Escape')
+  assert.ok(await evaluate("document.getElementById('find-bar').hidden && !CSS.highlights.has('active-hit')"))
   await compose('数量为零时怎么验证？'); await enter()
   await until('等待第三次回答', async () => heldReply && await evaluate("document.querySelector('.activity')?.textContent.includes('模型')"))
   assert.ok(await evaluate("main.scrollHeight - main.clientHeight > 300 && main.scrollHeight - main.scrollTop - main.clientHeight < 2"))
+  await press('f', ctrl)
+  assert.equal(await findText('0 元'), '1 / 16')
   await evaluate(`(()=>{
     document.querySelector('.message-controls details').open=true
     const code=document.querySelector('.reply code')
@@ -337,8 +369,12 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   })()`)
   reply(heldReply, progress('done', '零数量的预期值', '数量为 0 时，购物车总价应当为 **0 元**。')); heldReply = null
   await until('上翻期间收到新回复', () => evaluate("document.querySelectorAll('.reply').length===3"))
+  assert.equal(await evaluate("document.getElementById('find-count').textContent"), '1 / 17', '新回复更新匹配数并保留已有匹配项')
+  assert.equal(await evaluate('document.activeElement.id'), 'find-query')
   const reading = await evaluate(`({top:main.scrollTop, expanded:document.querySelector('.message-controls details').open, selection:getSelection().toString()})`)
   assert.deepEqual(reading, { top: 64, expanded: true, selection: 'total' })
+  await press('Escape')
+  assert.equal(await evaluate('getSelection().toString()'), 'total', '退出查找后仍可复制选中的代码')
   await until('上翻时显示新回复提示', () => evaluate("!document.getElementById('latest').hidden && document.getElementById('latest').textContent.includes('新回复')"))
   await checkReadingButton()
   await capture('chat-reading')
@@ -374,7 +410,7 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   assert.ok(await evaluate("main.scrollTop===64 && document.querySelector('.message-controls details').open && document.getElementById('latest').textContent.includes('新回复')"))
   await click('latest')
   await until('回到最新并清除提示', () => evaluate("main.scrollHeight-main.scrollTop-main.clientHeight<2 && document.getElementById('latest').hidden"))
-  await evaluate('main.scrollTop=80;true')
+  await scrollMessages(80)
   await until('上翻已读内容', () => evaluate("!document.getElementById('latest').hidden && document.getElementById('latest').textContent.trim()==='回到最新'"))
   t.diagnostic('长对话自动跟随至底部，上翻后新回复未打断选中文本与展开详情，跨对话保留位置和草稿，回到最新后提示清除')
   await compose('打折时怎么算？'); await enter()
@@ -452,18 +488,26 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   await capture('chat-code')
   const firstCheckId = f.onDisk(chat.id).checkpoints.find(step => step.check).check.id
   const firstOutput = `[data-check="${firstCheckId}"]`
+  await click('find')
+  assert.equal(await findText('75 元'), '1 / 1')
   await click('preview', firstOutput)
   await until('第一轮输出', () => evaluate("document.querySelector('.tool-preview .log')?.textContent.includes('3 件商品')"))
+  assert.equal(await evaluate("document.getElementById('find-count').textContent"), '2 / 2')
+  assert.ok(await evaluate("!![...CSS.highlights.get('active-hit')][0].startContainer.parentElement.closest('.reply')"), '同一回复的命令输出含相同文字，保留原选中项')
   assert.ok(!await evaluate("document.querySelector('.tool-preview .log').textContent.includes('0 件商品')"))
   await click('preview', '[data-path="cart.mjs"]')
   await until('对话内显示指定文件的实际差异', () => evaluate("document.querySelector('.tool-preview .add')?.textContent.includes('price * count')"))
+  assert.equal(await findText('count+export'), '无匹配', '不能把两行差异拼成一个匹配项')
+  assert.equal(await findText('price * count'), '1 / 1')
+  assert.deepEqual(await currentHit(), ['price * count', 'part-1', true])
+  await click('find-close')
   assert.ok(await evaluate("document.querySelector('.tool-preview .minus').textContent.includes('price + count') && !document.querySelector('.tool-preview .diff').textContent.includes('assert.equal') && !document.querySelector('[data-action=apply]')"))
   await cdp('Emulation.setDeviceMetricsOverride', { width: 1240, height: 1310, deviceScaleFactor: 1, mobile: false })
   await evaluate('main.scrollTop=0;true')
   await capture('chat-inline')
   await cdp('Emulation.setDeviceMetricsOverride', { width: 760, height: 800, deviceScaleFactor: 1, mobile: false })
   assert.ok(await evaluate("document.documentElement.scrollWidth<=innerWidth && document.getElementById('main').scrollWidth<=document.getElementById('main').clientWidth"))
-  await evaluate('main.scrollTop=90;true')
+  await scrollMessages(90)
   await until('窄窗口显示阅读按钮', () => evaluate("!document.getElementById('latest').hidden"))
   await checkReadingButton()
   await capture('chat-narrow')
@@ -591,7 +635,11 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   await until('零售对话可查看独立的三份报告', () => evaluate("document.getElementById('check-choice')?.options.length===3 && document.getElementById('check-output')?.textContent.includes('0 件商品')"))
   await evaluate("document.querySelector('[data-action=new]').click();document.getElementById('check-choice').dispatchEvent(new Event('change',{bubbles:true}));true")
   await until('已回到新对话', () => evaluate("!document.getElementById('options').hidden"))
-  await setProject(repo)
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('#recent-projects button')].map(el=>el.textContent.trim())"), ['批发/示例项目', '零售/示例项目'])
+  await capture('projects-recent')
+  await evaluate("document.querySelectorAll('#recent-projects button')[1].focus();true")
+  await enter()
+  assert.equal(await evaluate("document.getElementById('project').title"), repo)
   assert.deepEqual(await composerState(), ['仅零售项目的新草稿', 'node cart.test.mjs'])
   await setProject('')
   await compose('普通对话草稿')
@@ -599,7 +647,21 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   assert.deepEqual(await composerState(), ['仅零售项目的新草稿', 'node cart.test.mjs'])
   await setProject('')
   assert.deepEqual(await composerState(), ['普通对话草稿', ''])
-  await switchChat(bulk.id)
+  const beforeSearch = requests.length
+  await click('sidebar')
+  await press('k', ctrl)
+  assert.equal(await evaluate('document.activeElement.id'), 'conversation-search')
+  await cdp('Input.insertText', { text: '批发' })
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.goal-link')].map(item=>item.dataset.id)"), [bulk.id])
+  await evaluate("document.getElementById('filter').value='completed';document.getElementById('filter').dispatchEvent(new Event('change'));true")
+  assert.equal(await evaluate("document.getElementById('goals').textContent"), '没有匹配的对话')
+  await evaluate("document.getElementById('filter').value='all';document.getElementById('filter').dispatchEvent(new Event('change'));true")
+  await enter()
+  await until('搜索后回车进入批发对话', () => evaluate(`main.dataset.goal==='${bulk.id}' && !!document.querySelector('.overview')`))
+  await click('clear-search')
+  assert.deepEqual(await composerState(), ['批发项目的追问草稿', 'node bulk.test.mjs'])
+  assert.equal(requests.length, beforeSearch)
+  t.diagnostic('最近项目区分同名目录并恢复草稿和命令，Ctrl+K 组合项目与状态筛选，回车打开原对话')
   await closeWindow(); await launch()
   await until('重开仍在批发项目', () => evaluate(`main.dataset.goal==='${bulk.id}' && document.getElementById('project').textContent.includes('批发/示例项目')`))
   assert.deepEqual(await composerState(), ['', 'node bulk.test.mjs'])
@@ -663,8 +725,53 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   assert.ok(await evaluate(`[...document.querySelectorAll('.goal-link')].every(link =>
     link.getBoundingClientRect().bottom >= link.querySelector('.goal-meta').getBoundingClientRect().bottom)`), '展开目录后侧栏不能挤压相邻对话')
   await capture('session-compact')
+  const folded = () => evaluate("[...document.querySelectorAll('.session-body')].map(body=>body.hidden)")
+  await click('fold-history')
+  assert.deepEqual(await folded(), [true, true, false])
+  await evaluate('main.scrollTop=0;true')
+  await click('fold-history')
+  assert.deepEqual(await folded(), [false, false, false])
+  assert.equal(await evaluate('main.scrollTop'), 0, '从顶部展开旧段，保留第一行')
+  await click('fold-history')
+  await click('tab', '[data-tab="checks"]')
+  await until('从验收页发起对话查找', () => evaluate("!!document.getElementById('check-choice')"))
+  await press('f', ctrl)
+  assert.equal(await evaluate('document.activeElement.id'), 'find-query')
+  assert.equal(await findText('需要开启新会话'), '1 / 1')
+  assert.deepEqual(await currentHit(), ['需要开启新会话', 'part-2', true])
+  assert.deepEqual(await folded(), [true, false, false])
+  assert.deepEqual(await evaluate("['[aria-current=location]','[data-latest]'].map(key=>document.querySelector('.session-link'+key).dataset.session)"), sessionIds.slice(1))
+  await capture('session-find')
+  assert.equal(await findText('本轮文本'), '1 / 2')
+  assert.ok(await evaluate("document.querySelector('#part-1 details').open"))
+  await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true}));true")
+  assert.deepEqual(await currentHit(), ['本轮文本', 'part-1', true])
+  await enter()
+  assert.deepEqual(await currentHit(), ['本轮文本', 'part-3', true])
+  await click('refresh')
+  await until('查找期间刷新', () => evaluate("window.agent.state('new').then(()=>document.getElementById('find-count').textContent==='2 / 2')"))
+  assert.equal(await evaluate('document.activeElement.id'), 'find-query')
+  await press('Enter', shift)
+  assert.deepEqual(await currentHit(), ['本轮文本', 'part-1', true])
+  assert.equal(await findText('CART.MJS'), '1 / 2')
+  assert.deepEqual(await currentHit(), ['cart.mjs', 'part-3', true])
+  assert.equal(await findText('不存在的内容.*'), '无匹配')
+  assert.ok(await evaluate("document.querySelector('[data-action=find-next]').disabled && !CSS.highlights.has('active-hit')"))
+  await press('Escape')
+  assert.equal(await evaluate("document.getElementById('prompt').value"), '保留选段时的草稿')
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 760, deviceScaleFactor: 1, mobile: false })
+  await until('窄屏折叠侧栏', () => evaluate("document.body.classList.contains('rail-hidden')"))
+  await press('k', ctrl)
+  assert.ok(await evaluate("document.querySelector('.board').inert && document.activeElement.id==='conversation-search'"))
+  await cdp('Input.insertText', { text: '文件说明' })
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.goal-link')].map(item=>item.dataset.id)"), [quick.id])
+  await press('Escape')
+  assert.equal(await evaluate("document.getElementById('conversation-search').value"), '')
+  await press('Escape')
+  assert.ok(await evaluate("!document.querySelector('.board').inert && document.activeElement.dataset.action==='sidebar'"))
   await cdp('Emulation.clearDeviceMetricsOverride')
   assert.equal(requests.filter(item => item.goalId === quick.id).length, 3)
+  t.diagnostic('Ctrl+F 跨 Markdown 和长表格定位，展开命令输出保持原匹配。收起旧段、展开全部、查找错误和执行详情、前后切换、刷新、输入法与窄屏退出通过')
   t.diagnostic('普通对话入口设置每会话 1 轮，自动接力、仅有错误的中间段、跨标签键盘定位、两种折叠、重开与命令输出保留均通过')
 
   // Both conversations edit cart.mjs in the same project. The CLI may write between preview and click.
@@ -1012,10 +1119,14 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   await until('空闲', () => evaluate("!document.querySelector('[data-action=finish]').disabled"))
   await evaluate("document.querySelector('.task-info').open=true;true")
   await click('note')
-  // Finish as soon as the form closes, before the previous dialog's cleanup runs.
-  await evaluate(`document.getElementById('dialog').addEventListener('close', () => {
-    document.querySelector('[data-action=finish]').click()
-  }, { capture: true, once: true });true`)
+  // A hidden Electron window may defer 'close'. Click after open is removed, before dialog cleanup.
+  await evaluate(`(()=>{
+    const observer = new MutationObserver(() => {
+      observer.disconnect()
+      document.querySelector('[data-action=finish]').click()
+    })
+    observer.observe(document.getElementById('dialog'), { attributeFilter: ['open'] })
+  })()`)
   await fill({ text: '请再次核对接力记录的内容。' }); await submit()
   await until('补充要求阻止完成', () => evaluate("document.getElementById('notice').textContent.includes('用户补充')"))
   await click('resume')
@@ -1228,6 +1339,7 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
 
   let diagnosticMode = 'legacy', diagnosticRequests = 0
   const projects = [f.onDisk(chat.id), f.onDisk(bulk.id)]
+  const afterFinish = f.onDisk(target.id), oldFinish = afterFinish.lastRealTest
   let heldCheck
   const faultServer = createServer(async (req, res) => {
     let body = ''
@@ -1237,11 +1349,14 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
       const project = projects.find(item => item.id === input.id)
       if (input.command === 'list') return res.end(JSON.stringify(projects.map(({ id, title, state, project }) => ({ id, title, state, project }))))
       if (input.command === 'status' && project) return res.end(JSON.stringify(project))
-      if (input.command === 'checks') return res.end(JSON.stringify({ checks: [project.lastRealTest] }))
+      const checks = [project?.lastRealTest]
+      if (project === afterFinish && project.lastRealTest.id !== oldFinish.id) checks.push(oldFinish)
+      if (input.command === 'checks') return res.end(JSON.stringify({ checks }))
       if (input.command === 'check') {
-        assert.equal(input.checkId, project.lastRealTest.id)
+        const report = checks.find(item => item.id === input.checkId)
+        assert.ok(report)
         if (input.id === chat.id) { heldCheck = res; return }
-        return res.end(JSON.stringify(project.lastRealTest))
+        return res.end(JSON.stringify(report))
       }
     }
     if (input.command === 'status') return res.end(JSON.stringify({ pid: process.pid }))
@@ -1307,7 +1422,8 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     await click('refresh')
     await until('接续前的旧会话', () => evaluate(`!!document.querySelector('.goal-link[data-id="${continued.id}"]')`))
     await switchChat(continued.id)
-    await evaluate("main.scrollTop=180;getSelection().selectAllChildren(document.querySelector('.reply tbody td'));true")
+    await scrollMessages(180)
+    await evaluate("getSelection().selectAllChildren(document.querySelector('.reply tbody td'));true")
     const selectedLine = () => evaluate("[getSelection().toString(),document.querySelector('.reply tbody td').getBoundingClientRect().top]")
     await until('上翻后保留选区', () => evaluate("!document.getElementById('latest').hidden"))
     const line = await selectedLine()
@@ -1336,6 +1452,36 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     assert.ok(await evaluate("document.querySelector('#part-2').textContent.includes('旧版中断记录') && !!document.querySelector('#part-2 [data-check=cancelled-attempt]')"))
     assert.deepEqual(await selectedLine(), line)
     t.diagnostic('上翻后首次出现接力标题，选区与行位置不变。暂停验收报告、旧版中断记录与核对记录均留在发起会话')
+
+    // A follow-up can carry the same finish report through several turns before its own check.
+    projects.push(afterFinish)
+    await click('refresh')
+    await until('已完成的复验目标', () => evaluate(`!!document.querySelector('.goal-link[data-id="${afterFinish.id}"]')`))
+    await switchChat(afterFinish.id)
+    const finishPart = `[data-session="${afterFinish.session.id}"]`
+    const finishLink = `[data-check="${oldFinish.id}"]`
+    await click('preview', finishLink)
+    await until('展开完成前复验报告', () => evaluate("document.querySelector('.tool-preview .log')?.textContent.includes('复验测试命令通过')"))
+    await click('toggle-session', finishPart)
+    const autoIds = afterFinish.checkpoints.filter(step => step.check).map(step => step.check.id)
+    const at = new Date().toISOString()
+    const session = { id: 'after-finish', number: afterFinish.session.number + 1, turns: 2 }
+    const nextReport = { ...oldFinish, id: 'new-check', purpose: 'model', finishedAt: at, output: '追问验收通过' }
+    const turn = { kind: 'model', at, sessionId: session.id, input: { session, lastRealTest: oldFinish } }
+    afterFinish.notes.push({ at, text: '请再核对一次' })
+    afterFinish.checkpoints.push({ ...turn, result: progress('working', '再次核对') },
+      { ...turn, attemptId: nextReport.id, check: nextReport, result: progress('done', '已核对', '等待审查') })
+    Object.assign(afterFinish, { state: 'review', session, lastRealTest: nextReport })
+    await click('refresh')
+    await until('显示追问的新验收', () => evaluate("!!document.querySelector('.operation[data-check=new-check]')"))
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.overview .operation[data-tab=checks]')].map(el=>el.dataset.check)"),
+      [...autoIds, oldFinish.id, nextReport.id])
+    assert.ok(await evaluate(`document.querySelector('.operation${finishLink}').closest('.session-body').hidden`))
+    await click('jump-session', finishPart)
+    assert.ok(await evaluate(`document.querySelector('.operation${finishLink}').closest('.tool-result').querySelector('.log')?.textContent.includes('复验测试命令通过')`))
+    await click('tab', finishLink)
+    await until('从历史会话进入原复验报告', () => evaluate(`document.querySelector('[data-check-detail]')?.dataset.checkDetail==='${oldFinish.id}'`))
+    t.diagnostic('追问后完成前复验与自动验收各显示一次，原段的折叠状态与展开输出保留，按原 ID 打开历史报告')
   } finally {
     faultServer.closeAllConnections(); await new Promise(resolve => faultServer.close(resolve))
   }

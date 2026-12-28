@@ -11,25 +11,45 @@
 <body>
   <div class="surface">
     <aside class="rail" id="sidebar">
-      <div class="brand"><img src="icon.png" alt=""><strong>续程 Agent</strong></div>
+      <div class="brand">
+        <img src="icon.png" alt=""><strong>续程 Agent</strong>
+        <button type="button" id="close-sidebar" data-action="hide-sidebar" data-icon="x" aria-label="关闭侧栏" title="关闭侧栏 (Esc)"></button>
+      </div>
       <div class="new-row">
         <button type="button" data-action="new" id="new-chat" data-icon="square-pen">新对话</button>
         <button type="button" data-action="create" id="create" data-icon="sliders-horizontal" aria-label="高级任务" title="高级任务"></button>
       </div>
-      <div class="rail-heading"><h2>对话</h2><select id="filter" aria-label="筛选对话"><option value="all">全部</option><option value="attention">需要处理</option><option value="active">正在推进</option><option value="completed">已完成</option><option value="archived">已归档</option></select></div>
+      <div class="rail-search" data-icon="search">
+        <input id="conversation-search" type="search" aria-label="搜索对话或项目" placeholder="搜索对话或项目" aria-controls="goals" aria-keyshortcuts="Control+k" autocomplete="off">
+        <kbd>Ctrl K</kbd>
+        <button type="button" id="clear-search" data-action="clear-search" data-icon="x" aria-label="清空对话搜索" title="清空搜索" hidden></button>
+      </div>
+      <div class="rail-heading"><h2>对话<span id="conversation-count" role="status"></span></h2><select id="filter" aria-label="筛选对话"><option value="all">全部</option><option value="attention">需要处理</option><option value="active">正在推进</option><option value="completed">已完成</option><option value="archived">已归档</option></select></div>
       <nav id="goals" aria-label="对话列表"></nav>
       <div class="rail-footer">
         <p id="connection" role="status">正在连接…</p>
         <button type="button" data-action="settings" data-icon="settings">模型与后台设置</button>
       </div>
     </aside>
+    <div id="rail-shade" data-action="hide-sidebar" aria-hidden="true"></div>
     <div class="board">
       <header class="topbar">
         <button data-action="sidebar" data-icon="panel-left" aria-label="切换侧栏" title="切换侧栏" aria-controls="sidebar" aria-expanded="true"></button>
         <div id="heading"></div>
         <div id="tools"></div>
+        <button id="fold-history" type="button" data-action="fold-history" aria-controls="main" hidden></button>
+        <button id="find" type="button" data-action="find" data-icon="search" aria-label="查找当前对话" title="查找当前对话 (Ctrl+F)" aria-controls="find-bar" aria-expanded="false" aria-keyshortcuts="Control+f" hidden></button>
         <button data-action="refresh" data-icon="refresh-cw" aria-label="刷新" title="刷新"></button>
       </header>
+      <div id="find-bar" role="search" aria-label="查找当前对话" hidden>
+        <div class="find-box" data-icon="search">
+          <input id="find-query" placeholder="查找当前对话" type="text" aria-label="查找当前对话中的消息、文件或命令" aria-controls="main" autocomplete="off" spellcheck="false">
+          <span id="find-count" role="status" aria-live="polite"></span>
+          <button type="button" data-action="find-prev" data-icon="chevron-up" aria-label="上一个匹配项" title="上一个 (Shift+Enter)" disabled></button>
+          <button type="button" data-action="find-next" data-icon="chevron-down" aria-label="下一个匹配项" title="下一个 (Enter)" disabled></button>
+          <button type="button" data-action="find-close" data-icon="x" aria-label="关闭查找" title="关闭查找 (Esc)"></button>
+        </div>
+      </div>
       <div id="notice" class="notice" role="alert" hidden></div>
       <main id="main" tabindex="-1"><div id="page-root"><div id="content"></div></div></main>
       <button type="button" id="latest" data-action="latest" data-icon="arrow-up" aria-controls="main" hidden><span></span></button>
@@ -45,13 +65,14 @@
           <textarea id="prompt" rows="2" aria-label="发送消息" placeholder="问个问题，或选择项目开始编程…" maxlength="3000"></textarea>
           <div class="composer-tools">
             <button type="button" id="project" data-action="project" data-icon="folder-open"><span>选择项目</span></button>
-            <button type="button" id="options" data-action="options" data-icon="square-terminal" title="项目与会话设置" aria-label="项目与会话设置"></button>
+            <button type="button" id="options" data-action="options" data-icon="square-terminal" title="项目与会话设置" aria-label="项目与会话设置"><span>会话设置</span></button>
             <span class="spacer"></span>
             <button type="button" id="model" data-action="settings"><span></span><svg class="icon" aria-hidden="true"><use href="vendor/lucide.svg#chevron-down"></use></svg></button>
             <button type="submit" id="send" class="primary" data-icon="arrow-up" title="发送" aria-label="发送" disabled></button>
           </div>
         </form>
         <div id="context"></div>
+        <div id="recent-projects" hidden></div>
       </div>
     </div>
   </div>

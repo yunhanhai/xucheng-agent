@@ -4,6 +4,9 @@
 
 ## 当前已完成
 
+- **0.2.8 增加跨会话查找、收起旧会话和历史复验回看。** `Ctrl+K` 搜索标题与项目，可结合状态筛选。`Ctrl+F` 查找当前对话，匹配时打开折叠段及执行详情。侧栏亮底和圆环跟随阅读位置，实心圆标出“最新”。顶栏支持收起全部旧段和展开全部。新对话列出最近三个项目，沿用窗口内该目录的草稿和会话设置。入口与交互见 [使用说明](README.md) 和 [界面规则](DESIGN.md)。
+- `web/find.js` 使用浏览器 Range 和自定义高亮查找显示文本。`web/app.js`、`web/index.html`、`web/style.css` 和 `web/vendor/lucide.svg` 更新导航、输入区、执行记录和窄窗口交互。`web/conversation.js` 合并检查点保存的上次报告与当前报告，按 ID 去重并关联到原会话。新用例在 `scripts/check-desktop.mjs`。本版沿用既有后台协议、存档和依赖版本。
+- 本机只有主工作树，`main` 跟踪私有仓库 `origin/main`。原来只有项目初始化提交 `18e97b0`。已核对 0.2.7 源码包与工作区的 58 个文件一致，单独提交并推送基线 `be8150d`。0.2.8 在该基线上开发。运行数据、实测项目、窗口截图和交付包在本机保留，以下 `artifacts/` 链接相对项目根目录。[GitHub 仓库](https://github.com/yunhanhai/xucheng-agent)
 - **0.2.7 已跑通 Magpie 真实连续编程和可折叠的会话导航。** 用户指定本项目后续真实模型测试只用本机 Magpie 的“xingchiapi-测试”，对应 `api.xingchiapi.com` 和 `xingchiapi/gpt-6.3-astra`。先核对供应商 ID、地址及模型，使用该单模型的临时网关密钥。该项授权用于本项目测试，测试资料放在隔离示例目录内。若该路不可用，保留现场并排查。其他模型与路由组均不参与真实测试。
 - `src/magpie.mjs` 调用本机 Magpie 和官方 Codex CLI 的 `app-server`，每轮以临时会话提交续程整理的文本或编程输入，复用原有工作树、编辑、验收与错误处理。`src/chat-completions.mjs`、`src/daemon.mjs`、`src/ipc.mjs`、`src/cli.mjs` 按已选连接方式、网关和模型核对请求。`src/desktop.cjs`、`src/preload.cjs`、`src/diagnostics.mjs` 和 `web/app.js` 支持选择本机模型及检查设置。普通 Chat 保留旧配置格式。安装前置与用法见 [README](README.md) 和 [依赖说明](LICENSES/DEPENDENCIES.md)。
 - `web/app.js`、`web/conversation.js`、`web/index.html`、`web/style.css` 在新对话设置中提供每会话轮数（默认 100）。接力后，侧栏显示有时间和摘要的连续会话目录。可跳转、折叠目录或单独收起一段，按对话保存选择。首次交接时上翻阅读位置不动。按实际 sessionId 分段，包含仅有错误的会话。回归见 `test/model.test.mjs`、`test/code.test.mjs` 和 `scripts/check-desktop.mjs`。
@@ -12,7 +15,7 @@
 - 已将 `D:\Projects\local-dev-flow` 的最新版项目级 Skill 接入本项目：`D:\Projects\xucheng-agent\.claude\skills\local-dev-flow` 是指向其 `skills\local-dev-flow` 的 Windows junction，不覆盖本项目现有源码、规则或全局 Claude Code 配置。Claude Code 使用说明在源项目 `docs/Claude Code使用.md`，当前项目应在新会话中显式调用 `/local-dev-flow`。已用实际 Claude Code 2.1.357 在 `D:\Projects\xucheng-agent` 做正常非 bare 冷启动探测，其初始化输出的 `slash_commands` 和 `skills` 均包含 `local-dev-flow`；`plugin validate` 对真实 Skill 目录通过。已向本机自适应档案显式记录一次 `verification/success`，`profile --json` 显示 1 条记录、版本指纹 `021e4c75306b`。
 - `local-dev-flow` 已同步到包含“近期反馈排序和工作区复核”的上游更新（`0a3e741`），并保留本地文档提交。最终源仓库提交为 `a7060e7`，本地状态干净，GitHub 与 Gitee 的 `main` 均已核验到同一提交。仓库全量测试 `node --test` **78/78 通过**；新增 Claude Code 使用说明及其 Markdown 链接检查通过。自适应档案仍是本机显式反馈提醒，不会自动读取聊天、改写规则或证明模型质量。本机 PATH 上的 `claude` npm shim 仍因安装占位文件不是原生 Windows 二进制而不可直接执行；验证使用的是 VS Code 扩展自带的 Claude Code 2.1.357 二进制。
 - 独立的本地 Git 仓库位于 `D:\Projects\xucheng-agent`，已建立项目开发约定、功能验收表、接手提示词和本机 PowerShell 项目环境脚本。
-- M1 后台与命令行已实现并通过独立进程验收。当前 `main` 仍位于 `18e97b0`，只有本工作树；M1–M4 实现、测试及文档改动尚未提交，接手时需保留并核对这些文件。启动、提交和重连的 PowerShell 示例见 [README.md](README.md)。
+- M1 后台与命令行已实现并通过独立进程验收。启动、提交和重连的 PowerShell 示例见 [README.md](README.md)。
 - `src/cli.mjs` 提供 `start / submit / list / status / pause / resume / stop`。`src/daemon.mjs` 在独立进程内调度目标并执行步骤，CLI 退出后继续推进。`src/ipc.mjs` 按数据目录定位 Windows 命名管道，同一目录同时启动的客户端共用一个后台。
 - `src/goals.mjs` 将目标、验收条件、状态和步骤结果一起写入临时文件，刷新后替换 `goals.json`，保存成功后才确认进度。后台同时执行一个目标，恢复时沿用目标 ID 和已提交检查点。暂停的目标等待用户继续。
 - M1 的演示执行器先记录输入，再为第一步记录计算 SHA-256。两步都保存执行 PID 和时间。运行时只用 Node 内置模块。
@@ -62,6 +65,41 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.2.8 接力对话阅读和报告回看（2026-12-28）
+
+**解压版实际编程通过。** 只使用用户指定的 Magpie“xingchiapi-测试”，服务 `api.xingchiapi.com`，模型 `xingchiapi/gpt-6.3-astra`。发送前检查本机网关、供应商名、主机和单模型。Magpie 0.1.7899 记录本次 4 次请求，4 次 HTTP 200，`swapped` 和 `handed_on` 均为 false。计价字段合计 0.345696 美元，测试后该程序临时密钥数为 0。[Magpie 用量和实际服务](artifacts/reader-magpie-usage.json)
+
+| 操作 | 实际观察 |
+| --- | --- |
+| 便携版从新对话提交分页修复 | 设为每会话 2 轮，命令 `node --permission --allow-fs-read=. pages.test.mjs`。原项目 21 条记录、每页 10 条得到 2 页，预期 3 页。第 1 段先读实现和测试，再将向下取整改为向上取整。首轮交付的 3 项测试、完成前复验和 65 次额外断言通过。[首问](artifacts/reader-028/pages-start.png) · [实际命令](artifacts/reader-028/pages-first.png) · [过程](artifacts/reader-live-first.log) · [检查点](artifacts/reader-live-first.json) |
+| 关窗、重启后台、搜索项目并追问 | 关窗后后台 PID 保持 37556。明确停止后重启至 14316。按 Ctrl+K 输入“分页示例”及 Enter 找回目标。追问新增 `pageOffset` 和空列表、最后一页、越界页测试。第 2 段接收上段复验 ID `16a076dc-f783-4af1-8d5f-c581eb3e78fc`，在原工作树继续编辑并复验完成。项目 6 项断言和独立检查 520 次均通过。合计 2 段、4 轮、1 条追问、4 份报告。改动留在工作树，示例原仓库干净。[过程](artifacts/reader-live-second.log) · [会话、报告和检查点](artifacts/reader-live-result.json) · [第二段结果](artifacts/reader-028/pages-latest.png) |
+| 跨段查找早期复验 | 查找期间新消息到达，当前项和输入焦点保留。收起首段再查找“完成前复验 · node”，首段自动展开。对话内和验收页按原始 ID 读取首段的 3 项结果。最后逐项核对对话所列 4 个验收 ID 和 CLI `checks` 列表。[命中首段](artifacts/reader-028/pages-find.png) · [跳转原报告](artifacts/reader-028/pages-previous-check.png) |
+
+本机双击 [Open-Pages-0.2.8.cmd](artifacts/Open-Pages-0.2.8.cmd) 查看新分页示例，双击 [Open-Magpie-0.2.8.cmd](artifacts/Open-Magpie-0.2.8.cmd) 查看原购物车、运费示例。启动入口依赖本项目 `artifacts` 与 `scratch` 的相对路径。两处独立状态和 Git 工作树分别在 `scratch/reader-magpie-028/` 和 `scratch/magpie-continuity-fQX6cG/`。已核对两个入口均打开 0.2.8，分别读出 1 条和 2 条已完成对话，关窗后仍能重连到对应后台。测试结束后已显式停止测试后台。[分页入口](artifacts/reader-launcher-pages.json) · [原示例入口](artifacts/reader-launcher.json)
+
+本机实测记录回放使用 0.2.7 两条已完成对话的副本。旧版在运费对话第 3 段追问后只显示 4 条验收。新版显示 5 条，包含第 2 段复验 `faf0cf07-8293-4779-a33c-fce3fb96d7a6`。展开后按原 ID 读到“运费门槛 3 项通过”和“应付总额 2 项通过”。查找 `Payable` 命中 5 处，760px 窗口查找 `shipping.test.mjs` 命中 10 处。核对两条原始存档的字节及辅助功能树的四个控件名称。[旧版回放](artifacts/reader-before.log) · [新版回放](artifacts/reader-ui-final.log) · [查找](artifacts/reader-028/find.png) · [历史报告](artifacts/reader-028/history.png) · [收起旧段](artifacts/reader-028/latest.png) · [窄屏侧栏](artifacts/reader-028/phone-menu.png)
+
+从顶部展开全部时，原先第一段标题从 92px 移至 −1135px，修复后保留在 92px。展开包含相同词的命令输出时，高亮保留在原回复，序号从 1/3 更新为 2/4。两行差异之间的拼接词已排除。Esc 退出查找时保留刚选中的代码，可直接复制。[位置及匹配复现](artifacts/reader-probe-before.log) · [修复后](artifacts/reader-probe-after.log) · [选区复现](artifacts/reader-selection-before.log) · [选区复测](artifacts/reader-selection-final.log)
+
+桌面测试前两次在补充后确认与上翻已读内容时超时。隐藏窗口专项复现 Chromium 延后派发 `close` 和 `scroll` 事件。测试驱动观测表单 `open` 属性移除后立即点“确认完成”，仅在窗口隐藏时给程序滚动补发事件。隐藏窗口 35 次补充确认、30 次上翻通过。新增的退出查找选区断言首次失败，修复后纳入桌面回归。[首次超时](artifacts/reader-desktop.log) · [上翻超时](artifacts/reader-desktop-final.log) · [表单复现](artifacts/reader-note.log) · [表单复测](artifacts/reader-note-final.log) · [滚动复测](artifacts/reader-scroll-final.log) · [选区断言](artifacts/reader-desktop-dev.log)
+
+`npm.cmd test` 使用本机模拟模型服务，真实启动独立进程、Git 和验收命令，48/48 通过。模拟 429 后代码任务的实际间隔 5140 毫秒，暂停、重启及会话切换后沿用原工作树并完成两次真实验收。[后台日志](artifacts/reader-backend.log)
+
+开发版和解压版完整窗口流程均通过，分别使用本机模拟服务 29 次。覆盖同名项目与草稿、搜索与状态组合、连续接力、折叠、模拟输入法组合事件、Markdown、表格与差异定位、补充后确认、中断恢复、关窗和归档。解压版另回放前述旧存档。可在项目根目录用 PowerShell 7 复测。[开发版](artifacts/reader-desktop-verified.log) · [解压版](artifacts/reader-desktop-portable.log) · [解压版回放](artifacts/reader-portable-ui.log) · [最近项目](artifacts/desktop-0.2.8/projects-recent.png) · [760px 查找错误记录](artifacts/desktop-0.2.8/session-find.png)
+
+```powershell
+. .\scripts\project-env.ps1
+npm.cmd test
+npm.cmd run test:desktop
+# 首次创建版本目录时运行 npm.cmd run dist:win
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.2.8-win-x64\Xucheng Agent.exe'
+& .\artifacts\verify-0.2.8.ps1
+```
+
+本机 Windows x64、Node 26.13.1、Electron 44.9.3、npm 11.20.0。36 个 JS 模块语法检查及 `git diff --check` 通过。便携包为未签名预览版。解压后逐个比对 2046 个文件，源码 ZIP 覆盖 59 个项目文件。用校验脚本的 `-SyncHandoff` 同步最后的交接记录并复核版本、许可、运行时、排除项和两份 ZIP 的 SHA-256。[构建](artifacts/reader-build.log) · [解压副本](artifacts/reader-test-copy.json) · [校验脚本](artifacts/verify-0.2.8.ps1) · [清单](artifacts/Xucheng-Agent-0.2.8-win-x64-SHA256SUMS.txt) · [校验结果](artifacts/reader-release-verification.json)
+
+已核对进程、路径引用、Git 和副本内容，给 `scratch/read-028` 与 `scratch/portable-check-0.2.8` 加上 `_可删除+2026-12-28` 标记。分页程序的验收范围是隔离的小项目和较低的会话轮数上限。长任务自然耗尽上下文、线上真实 429、大型项目及系统读屏软件仍待实测。
 
 ### 0.2.7 真实编程、关窗续跑与会话导航（2026-12-28）
 
@@ -538,6 +576,6 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 
 ## 下一步可直接执行
 
-下一步可先用隔离样例验证更长的接续对话，检查跨多次编程追问时的上下文大小、响应延迟、重复读取与验收记录定位。真实模型测试仅限上文指定的 Magpie 测试服务。保留已有对话、测试现场、归档副本和验收报告，当前代码保持未提交。
+下一步可用隔离样例验证更长的接续对话，检查跨多次编程追问时的上下文大小、响应延迟、重复读取，以及大量会话和长输出下的查找响应。真实模型测试仅限上文指定的 Magpie 测试服务。保留已有对话、测试现场、归档副本和验收报告。接手时核对 `git status -sb`、`git log -2 --oneline` 和远端 `main`。
 
 后续每次交接记录“本次实现及所在文件、运行过的命令与结果、未通过或未验证项、下一项可以动手的工作”。如有中断，以当前 Git 工作树、测试产物和持久状态重建事实。
