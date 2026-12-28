@@ -46,7 +46,7 @@ export function codeActions(raw) {
     if (edit.text === null && edit.beforeSha256 === null) throw new Error('删除文件必须提供已有内容的 SHA-256。')
   }
   if (data.status === 'done' && reads.length) throw new Error('请先读取所需文件，再报告完成。')
-  return { reads, edits }
+  return { reads, edits, runTest: data.status === 'working' && data.runTest === true }
 }
 
 export async function validateEdits(goal, edits) {

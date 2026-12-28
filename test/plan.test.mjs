@@ -1,0 +1,421 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import test from 'node:test'
+import { progress, reply, service } from './model-support.mjs'
+import { until, waitForExit } from './support.mjs'
+
+const tasks = [
+  { title: '整理单价', description: '说明商品单价的单位' },
+  { title: '计算合计', description: '根据单价和件数计算合计' }
+]
+
+function replyWithUsage(res, value, promptTokens) {
+  res.setHeader('Content-Type', 'application/json')
+  res.end(JSON.stringify({
+    choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(value) } }],
+    usage: { prompt_tokens: promptTokens, completion_tokens: 50, total_tokens: promptTokens + 50 }
+  }))
+}
+
+test('主会话分析完成才派发，多段子任务各自接力，全部完成后主会话汇总', async t => {
+  const responses = [
+    { ...progress('working', '核对订单字段'), tasks: [{ title: '草案', description: '待核对' }] },
+    { ...progress('done', '拆成两项', '先确定单价，再计算合计。'), tasks },
+    progress('working', '确认金额精度'),
+    progress('done', '单价已核对', '每件 25 元'),
+    progress('working', '确认商品数量'),
+    progress('done', '合计已核对', '3 件合计 75 元'),
+    progress('working', '汇总两项结果'),
+    progress('done', '汇总完成', '每件 25 元，3 件共 75 元。')
+  ]
+  const f = await service(t, (res, { input }, n) => {
+    if (n === 2) {
+      const plan = f.onDisk(input.goalId).plan
+      assert.equal(plan.stage, 'planning')
+      assert.equal(plan.tasks.length, 0)
+    }
+    assert.ok(n <= responses.length, '出现多余的模型请求')
+    reply(res, responses[n - 1])
+  })
+  const goal = await f.submit('整理订单', '--plan', '--rounds', '1', '--context-tokens', '244000')
+  const done = await f.state(goal.id, 'completed')
+  assert.equal(done.plan.stage, 'done')
+  assert.deepEqual(done.plan.tasks.map(({ title, description }) => ({ title, description })), tasks)
+  assert.deepEqual(done.plan.tasks.map(task => task.state), ['done', 'done'])
+  const [first, second] = done.plan.tasks
+  assert.ok(first.id && second.id && first.id !== second.id)
+  const inputs = f.requests.map(call => call.input)
+  assert.deepEqual(inputs.map(input => input.plan.stage), [
+    'planning', 'planning', 'executing', 'executing', 'executing', 'executing', 'summarizing', 'summarizing'
+  ])
+  assert.deepEqual(inputs.slice(2, 6).map(input => input.plan.task.id), [first.id, first.id, second.id, second.id])
+  assert.equal(new Set(inputs.map(input => input.session.id)).size, responses.length)
+  assert.deepEqual(inputs.map(input => input.session.number), [1, 2, 3, 4, 5, 6, 7, 8])
+  for (const { input, messages } of f.requests) {
+    assert.equal(input.goalId, goal.id)
+    assert.deepEqual(messages.map(message => message.role), ['system', 'user'])
+  }
+  for (const i of [1, 3, 5, 7]) assert.equal(inputs[i].lastProgress.summary, responses[i - 1].summary)
+  assert.match(JSON.stringify(inputs[6]), /每件 25 元/)
+  assert.match(JSON.stringify(inputs[6]), /3 件合计 75 元/)
+  assert.equal(done.checkpoints.at(-1).result.answer, responses.at(-1).answer)
+})
+
+test('运行中修改守护和子任务，丢弃旧答复，暂停重启后只继续未完成的任务', async t => {
+  let firstRequest, secondRequest
+  const f = await service(t, (res, { input }, n) => {
+    switch (n) {
+      case 1: return replyWithUsage(res, progress('working', '已检查字段'), 244100)
+      case 2: return reply(res, { ...progress('done', '分工完成', '核对订单'), tasks })
+      case 3: firstRequest = res; return
+      case 4: return replyWithUsage(res, progress('working', '按新单位核对'), 2100)
+      case 5: return reply(res, progress('done', '单价已换算', '每件 150 分'))
+      case 6: secondRequest = res; return
+      case 7: return reply(res, progress('done', '已核对两件', '两件 300 分'))
+      case 8: return reply(res, progress('done', '汇总完成', '两件合计 300 分'))
+      default: assert.fail('出现多余的模型请求：' + input.plan.stage)
+    }
+  })
+  const goal = await f.submit('按要求核对订单', '--plan')
+  assert.equal(goal.rounds, 100)
+  assert.equal(goal.contextTokens, 244000)
+  await until('第一个子任务请求到达', () => firstRequest)
+  const active = f.onDisk(goal.id)
+  const [first, second] = active.plan.tasks
+  assert.equal(first.state, 'running')
+  assert.equal(second.state, 'pending')
+  assert.notEqual(f.requests[0].input.session.id, f.requests[1].input.session.id)
+  assert.equal(f.requests[2].input.plan.task.id, first.id)
+  await f.run('guards', goal.id, '--rounds', '2', '--context-tokens', '2000')
+  await f.run('edit-task', goal.id, second.id, '--title', '两件合计', '--description', '只计算两件')
+  await f.run('edit-task', goal.id, first.id, '--title', '换算单价', '--description', '以分为单位')
+  const revised = await f.run('status', goal.id)
+  assert.equal(revised.rounds, 2)
+  assert.equal(revised.contextTokens, 2000)
+  assert.deepEqual(revised.plan.tasks.map(task => task.title), ['换算单价', '两件合计'])
+  reply(firstRequest, progress('done', '过时的答复', '仍以元为单位'))
+  await until('修改后的第二项已开始', () => secondRequest)
+  const [, , , changed, handoff, next] = f.requests.map(call => call.input)
+  assert.equal(changed.plan.task.id, first.id)
+  assert.equal(changed.plan.task.description, '以分为单位')
+  assert.notEqual(handoff.session.id, changed.session.id)
+  assert.equal(handoff.plan.task.id, first.id)
+  assert.equal(handoff.lastProgress.summary, '按新单位核对')
+  assert.equal(next.plan.task.id, second.id)
+  assert.equal(next.plan.task.description, '只计算两件')
+  assert.deepEqual(f.requests[5].messages.map(message => message.role), ['system', 'user'])
+  await assert.rejects(f.run('edit-task', goal.id, first.id, '--title', '覆盖已完成项', '--description', '重算'), { code: 1 })
+  const paused = await f.run('pause', goal.id)
+  assert.equal(paused.state, 'paused')
+  assert.deepEqual(paused.plan.tasks.map(task => task.state), ['done', 'running'])
+  assert.equal(paused.plan.tasks[0].title, '换算单价')
+  assert.doesNotMatch(JSON.stringify(paused.checkpoints), /过时的答复|仍以元为单位/)
+  await f.stop()
+  await f.run('start')
+  assert.deepEqual(await f.run('status', goal.id), paused)
+  await assert.rejects(f.run('resume', goal.id), { code: 1, stderr: /核对/ })
+  assert.equal(f.requests.length, 6)
+  await f.run('resume', goal.id, '--checked', '第二项没有收到结果，可以继续')
+  const done = await f.state(goal.id, 'completed')
+  assert.equal(f.requests.length, 8)
+  const resumed = f.requests[6].input
+  assert.equal(resumed.plan.task.id, second.id)
+  assert.equal(resumed.plan.task.title, '两件合计')
+  assert.notEqual(resumed.session.id, next.session.id)
+  assert.equal(f.requests[7].input.plan.stage, 'summarizing')
+  assert.deepEqual(f.requests[7].input.plan.tasks.map(task => task.description), ['以分为单位', '只计算两件'])
+  assert.equal(done.plan.stage, 'done')
+  assert.deepEqual(done.plan.tasks.map(task => task.state), ['done', 'done'])
+})
+
+test('前项的长答复超过交接预算时沿用摘要，原文留在检查点，后项和汇总继续执行', async t => {
+  const answer = '逐项核对商品价格。'.repeat(600) + '单价 25 元'
+  const f = await service(t, (res, { input }, n) => {
+    if (n === 1) return reply(res, { ...progress('done', '价格均以元计，先核对单价再计算合计', '按两项核对'), tasks })
+    if (n === 2) return reply(res, progress('done', '商品单价为 25 元', answer))
+    if (n === 3) return reply(res, progress('working', '核对件数'))
+    assert.ok(n <= 5)
+    reply(res, progress('done', input.plan.stage, '两件合计 50 元'))
+  })
+  const goal = await f.submit('核对两件商品的金额', '--plan', '--context-tokens', '2400')
+  const done = await f.state(goal.id, 'completed')
+  assert.equal(done.checkpoints[1].result.answer, answer)
+  const [first, second, summary] = f.requests.slice(2).map(call => call.input)
+  assert.equal(first.session.id, second.session.id)
+  assert.equal(summary.plan.stage, 'summarizing')
+  for (const input of [first, second, summary]) {
+    assert.equal(input.plan.tasks[0].summary, '商品单价为 25 元')
+    assert.equal(input.plan.summary, '价格均以元计，先核对单价再计算合计')
+    assert.ok(!JSON.stringify(input).includes(answer))
+  }
+  assert.equal(summary.plan.tasks[1].result, '两件合计 50 元')
+})
+
+test('规划中补充与执行中追问立即替换旧请求，跨任务传递成果，完成后追问开启下一轮计划', async t => {
+  let stalePlan, staleTask
+  const expanded = [...tasks, { title: '核账', description: '对照最初单价和合计核账' }]
+  const plan = { ...progress('done', '完成分析', '开始核对订单'), tasks }
+  const f = await service(t, (res, { input }, n) => {
+    switch (n) {
+      case 1: stalePlan = res; return
+      case 2: return reply(res, plan)
+      case 3: staleTask = res; return
+      case 4: return reply(res, { ...plan, tasks: expanded })
+      case 5: return reply(res, progress('done', '核对单价', '单价为 125 分'))
+      case 6: return reply(res, progress('done', '计算合计', '合计为 375 分'))
+      case 7: return reply(res, progress('done', '核账', '数量为 3 件'))
+      case 8: return reply(res, progress('done', '订单已确认', '3 件合计 375 分'))
+      case 9: return reply(res, { ...plan, tasks: [{ title: '换算', description: '用元表示合计' }] })
+      case 10: return reply(res, progress('done', '单位换算完成', '3.75 元'))
+      case 11: return reply(res, progress('done', '新订单结果', '合计 3.75 元'))
+      default: assert.fail('多余请求：' + input.plan.stage)
+    }
+  })
+  const goal = await f.submit('核对订单', '--plan')
+  await until('主会话正在等待响应', () => stalePlan)
+  await f.run('note', goal.id, '单价以分为单位')
+  assert.equal(f.onDisk(goal.id).notes[0].text, '单价以分为单位')
+  await until('旧规划没有返回也能进入新任务', () => staleTask)
+  assert.equal(f.requests[1].input.notes[0].text, '单价以分为单位')
+  assert.equal(f.requests[2].input.plan.stage, 'executing')
+  reply(stalePlan, { ...plan, answer: '过期安排' })
+  const revised = await f.run('message', goal.id, '再加一项核账')
+  assert.equal(revised.plan.stage, 'planning')
+  assert.equal(revised.plan.cycle, 2)
+  assert.equal(f.onDisk(goal.id).notes[1].text, '再加一项核账')
+  await until('早于旧任务响应重启主会话', () => f.requests.length >= 4)
+  reply(staleTask, progress('done', '旧单价', '过期结果'))
+  const done = await f.state(goal.id, 'completed')
+  assert.equal(f.requests.length, 8)
+  const revisedPlan = f.requests[3].input
+  assert.equal(revisedPlan.plan.stage, 'planning')
+  assert.deepEqual(revisedPlan.notes, revised.notes)
+  const audit = f.requests[6].input.plan
+  assert.equal(audit.task.title, '核账')
+  assert.deepEqual(audit.tasks.slice(0, 2).map(task => task.result), ['单价为 125 分', '合计为 375 分'])
+  assert.doesNotMatch(JSON.stringify(done.checkpoints), /过期安排|过期结果/)
+  await f.run('message', goal.id, '改用元表示合计')
+  const final = await f.state(goal.id, 'completed')
+  assert.equal(f.requests.length, 11)
+  const reopened = f.requests[8].input
+  assert.equal(reopened.plan.stage, 'planning')
+  assert.equal(reopened.plan.cycle, 3)
+  assert.equal(reopened.lastProgress.answer, '3 件合计 375 分')
+  assert.deepEqual(reopened.notes.map(note => note.text), ['单价以分为单位', '再加一项核账', '改用元表示合计'])
+  assert.deepEqual(final.checkpoints.slice(0, done.checkpoints.length), done.checkpoints)
+  assert.equal(final.checkpoints.at(-1).result.answer, '合计 3.75 元')
+})
+
+test('空计划或计划中任一无效条目阻止整批派发', async t => {
+  const invalid = [[], [tasks[0], { title: '  ', description: '缺少标题' }]]
+  const f = await service(t, (res, call, n) => {
+    reply(res, { ...progress('done', '声称规划完毕', '准备派发'), tasks: invalid[n - 1] })
+  })
+  for (const entries of invalid) {
+    const goal = await f.submit('无效条目检查 ' + entries.length, '--plan', '--retries', '0')
+    const blocked = await f.state(goal.id, 'blocked')
+    assert.equal(blocked.plan.stage, 'planning')
+    assert.deepEqual(blocked.plan.tasks, [])
+    assert.ok(blocked.errors.length)
+  }
+  assert.deepEqual(f.requests.map(call => call.input.plan.stage), ['planning', 'planning'])
+})
+
+function orderProject(home, verify) {
+  const repo = join(home, 'source')
+  mkdirSync(repo)
+  writeFileSync(join(repo, 'verify.mjs'), verify)
+  const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true })
+  git('init', '-q')
+  git('config', 'core.autocrlf', 'false')
+  git('add', 'verify.mjs')
+  git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base')
+  return { repo, git }
+}
+
+test('代码计划共用工作树，仅子任务可写，拒绝旧指令产生的修改，汇总后整体验收', async t => {
+  const price = 'export const price = 150\n'
+  const source = price + 'export const total = count => price * count\n'
+  const verify = "import { total } from './order.mjs'\nif (total(2) !== 300) process.exit(1)\nconsole.log('verified 300')\n"
+  const plan = { ...progress('done', '分析完成', '核对单价和合计'), tasks }
+  const forbidden = [{ path: 'main.txt', beforeSha256: null, text: '主会话越权写入' }]
+  const read = path => ({ ...progress('working', '读取 ' + path), readFiles: [path] })
+  let staleRequest
+  const f = await service(t, (res, { input }, n) => {
+    switch (n) {
+      case 1: return reply(res, { ...plan, edits: forbidden })
+      case 2: return reply(res, read('verify.mjs'))
+      case 3:
+        assert.equal(input.code.contents.find(file => file.path === 'verify.mjs').text, verify)
+        return reply(res, plan)
+      case 4: staleRequest = res; return
+      case 5:
+        assert.equal(input.plan.task.description, '导出单价 150 分')
+        return reply(res, { ...progress('done', '导出单价', '已完成单价'),
+          edits: [{ path: 'order.mjs', beforeSha256: null, text: price }] })
+      case 6: return reply(res, read('order.mjs'))
+      case 7: {
+        const file = input.code.contents.find(file => file.path === 'order.mjs')
+        assert.equal(file.text, price)
+        return reply(res, { ...progress('done', '增加合计', '已完成合计'),
+          edits: [{ path: file.path, beforeSha256: file.sha256, text: source }] })
+      }
+      case 8: return reply(res, { ...progress('done', '汇总', '完成'), edits: forbidden })
+      case 9: return reply(res, progress('done', '汇总', '等待整体验收'))
+      default: assert.fail('出现多余的模型请求：' + input.plan.stage)
+    }
+  })
+  const { repo, git } = orderProject(f.home, verify)
+  const goal = await f.run('submit', '实现订单合计', '--executor', 'code', '--plan', '--project', repo,
+    '--criteria', '核对两件商品的合计', '--test', '["node","verify.mjs"]', '--retries', '0')
+  const planning = await f.state(goal.id, 'blocked')
+  assert.equal(planning.plan.stage, 'planning')
+  assert.deepEqual(planning.plan.tasks, [])
+  assert.equal(existsSync(join(goal.workspace, 'main.txt')), false)
+  await f.run('resume', goal.id)
+  await until('旧指令请求到达', () => staleRequest)
+  const first = f.onDisk(goal.id).plan.tasks[0]
+  await f.run('edit-task', goal.id, first.id, '--title', '单价', '--description', '导出单价 150 分')
+  reply(staleRequest, { ...progress('done', '过时的编辑', '旧结果'),
+    edits: [{ path: 'stale.txt', beforeSha256: null, text: '不应写入' }] })
+  const summary = await f.state(goal.id, 'blocked')
+  assert.equal(summary.plan.stage, 'summarizing')
+  assert.deepEqual(summary.plan.tasks.map(task => task.state), ['done', 'done'])
+  assert.equal(readFileSync(join(goal.workspace, 'order.mjs'), 'utf8'), source)
+  for (const file of ['main.txt', 'stale.txt']) assert.equal(existsSync(join(goal.workspace, file)), false)
+  assert.equal(summary.lastRealTest, null)
+  await f.run('resume', goal.id)
+  const review = await f.state(goal.id, 'review')
+  assert.equal(review.plan.stage, 'done')
+  assert.equal(review.lastRealTest.exitCode, 0)
+  assert.match(review.lastRealTest.output, /verified 300/)
+  assert.equal((await f.run('checks', goal.id)).checks.length, 1)
+  assert.deepEqual(f.requests.map(call => call.input.plan.stage), [
+    'planning', 'planning', 'planning', 'executing', 'executing', 'executing', 'executing', 'summarizing', 'summarizing'
+  ])
+  assert.ok(f.requests.every(call => call.input.workspace.path === goal.workspace))
+  assert.equal(git('status', '--porcelain').toString(), '')
+})
+
+test('子任务可主动执行预设验收并按返回值修复，交接前收到实测输出', async t => {
+  const verify = "import { existsSync } from 'node:fs'\nif (!existsSync('fixed.txt')) process.exit(6)\nconsole.log('confirmed')\n"
+  const f = await service(t, (res, { input }, n) => {
+    if (n === 1) return reply(res, { ...progress('done', '已规划', '执行修复'), tasks: [tasks[0]] })
+    if (n === 2) return reply(res, { ...progress('working', '核对基线'), runTest: true })
+    if (n === 3) {
+      assert.equal(input.plan.stage, 'executing')
+      assert.equal(input.lastRealTest.exitCode, 6)
+      return reply(res, { ...progress('working', '修正后再验收'), runTest: true,
+        edits: [{ path: 'fixed.txt', beforeSha256: null, text: 'confirmed' }] })
+    }
+    assert.match(input.lastRealTest.output, /confirmed/)
+    assert.ok(n <= 5)
+    return reply(res, progress('done', '交付', '收到实测输出'))
+  })
+  const { repo } = orderProject(f.home, verify)
+  const goal = await f.run('submit', '子任务检查', '--plan', '--executor', 'code', '--project', repo,
+    '--criteria', '实测通过', '--test', '["node","verify.mjs"]', '--rounds', '1')
+  const done = await f.state(goal.id, 'review')
+  assert.equal(done.plan.tasks.length, 1)
+  assert.deepEqual(f.requests.map(request => request.input.plan.stage), ['planning', 'executing', 'executing', 'executing', 'summarizing'])
+  assert.deepEqual((await f.run('checks', goal.id)).checks.map(check => check.exitCode), [0, 0, 6])
+})
+
+test('同一子任务以相同进度重试命令，项目外的依赖恢复后记录并交接最新报告', async t => {
+  const verify = "import { existsSync } from 'node:fs'\nif (!existsSync(process.argv[2])) process.exit(8)\nconsole.log('ready')\n"
+  const f = await service(t, (res, { input }, n) => {
+    if (n === 1) return reply(res, { ...progress('done', '规划完成', '核对依赖'), tasks: [tasks[0]] })
+    if (n === 3) {
+      assert.equal(input.lastRealTest.exitCode, 8)
+      writeFileSync(dependency, 'ok')
+    }
+    if (n === 2 || n === 3) return reply(res, { ...progress('working', '检查依赖'), runTest: true })
+    assert.ok(n <= 5)
+    reply(res, progress('done', '验证完成', '依赖就绪'))
+  })
+  const { repo } = orderProject(f.home, verify)
+  const dependency = join(f.home, 'dependency')
+  const goal = await f.run('submit', '核对外部依赖', '--plan', '--executor', 'code', '--project', repo,
+    '--criteria', '命令成功', '--test', JSON.stringify(['node', 'verify.mjs', dependency]), '--retries', '1')
+  const review = await f.state(goal.id, 'review')
+  assert.deepEqual(review.checkpoints.filter(step => step.check).map(step => step.check.exitCode), [8, 0, 0])
+  const report = f.requests[3].input.lastRealTest
+  assert.equal(report.id, review.checkpoints[2].check.id)
+  assert.match(report.output, /ready/)
+})
+
+test('整体命令连续失败受重试预算限制，恢复后按真实输出修复再验收', async t => {
+  const verify = "import { readFileSync } from 'node:fs'\nconst value = readFileSync('amount.txt','utf8')\nconsole.log('actual ' + value)\nif (value !== '300') process.exit(5)\n"
+  const f = await service(t, (res, { input }, n) => {
+    if (n === 1) return reply(res, { ...progress('done', '汇总前准备', '先计算金额'), tasks: [tasks[1]] })
+    if (input.plan.stage === 'summarizing') return reply(res, progress('done', '核对金额', '运行整体命令'))
+    assert.equal(input.plan.stage, 'executing')
+    if (n === 4 || n === 7) return reply(res, { ...progress('working', '读取待修复金额'), readFiles: ['amount.txt'] })
+    const current = input.code.contents.find(file => file.path === 'amount.txt')
+    const value = { 2: '100', 5: '200', 8: '300' }[n]
+    assert.ok(value, '额外的修复尝试')
+    reply(res, { ...progress('done', '已调整金额', value),
+      edits: [{ path: 'amount.txt', beforeSha256: current?.sha256 ?? null, text: value }] })
+  })
+  const { repo } = orderProject(f.home, verify)
+  const goal = await f.run('submit', '计算金额', '--plan', '--executor', 'code', '--project', repo,
+    '--criteria', '合计为 300', '--test', '["node","verify.mjs"]', '--retries', '1')
+  const blocked = await f.state(goal.id, 'blocked')
+  assert.equal(f.requests.length, 6)
+  assert.equal(blocked.plan.stage, 'executing')
+  assert.deepEqual(blocked.plan.tasks.map(task => task.state), ['done', 'done', 'running'])
+  assert.equal(blocked.lastRealTest.exitCode, 5)
+  assert.match(f.requests[3].input.lastRealTest.output, /actual 100/)
+  assert.match(blocked.lastRealTest.output, /actual 200/)
+  await f.run('resume', goal.id)
+  const review = await f.state(goal.id, 'review')
+  assert.equal(f.requests.length, 9)
+  assert.equal(f.requests[6].input.plan.task.id, blocked.plan.tasks[2].id)
+  assert.equal(f.requests[6].input.lastRealTest.id, blocked.lastRealTest.id)
+  assert.equal(review.plan.stage, 'done')
+  assert.equal(review.lastRealTest.passed, true)
+  assert.match(review.lastRealTest.output, /actual 300/)
+  assert.deepEqual((await f.run('checks', goal.id)).checks.map(check => check.exitCode), [0, 5, 5])
+})
+
+test('汇总验收中收到新要求并暂停，重启核对后先重规划再执行', async t => {
+  const verify = "import { existsSync, writeFileSync } from 'node:fs'\nif (!existsSync('confirmed.txt')) { writeFileSync('pending.pid', String(process.pid)); setInterval(() => {}, 1000) } else console.log('confirmed')\n"
+  const f = await service(t, (res, { input }, n) => {
+    if (n === 1 || n === 4) return reply(res, { ...progress('done', '分析完成', '登记结果'), tasks: [tasks[0]] })
+    if (n === 2 || n === 5) return reply(res, { ...progress('done', '已登记', '等待验收'),
+      edits: [{ path: n === 2 ? 'initial.txt' : 'confirmed.txt', beforeSha256: null, text: 'ok' }] })
+    assert.equal(input.plan.stage, 'summarizing')
+    reply(res, progress('done', '已汇总', '运行验收'))
+  })
+  const { repo } = orderProject(f.home, verify)
+  const goal = await f.run('submit', '登记结果', '--plan', '--executor', 'code', '--project', repo,
+    '--criteria', '确认登记', '--test', '["node","verify.mjs"]')
+  const pidFile = join(goal.workspace, 'pending.pid')
+  await until('整体验收命令开始', () => existsSync(pidFile))
+  const pending = f.onDisk(goal.id).inFlight
+  const changed = await f.run('message', goal.id, '增加确认文件')
+  assert.equal(changed.inFlight.id, pending.id)
+  assert.equal(changed.plan.stage, 'summarizing')
+  await f.run('pause', goal.id)
+  await waitForExit(pending.workerPid)
+  await until('验收取消报告落盘', () => f.onDisk(goal.id).lastRealTest?.reason === 'cancelled')
+  await f.stop()
+  await f.run('start')
+  await assert.rejects(f.run('resume', goal.id), { code: 1, stderr: /核对/ })
+  assert.equal(f.requests.length, 3)
+  await f.run('resume', goal.id, '--checked', '确认验收已结束，保留已登记结果')
+  const review = await f.state(goal.id, 'review')
+  const restarted = f.requests[3].input
+  assert.equal(restarted.plan.stage, 'planning')
+  assert.equal(restarted.plan.cycle, 2)
+  assert.equal(restarted.lastRealTest.id, pending.id)
+  assert.equal(restarted.lastRealTest.reason, 'cancelled')
+  assert.equal(restarted.recentErrors.at(-1).action, 'reconciled')
+  assert.equal(restarted.notes.at(-1).text, '增加确认文件')
+  assert.equal(review.workspace, goal.workspace)
+  assert.equal(readFileSync(join(review.workspace, 'initial.txt'), 'utf8'), 'ok')
+  assert.equal(review.lastRealTest.passed, true)
+  assert.equal(f.requests.length, 6)
+})

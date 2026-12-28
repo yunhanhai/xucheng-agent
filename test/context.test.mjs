@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict'
+import { readFileSync, writeFileSync } from 'node:fs'
+import test from 'node:test'
+import { chatCompletion } from '../src/chat-completions.mjs'
+import { estimateTokens, fitContext } from '../src/context.mjs'
+import { codexTokenCount } from '../src/magpie.mjs'
+import { disposition } from '../src/model-policy.mjs'
+import { progress, reply, sampleKey, service } from './model-support.mjs'
+
+const system = { role: 'system', content: '按计划推进' }
+const handoff = input => ({ role: 'user', content: JSON.stringify(input) })
+
+test('本地按 UTF-8 估算发送文本，刚好够用时保留同段历史，换段后只需本轮交接', () => {
+  assert.equal(estimateTokens([system, { role: 'user', content: 'JS中文' }]), 5 + 4 + 3 + 4)
+  const latest = handoff({ title: '首问', notes: [{ text: '追加要求' }], lastProgress: { summary: '保留进度' } })
+  const messages = [system, handoff({ title: '首问' }), { role: 'assistant', content: '保留进度' }, latest]
+  const all = estimateTokens(messages)
+  assert.deepEqual(fitContext(messages, all), { messages, tokens: all })
+  const fresh = [system, latest]
+  const tokens = estimateTokens(fresh)
+  assert.deepEqual(fitContext(messages, tokens), { messages: fresh, tokens })
+
+  const lastProgress = { status: 'done', summary: '保留进度', answer: '上轮回答' }
+  const repeated = [system, handoff({ lastProgress, recentProgress: [{ summary: lastProgress.summary }] })]
+  const packed = fitContext(repeated, estimateTokens(repeated) - 1)
+  assert.deepEqual(JSON.parse(packed.messages.at(-1).content).lastProgress, lastProgress)
+})
+
+test('交接预算不足时压缩旧进度和命令输出，保留任务、用户要求、文件、核对记录和报告 ID', () => {
+  const input = {
+    title: '整理总价计算', criteria: '保留原接口', notes: [{ text: '小数舍入' }, { text: '再计算每箱价格' }],
+    plan: { stage: 'executing', task: { id: 't2', description: '按箱计算' } },
+    code: { contents: [{ path: 'cart.mjs', text: 'export const price = 3', sha256: 'abc' }] },
+    recentProgress: [{ summary: '之前的进度'.repeat(500) }],
+    lastProgress: { status: 'working', summary: '已实现舍入', next: '核对整箱价格', evidence: '旧输出'.repeat(500) },
+    recentErrors: [{ action: 'reconciled', message: '已核对磁盘' }, { action: 'retry' }, { code: 'INVALID_PROGRESS' }],
+    lastRealTest: { id: 'test-id', exitCode: 3, passed: false, output: '🧪\n"失败"'.repeat(2000) + '期望 36' }
+  }
+  const messages = [system, handoff(input)]
+  const packed = fitContext(messages, 512)
+  assert.ok(packed.tokens <= 512)
+  assert.equal(packed.tokens, estimateTokens(packed.messages))
+  assert.deepEqual(messages, [system, handoff(input)])
+  const sent = JSON.parse(packed.messages.at(-1).content)
+  for (const key of ['title', 'criteria', 'notes', 'plan', 'code']) assert.deepEqual(sent[key], input[key])
+  assert.equal(sent.lastProgress.summary, input.lastProgress.summary)
+  assert.equal(sent.lastProgress.next, input.lastProgress.next)
+  assert.deepEqual(sent.recentErrors, [input.recentErrors[0], input.recentErrors.at(-1)])
+  const { output, ...report } = sent.lastRealTest
+  assert.deepEqual(report, { id: 'test-id', exitCode: 3, passed: false })
+  assert.ok(output.startsWith('…') && output.endsWith('期望 36') && output.isWellFormed())
+})
+
+test('必要文件本身超出预算时等待人调整，避免无限换会话或截断后发送', () => {
+  const messages = [system, handoff({ code: { contents: [{ path: 'calc.mjs', text: 'a'.repeat(3000) }] } })]
+  assert.throws(() => fitContext(messages, 512), error => {
+    assert.equal(error.code, 'CONTEXT_BUDGET')
+    assert.equal(disposition(error), 'stop')
+    assert.match(error.message, /512.*提高/)
+    return true
+  })
+  assert.deepEqual(fitContext(messages, 4096).messages, messages)
+})
+
+test('Chat 仅在成功返回有效用量时调用回调，缺失和错误用量留给本地估算', async t => {
+  const connection = { name: 'fixture-chat', baseUrl: 'http://127.0.0.1:1/v1', key: sampleKey }
+  const signal = new AbortController().signal
+  const measured = []
+  const onUsage = tokens => measured.push(tokens)
+  const choice = { finish_reason: 'stop', message: { content: '结果' } }
+  const data = { choices: [choice] }
+  t.mock.method(globalThis, 'fetch', async () => Response.json(data))
+  for (const tokens of [undefined, 0, -1, 0.5, '43', 1244]) {
+    data.usage = tokens === undefined ? undefined : { total_tokens: tokens }
+    assert.equal(await chatCompletion(connection, [system], signal, onUsage), '结果')
+  }
+  assert.equal(await chatCompletion(connection, [system], signal), '结果')
+  choice.finish_reason = 'length'
+  await assert.rejects(chatCompletion(connection, [system], signal, onUsage), { code: 'INVALID_PROGRESS' })
+  assert.deepEqual(measured, [1244])
+})
+
+test('Codex 取最近一次上下文用量，单轮临时会话兼容只给出总量的通知', () => {
+  const last = { totalTokens: 123, cachedInputTokens: 20 }, total = { totalTokens: 456 }
+  assert.equal(codexTokenCount({ last, total }), 123)
+  assert.equal(codexTokenCount({ total }), 456)
+  assert.equal(codexTokenCount({ last: { totalTokens: 0 }, total }), 456)
+  assert.equal(codexTokenCount({ total: { totalTokens: -1 } }), undefined)
+  assert.equal(codexTokenCount(null), undefined)
+})
+
+test('旧版普通对话重启后按重放估算和服务用量分别换段，保留原答复和两次追问', async t => {
+  const answer = '订单核对'.repeat(300)
+  const limit = 2400
+  const f = await service(t, (res, call, n) => {
+    if (n === 1) return reply(res, progress('done', '已逐条核对', answer))
+    if (n === 2) {
+      const content = JSON.stringify(progress('done', '整理完成', '共有两类订单'))
+      return res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content } }], usage: { total_tokens: limit } }))
+    }
+    reply(res, progress('done', '已列出两类', '批发和零售'))
+  })
+  const first = await f.submit('核对订单')
+  const initial = await f.state(first.id, 'completed')
+  assert.equal(initial.contextTokens, 244000)
+  assert.ok(initial.session.estimated && initial.session.tokens < limit)
+  await f.stop()
+  // An ordinary schema 2 conversation predates both the guard and per-response usage.
+  delete initial.contextTokens
+  delete initial.checkpoints[0].usage
+  delete initial.session.tokens
+  delete initial.session.estimated
+  delete initial.session.overhead
+  writeFileSync(f.file, JSON.stringify({ schema: 2, goals: [initial] }))
+  await f.run('start')
+  await f.run('guards', first.id, '--context-tokens', String(limit))
+  await f.run('message', first.id, '共有几类？')
+  const second = await f.state(first.id, 'completed')
+  assert.equal(second.session.tokens, limit)
+  assert.equal(second.session.estimated, false)
+  assert.equal(second.checkpoints[1].usage.tokens, limit)
+  await f.run('message', first.id, '把类别列出来。')
+  const done = await f.state(first.id, 'completed')
+  assert.equal(done.rounds, 100)
+  assert.equal(done.session.estimated, true)
+  assert.deepEqual(done.checkpoints[0], initial.checkpoints[0])
+  assert.equal(f.requests.length, 3)
+  const inputs = f.requests.map(request => request.input)
+  assert.ok(inputs.every(input => !input.plan && input.goalId === first.id))
+  assert.deepEqual(inputs.map(input => input.session.number), [1, 2, 3])
+  assert.equal(new Set(inputs.map(input => input.session.id)).size, 3)
+  assert.ok(inputs.slice(1).every(input => input.session.reason.includes('上下文')))
+  assert.ok(f.requests.every(request => request.messages.length === 2 && estimateTokens(request.messages) <= limit))
+  assert.equal(inputs[1].lastProgress.answer, answer)
+  assert.equal(inputs[2].lastProgress.answer, '共有两类订单')
+  assert.deepEqual(inputs[2].notes.map(note => note.text), ['共有几类？', '把类别列出来。'])
+})
+
+test('普通对话必要输入超限时不发请求，非法设置不落盘，调高守护后原目标可继续', async t => {
+  const f = await service(t, res => reply(res, progress('done', '已处理完整需求', '核对完成')))
+  const title = '交接要求'.repeat(450)
+  const goal = await f.submit(title, '--context-tokens', '1200', '--retries', 'forever')
+  const blocked = await f.state(goal.id, 'blocked')
+  assert.deepEqual(blocked.errors.map(error => [error.code, error.action]), [['CONTEXT_BUDGET', 'stop']])
+  assert.equal(blocked.inFlight, null)
+  assert.equal(blocked.session.turns, 0)
+  assert.equal(blocked.checkpoints.length, 0)
+  const saved = readFileSync(f.file)
+  await assert.rejects(f.submit('非法上限', '--context-tokens', 'abc'), { code: 1, stderr: /上下文/ })
+  await assert.rejects(f.run('guards', goal.id), { code: 1, stderr: /指定/ })
+  for (const invalid of ['0', '1.5', '10000001']) {
+    await assert.rejects(f.run('guards', goal.id, '--rounds', '2', '--context-tokens', invalid), { code: 1, stderr: /上下文/ })
+  }
+  assert.deepEqual(readFileSync(f.file), saved)
+  // The local budget error itself must not increase the size needed to resume.
+  const required = blocked.errors[0].message.match(/(\d+) 个 token/)[1]
+  const changed = await f.run('guards', goal.id, '--context-tokens', required)
+  assert.equal(changed.contextTokens, Number(required))
+  assert.equal(changed.rounds, blocked.rounds)
+  assert.equal(changed.state, 'blocked')
+  assert.equal(f.requests.length, 0)
+  await f.run('resume', goal.id)
+  const done = await f.state(goal.id, 'completed')
+  assert.equal(f.requests.length, 1)
+  assert.equal(f.requests[0].input.title, title)
+  assert.equal(f.requests[0].input.goalId, goal.id)
+  assert.deepEqual(f.requests[0].input.recentErrors, [])
+  assert.equal(done.session.id, blocked.session.id)
+  assert.equal(done.session.turns, 1)
+  assert.deepEqual(done.errors, blocked.errors)
+})

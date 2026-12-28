@@ -56,6 +56,30 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   writeFileSync(join(bulkRepo, 'bulk.test.mjs'), "import assert from 'node:assert/strict'\nimport { total } from './cart.mjs'\nassert.equal(total(5, 2), 120)\nconsole.log('批发：2 箱合计 120 元')\n")
   commitProject(bulkRepo)
   const requests = [], errors = [], retryCalls = []
+  const planQuestion = '三件商品各 25 元，打八折后省了多少钱？'
+  const planEdits = [
+    { title: '核对三件商品小计', description: '按每件 25 元、共 3 件计算小计。' },
+    { title: '计算八折实付', description: '按小计的八折算出实付金额和节省金额。' }
+  ]
+  const planRequests = []
+  let originalTask, discountTask
+  function respondToPlan(res, input) {
+    planRequests.push(input)
+    switch (planRequests.length) {
+      case 1: return reply(res, progress('working', '核对单价、数量和折扣规则。'))
+      case 2: return reply(res, {
+        ...progress('done', '分成两步核算', '先确认原价，再算折扣。'),
+        tasks: [{ title: '核对原价', description: '计算商品原价。' }, { title: '计算折后金额', description: '计算应付金额。' }]
+      })
+      case 3: originalTask = res; return
+      case 4: return reply(res, progress('working', '已确认单价为 25 元，数量为 3 件。'))
+      case 5: return reply(res, progress('done', '原价小计 75 元', '三件商品的小计为 **75 元**。'))
+      case 6: discountTask = res; return
+      case 7: return reply(res, progress('done', '实付 60 元', '八折后实付 **60 元**，节省 **15 元**。'))
+      case 8: return reply(res, progress('done', '结算结果', '三件共 **75 元**，打八折后支付 **60 元**，节省 **15 元**。'))
+      default: assert.fail('计划产生额外的模型请求')
+    }
+  }
   let held, heldCode, heldReply, heldRetail, protocolError
   const server = createServer(async (req, res) => {
     try {
@@ -65,6 +89,7 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
       for await (const chunk of req) body += chunk
       const data = JSON.parse(body), input = JSON.parse(data.messages.at(-1).content)
       requests.push(input)
+      if (input.title === planQuestion) return respondToPlan(res, input)
       if (input.title === updatedTask) {
         assert.equal(input.workspace.path, join(bulkRepo, 'worktrees', input.goalId))
         assert.deepEqual(input.testCmd, ['node', 'bulk.test.mjs'])
@@ -1317,6 +1342,167 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   assert.ok(await evaluate('document.documentElement.scrollWidth<=innerWidth'), '390px 布局横向溢出')
   await capture('m4-mobile')
   await cdp('Emulation.clearDeviceMetricsOverride')
+
+  async function checkPlan() {
+    async function panelClick(action, suffix) {
+      const selector = '#plan-panel [data-action="' + action + '"]' + suffix
+      await evaluate(`(() => {
+        const button = document.querySelector(${JSON.stringify(selector)})
+        if (!button?.checkVisibility() || button.disabled) throw new Error('计划面板按钮不可用：' + ${JSON.stringify(selector)})
+        button.click()
+        return true
+      })()`)
+    }
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1360, height: 880, deviceScaleFactor: 1, mobile: false })
+    await click('new')
+    await until('新对话的计划入口', () => evaluate("document.activeElement.id==='prompt' && !!document.querySelector('[data-action=plan-mode][data-mode=plan]')"))
+    await click('plan-mode', '[data-mode="plan"]')
+    await click('options')
+    await fill({ rounds: '1', contextTokens: '244000' })
+    assert.equal(await evaluate("document.getElementById('form').elements.project.value"), '')
+    await capture('plan-options')
+    await submit()
+    await compose(planQuestion); await enter()
+    await until('第一项等待中，第二项尚未执行', () => originalTask && evaluate(
+      "document.getElementById('plan-panel')?.checkVisibility() && document.querySelectorAll('#plan-panel .task-row[data-state=running]').length===1 && !!document.querySelector('#plan-panel .task-row[data-state=pending]')"))
+    const id = planRequests[0].goalId
+    const started = f.onDisk(id)
+    assert.equal(started.executor, 'model')
+    assert.equal(started.rounds, 1)
+    assert.equal(started.contextTokens, 244000)
+    assert.deepEqual(planRequests.map(input => input.plan.stage), ['planning', 'planning', 'executing'])
+    assert.notEqual(planRequests[0].session.id, planRequests[1].session.id)
+    const [first, second] = started.plan.tasks
+    assert.equal(planRequests[2].plan.task.id, first.id)
+    await capture('plan-running')
+    // Keep the first response pending while editing both the queued and the running task.
+    for (const index of [1, 0]) {
+      const task = started.plan.tasks[index]
+      if (index === 1) await panelClick('edit-task', '[data-task="' + task.id + '"]')
+      else {
+        await cdp('Emulation.setDeviceMetricsOverride', { width: 760, height: 600, deviceScaleFactor: 1, mobile: false })
+        await until('计划收起后可以直接修改当前任务', () => evaluate('document.getElementById("edit-current").checkVisibility() && !document.getElementById("plan-panel").checkVisibility()'))
+        await capture('plan-active-compact')
+        await click('edit-current')
+      }
+      assert.equal(await evaluate("document.getElementById('form').elements.title.value"), task.title)
+      await fill(planEdits[index])
+      if (index === 0) await capture('plan-edit')
+      await submit()
+      if (index === 0) await cdp('Emulation.setDeviceMetricsOverride', { width: 1360, height: 880, deviceScaleFactor: 1, mobile: false })
+      await until('任务修改写入面板', () => evaluate(`document.querySelector('#plan-panel .task-row[data-task="${task.id}"]')?.textContent.includes(${JSON.stringify(planEdits[index].title)})`))
+    }
+    await until('新要求生效并进入第二个子任务', () => discountTask && evaluate(
+      `!!document.querySelector('#plan-panel .task-row[data-task="${second.id}"][data-state=running]')`))
+    reply(originalTask, progress('done', '过期结果', '过期小计 99 元'))
+    assert.equal(planRequests[3].plan.task.description, planEdits[0].description)
+    assert.equal(planRequests[5].plan.task.description, planEdits[1].description)
+    assert.equal(planRequests[5].plan.tasks[0].result, '三件商品的小计为 **75 元**。')
+    assert.notEqual(planRequests[3].session.id, planRequests[4].session.id)
+    await click('guards')
+    await fill({ rounds: '2', contextTokens: '120000' })
+    await capture('plan-guards')
+    await submit()
+    const guarded = f.onDisk(id)
+    assert.equal(guarded.rounds, 2)
+    assert.equal(guarded.contextTokens, 120000)
+    reply(discountTask, progress('working', '按 75 元的八折计算实付。'))
+    await until('主会话汇总两个子任务', () => evaluate(
+      "!!document.querySelector('.badge.completed') && document.querySelectorAll('#plan-panel .task-row[data-state=done]').length===2 && main.textContent.includes('打八折后支付')"))
+    const done = f.onDisk(id)
+    assert.equal(done.plan.stage, 'done')
+    assert.deepEqual(done.plan.tasks.map(task => task.title), planEdits.map(edit => edit.title))
+    assert.equal(planRequests.length, 8)
+    assert.equal(planRequests[5].session.id, planRequests[6].session.id, '修改轮数后第二个子任务在同段完成两轮')
+    assert.equal(planRequests[7].plan.stage, 'summarizing')
+    assert.deepEqual(planRequests[7].plan.tasks.map(task => task.description), planEdits.map(edit => edit.description))
+    assert.doesNotMatch(JSON.stringify(done.checkpoints), /过期小计/)
+    await compose('保留这条结算追问')
+    const visibleStages = () => evaluate("[...main.querySelectorAll('.session:not([hidden])')].map(section=>section.dataset.stage)")
+    await panelClick('scope', '[data-scope="' + second.id + '"]')
+    assert.deepEqual(await visibleStages(), ['executing'])
+    assert.equal(await evaluate("main.querySelector('.session:not([hidden])').dataset.task"), second.id)
+    await capture('plan-child')
+    await press('f', ctrl)
+    assert.equal(await findText('打八折后支付'), '无匹配')
+    await panelClick('scope', '[data-scope="main"]')
+    assert.deepEqual(await visibleStages(), ['planning', 'planning', 'summarizing'])
+    assert.equal(await evaluate("document.getElementById('find-count').textContent"), '1 / 1')
+    await click('find-close')
+    await capture('plan-main')
+    await panelClick('scope', '[data-scope="all"]')
+    assert.deepEqual(await visibleStages(), ['planning', 'planning', 'executing', 'executing', 'executing', 'summarizing'])
+    const branch = '[data-scope="' + first.id + '"]'
+    const session = '[data-session="' + planRequests[4].session.id + '"]'
+    const visibleLink = () => evaluate(`!!document.querySelector('#plan-panel .session-link${session}')?.checkVisibility()`)
+    assert.equal(await visibleLink(), false)
+    await click('toggle-session', session)
+    assert.ok(await evaluate(`main.querySelector('.session-toggle${session}').getAttribute('aria-expanded')==='false'`))
+    await panelClick('toggle-branch', branch)
+    assert.equal(await visibleLink(), true)
+    await panelClick('jump-session', session)
+    await until('从计划目录展开并定位对应正文', () => evaluate(`(() => {
+      const anchor = main.querySelector('.session-toggle${session}')
+      const bounds = anchor.getBoundingClientRect(), viewport = main.getBoundingClientRect()
+      return anchor.getAttribute('aria-expanded')==='true' && bounds.top>=viewport.top && bounds.bottom<=viewport.bottom &&
+        anchor.closest('.session').innerText.includes('三件商品的小计')
+    })()`))
+    assert.equal(await evaluate("document.getElementById('prompt').value"), '保留这条结算追问')
+    await capture('plan-history')
+    await panelClick('toggle-branch', branch)
+    assert.equal(await visibleLink(), false)
+    // Shrink and open immediately, before Chromium necessarily delivers the media query event.
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1179, height: 760, deviceScaleFactor: 1, mobile: false })
+    await click('plan-panel')
+    await until('跨过停靠宽度即可打开抽屉', () => evaluate("document.querySelector('#plan-drawer[open] #plan-panel')?.checkVisibility()"))
+    await press('Escape')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1180, height: 760, deviceScaleFactor: 1, mobile: false })
+    await until('回到宽屏后任务计划恢复停靠', () => evaluate("document.querySelector('.surface.has-panel #plan-panel')?.checkVisibility()"))
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 760, height: 600, deviceScaleFactor: 1, mobile: false })
+    await until('窄屏可展开计划', () => evaluate("document.querySelector('[data-action=plan-panel]')?.checkVisibility()"))
+    await click('plan-panel')
+    await until('窄屏计划抽屉可用', () => evaluate("document.querySelector('#plan-drawer[open] #plan-panel')?.checkVisibility()"))
+    assert.ok(await evaluate("document.documentElement.scrollWidth<=innerWidth && document.getElementById('plan-drawer').scrollWidth<=document.getElementById('plan-drawer').clientWidth"))
+    await capture('plan-compact')
+    await press('Escape')
+    await until('Esc 关闭计划抽屉', () => evaluate("!document.querySelector('#plan-drawer[open]')"))
+    assert.equal(await evaluate("document.getElementById('prompt').value"), '保留这条结算追问')
+    await cdp('Emulation.clearDeviceMetricsOverride')
+    assert.equal(planRequests.length, 8, '切换计划、折叠和跳转仅浏览历史')
+    t.diagnostic('计划对话 ' + id + ' 主会话跨段规划，两项顺序执行；修改当前和待执行要求、调整在线守护、主子单独查看、跳转与窄窗口通过')
+  }
+
+  async function checkFeedback() {
+    const before = requests.length
+    const file = join(f.home, 'feedback.json')
+    await click('feedback')
+    await until('反馈设置就绪', () => evaluate("!!document.querySelector('#feedback-dialog[open] #feedback-toggle:enabled')"))
+    assert.ok(await evaluate("!document.getElementById('feedback-toggle').checked && document.getElementById('feedback-signals').hidden && !document.getElementById('feedback-preview').checkVisibility()"))
+    assert.equal(existsSync(file), false)
+    await evaluate("document.getElementById('feedback-toggle').click();true")
+    await until('本机分析开关生效', () => evaluate("document.getElementById('feedback-preview').checkVisibility() && !document.getElementById('feedback-toggle').disabled"))
+    assert.equal(await evaluate("document.getElementById('feedback-topic').value"), 'tasks')
+    assert.equal(await evaluate("document.getElementById('feedback-signals').checkVisibility()"), !packaged)
+    const signals = await evaluate("document.getElementById('feedback-signals').textContent")
+    if (packaged) assert.equal(signals, '')
+    else assert.match(signals, /已安排子任务/)
+    await evaluate("document.getElementById('feedback-preview').click();true")
+    const draft = await evaluate("[...document.querySelectorAll('#feedback-draft:not([hidden]) #feedback-title, #feedback-draft:not([hidden]) #feedback-body')].map(el=>el.textContent)")
+    assert.deepEqual(draft, ['让子任务的分配和调整更直观', '建议在主会话中标出各子任务的目标和前置条件。调整分工时，突出受影响的后续步骤，方便核对执行顺序。'])
+    await capture(packaged ? 'feedback-portable' : 'feedback-dev')
+    await evaluate("document.getElementById('feedback-back').click();true")
+    assert.ok(await evaluate("document.getElementById('feedback-draft').hidden && document.activeElement.id==='feedback-topic'"))
+    await evaluate("document.getElementById('feedback-toggle').click();true")
+    await until('撤销本机状态分析', () => evaluate("!!document.querySelector('#feedback-toggle:enabled:not(:checked)') && document.getElementById('feedback-signals').hidden && !document.getElementById('feedback-preview').checkVisibility()"))
+    await evaluate("document.getElementById('feedback-close').click();true")
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { enabled: false })
+    assert.equal(requests.length, before)
+    t.diagnostic('改进建议默认关闭，本机开关、固定子任务模板预览、返回后取消通过。' + (packaged ? '便携版隐藏状态概览' : '开发版显示本机状态概览'))
+  }
+
+  await checkPlan()
+  await checkFeedback()
+
   await click('settings')
   assert.equal(await evaluate("document.getElementById('form').elements.key.value"), '')
   assert.ok(await evaluate("document.getElementById('fields').textContent.includes('已配置')"))

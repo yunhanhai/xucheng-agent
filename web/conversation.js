@@ -113,13 +113,14 @@ function checkLine(g, check) {
 
 function assistant(g, step, index, check) {
   const { result, at } = step
-  const reads = step.input.code?.contents?.filter(file => file.text !== null && file.path !== 'AGENTS.md').map(file => file.path) || []
+  const reads = step.readFiles || step.input.code?.contents?.filter(file => file.text !== null && file.path !== 'AGENTS.md').map(file => file.path) || []
   const actions = []
   if (reads.length) actions.push(operation('file-text', '读取 ' + reads.join('、')))
   for (const path of step.editedFiles || []) actions.push(operation('file-pen-line', '编辑 ' + path, 'files', '', '', path))
   if (check) actions.push(checkLine(g, check))
   const text = result.answer || result.summary
-  return `<article class="assistant-message" aria-label="续程 Agent">
+  const progress = result.status === 'working' && !check && !step.editedFiles?.length
+  return `<article class="assistant-message" aria-label="续程 Agent" ${progress ? 'data-progress' : ''}>
     <div class="byline"><img src="icon.png" alt="">续程${timestamp(at)}</div>
     ${actions.length ? `<div class="operations">${actions.join('')}</div>` : ''}
     <div class="reply">${markdown.render(text)}</div>
@@ -188,13 +189,26 @@ export function conversationParts(g) {
     if (event.step) {
       part.replies++
       part.session = event.step.input?.session
+      part.task = event.step.input?.plan?.task
+      part.usage = event.step.usage
       part.summary = event.step.result.summary
     } else if (event.error && !part.summary) {
+      part.session = event.error.session
+      part.task = event.error.task
       part.summary = event.error.action === 'rotate' ? '服务要求切换会话' : event.error.message
     }
   }
   const current = partFor(g.session?.id || '')
   current.session = g.session
+  if (g.plan) {
+    const tasks = new Map(g.plan.tasks.map(task => [task.id, task]))
+    for (const section of parts.values()) {
+      const taskId = section.session?.taskId
+      section.task = tasks.get(taskId) || section.task
+      section.scope = taskId || 'main'
+      section.title = taskId ? section.task?.title || '子任务' : section.session?.stage === 'summarizing' ? '主会话汇总' : '主会话规划'
+    }
+  }
   current.events.push(...pending)
   current.summary ||= activity || '等待接续'
   if (activity) current.events.push({ key: `activity:${activity}`, render: () => `<div class="activity" role="status">${icon('circle-dot')}${esc(activity)}</div>` })
@@ -243,8 +257,36 @@ export function expandSession(button, open) {
   else localStorage.setItem(section.dataset.preference, section.dataset.last)
 }
 
+function setProgress(button, open) {
+  button.closest('.session').classList.toggle('brief', !open)
+  button.setAttribute('aria-expanded', String(open))
+  button.querySelector('span').textContent = (open ? '收起 ' : '展开 ') + button.dataset.count + ' 条过程记录'
+}
+
+export function expandProgress(button, open) {
+  setProgress(button, open)
+  localStorage.setItem(button.dataset.preference, open ? 'open' : 'brief')
+}
+
+function showProgress(section, goalId, sessionId, initial) {
+  const updates = section.querySelectorAll('.session-body > [data-progress]')
+  if (updates.length < 6) return
+  const button = section.querySelector('.progress-toggle')
+  const key = 'progress:' + goalId + ':' + sessionId
+  const saved = localStorage.getItem(key)
+  // When following an active task, adding another step must not collapse the lines already being read.
+  const open = saved ? saved === 'open' : !initial && !section.classList.contains('brief')
+  section.querySelector('.last-progress')?.classList.remove('last-progress')
+  updates[updates.length - 1].classList.add('last-progress')
+  button.dataset.preference = key
+  button.dataset.count = updates.length - 1
+  setProgress(button, open)
+  button.hidden = false
+}
+
 const reasons = {
   '目标开始': '对话开始', '已达到每会话轮数上限': '上一段达到轮数上限',
+  '已达到上下文上限': '上下文接力', '开始子任务': '子会话', '子任务已完成，返回主会话': '汇总',
   '服务要求更换会话': '服务要求切换', '用户已核对中断的请求': '中断核对后继续'
 }
 
@@ -252,15 +294,18 @@ export function conversation(log, g, parts) {
   // Keep the same message nodes, text selection and open reports when the first handoff occurs.
   for (const part of parts) {
     let section = log.children[part.number - 1]
+    const initial = !section
     if (!section) {
       section = document.createElement('section')
       section.className = 'session'
       section.innerHTML = `<h2 hidden><button type="button" class="session-toggle" data-action="toggle-session" aria-controls="part-${part.number}">
-        ${icon('chevron-down')}<span class="session-title"></span><span class="session-reason"></span><span class="session-summary"></span><span class="reply-count"></span>
-      </button></h2><div class="session-body" id="part-${part.number}"></div>`
+        ${icon('chevron-down')}<span class="segment-number"></span><span class="session-title"></span><span class="session-reason"></span>
+        <span class="session-summary"></span><span class="segment-usage"></span><span class="reply-count"></span>
+      </button></h2><button type="button" class="progress-toggle" data-action="toggle-progress" aria-controls="part-${part.number}" hidden>${icon('chevron-down')}<span></span></button>
+      <div class="session-body" id="part-${part.number}"></div>`
       log.append(section)
     }
-    if (parts.length > 1) {
+    if (parts.length > 1 || g.plan) {
       const button = section.querySelector('.session-toggle')
       const reason = part.session?.reason
       const end = part.events.findLast(event => event.at)
@@ -270,14 +315,29 @@ export function conversation(log, g, parts) {
       button.parentElement.hidden = false
       button.dataset.session = part.id
       button.setAttribute('aria-expanded', String(open))
-      button.querySelector('.session-title').textContent = '会话 ' + (part.session?.number || part.number)
-      button.querySelector('.session-reason').textContent = reasons[reason] || reason || ''
+      const number = part.session?.number || part.number
+      const title = button.querySelector('.session-title')
+      title.textContent = part.title || '会话 ' + number
+      title.title = title.textContent
+      if (g.plan) {
+        section.dataset.stage = part.session?.stage || 'planning'
+        section.dataset.task = part.scope
+        button.querySelector('.segment-number').textContent = `第 ${number} 段`
+      }
+      const context = part.usage
+      const reasonLabel = reasons[reason] || reason || ''
+      const info = button.querySelector('.session-reason')
+      const usage = context ? `${context.estimated ? '约 ' : ''}${context.tokens.toLocaleString('zh-CN')} token` : ''
+      info.textContent = g.plan && ['目标开始', '开始子任务', '子任务已完成，返回主会话'].includes(reason) ? '' : reasonLabel
+      button.title = [title.textContent, reasonLabel, usage].filter(Boolean).join(' · ')
+      if (g.plan) button.querySelector('.segment-usage').textContent = usage
       button.querySelector('.session-summary').textContent = part.summary
       const errorOnly = !part.replies && part.events.some(event => event.error)
-      button.querySelector('.reply-count').textContent = errorOnly ? '执行记录' : part.replies + ' 条回复'
+      button.querySelector('.reply-count').textContent = errorOnly ? '执行记录' : part.replies ? part.replies + ' 条回复' : '等待回复'
       section.querySelector('.session-body').hidden = !open
     }
     renderEvents(section.querySelector('.session-body'), part.events)
+    if (part.replies >= 6) showProgress(section, g.id, part.id, initial)
   }
   const last = g.lastRealTest
   // A new check changes the label, not the message or its open command output.

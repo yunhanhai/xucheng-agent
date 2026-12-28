@@ -1,8 +1,12 @@
 # 开发交接
 
-更新于 2026-12-28（北京时间）。项目工作名为“续程 Agent”，正式品牌待定。
+更新于 2026-12-29（北京时间）。项目工作名为“续程 Agent”，正式品牌待定。
 
 ## 当前已完成
+
+- **0.3.0 主会话规划、独立子会话和会话守护。** 新对话可选直接对话或主会话规划。主会话跨段分析，完整校验分工后依次派发，最后汇总。各项独立计量，共用代码目标的工作树。默认每段 100 轮、244,000 token，运行中可调。CLI 提供 `--plan`、`--context-tokens`、`guards` 和 `edit-task`。规划或自定义上限使用格式 5，兼容原格式 1 至 4。操作见 [README](README.md)。
+- `src/plan.mjs`、`src/model-run.mjs`、`src/context.mjs` 和两个模型适配器处理分配、实际用量、本地估算和交接压缩。`src/goals.mjs`、`src/daemon.mjs` 保存修订，取消尚在等待的旧回复，记录已经开始的写入和验收。子任务用 `runTest` 按需触发预设命令。主会话汇总后整体验收失败会产生修复任务，连续失败受重试预算约束。
+- `web/plan.js`、`web/app.js`、`web/conversation.js` 和 `web/find.js` 负责分段、任务目录、按范围查找、即时修改和守护设置。`src/feedback.cjs` 和 `web/feedback.js` 提供默认关闭的本机建议，开发版可看实时汇总。先勾选同意，再逐条预览并通过原生确认才可把固定文案带到 GitHub。最终由用户在网页上提交。入口与窄窗交互见 [DESIGN](DESIGN.md)。
 
 - **0.2.8 增加跨会话查找、收起旧会话和历史复验回看。** `Ctrl+K` 搜索标题与项目，可结合状态筛选。`Ctrl+F` 查找当前对话，匹配时打开折叠段及执行详情。侧栏亮底和圆环跟随阅读位置，实心圆标出“最新”。顶栏支持收起全部旧段和展开全部。新对话列出最近三个项目，沿用窗口内该目录的草稿和会话设置。入口与交互见 [使用说明](README.md) 和 [界面规则](DESIGN.md)。
 - `web/find.js` 使用浏览器 Range 和自定义高亮查找显示文本。`web/app.js`、`web/index.html`、`web/style.css` 和 `web/vendor/lucide.svg` 更新导航、输入区、执行记录和窄窗口交互。`web/conversation.js` 合并检查点保存的上次报告与当前报告，按 ID 去重并关联到原会话。新用例在 `scripts/check-desktop.mjs`。本版沿用既有后台协议、存档和依赖版本。
@@ -65,6 +69,51 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.0 长会话、任务调整和本机建议（2026-12-29）
+
+从 `e01a676` 上未提交的 0.3.0 工作区接续。上一对话的指定线路实测、项目工作树、反馈开关测试和 212 轮模拟均有本机证据。以下时间采用北京时间，日志中的 ISO 时间以相应时区为准。
+
+**解压版重新验证真实编程。** 2026-12-29 在 `scratch/plan-stock-win-030` 重新建库存示例，目标 `79d4edd0-5c43-4a00-9b9a-6d1238320451`。只用 Magpie 0.1.7899 的“xingchiapi-测试”，核对 `api.xingchiapi.com` 和 `xingchiapi/gpt-6.3-astra`。本轮 9 次请求全部 HTTP 200，其他路线 0 次，网关估算 0.540314 美元，测试后本程序临时密钥数为 0。加上前述开发版，本版两次实测共 24 次，合计估算 1.841244 美元。[网关用量](artifacts/plan-win-magpie.json) · [过程](artifacts/plan-win-live.log) · [分段与报告](artifacts/plan-win-result.json)
+
+- 先在原示例执行 `node --permission --allow-fs-read=. stock.test.mjs`，24 件库存预留 6 件错误得到 30，预期 18。用解压版“新对话”选择“主会话规划”，设置每段 1 轮。主会话第 1 段核对文件，第 2 段完成分工。第一项执行期间将第二项改为指定的 4 组边界断言，并在线将守护调整为 100 轮、11,000 token。[首问](artifacts/plan-030/stock-initial.png) · [改任务](artifacts/plan-030/stock-edit.png) · [调整上限](artifacts/plan-030/stock-guards.png)
+- 第一项第 4 段修复 `available` 并跑命令，第 5 段收到三项断言结果。第二项第 7 段增加 `boxesToOrder` 和 4 个测试并运行，第 8 段收到 7 项结果。两项各 3 轮，通过上下文估算各换段 2 次。第 9 段的主会话收到原规划及修订后的具体要求，汇总时恢复默认守护。两次子任务检查、整体验收和完成前复验共 4 份报告均退出 0。独立验证 1,512 次通过。示例修改留在独立工作树，原仓库干净。关窗后仍可通过 CLI 连接 PID 25612，测试结束后已停止。[主会话](artifacts/plan-030/stock-main.png) · [子任务](artifacts/plan-030/stock-child.png) · [完成前复验](artifacts/plan-030/stock-done.png)
+
+**本机查看。** [打开真实库存项目](artifacts/Open-Stock-0.3.0.cmd) 可在原工作树继续追问，发送前需保持上述 Magpie 线路可用。[打开 212 轮模拟回放](artifacts/Open-Long-0.3.0.cmd) 使用 `scratch/plan-long-030` 的两条已完成记录，模拟端点已关闭，用于查看历史。两个入口均已启动 0.3.0 实际窗口，关窗后重新连接后台，存档散列一致，并已显式停止测试后台。入口依赖本项目的 `artifacts` 和 `scratch` 相对位置。[库存启动记录](artifacts/plan-launch-Stock.json) · [回放启动记录](artifacts/plan-launch-Long.json)
+
+**开发版真实模型。** 2026-12-28 在 `scratch/plan-stock-030` 的库存项目经 Magpie“xingchiapi-测试”验证。最初第一项已修改文件，却因无法提前运行测试停在第 9 轮。补上子任务 `working` 和 `runTest: true` 后从同一目标继续。第 10 轮执行命令，第 11 轮拿到三项结果。第二项沿用运行中修改的四个补货用例，第 13 轮修改两个文件并测试。第 15 轮主会话汇总，整体验收和完成前复验都通过。合计 11 段、15 轮、4 份报告，7 项断言和另做的 1,512 次检查通过，示例原仓库干净。Magpie 记录 15 次 HTTP 200，合计估算 1.300930 美元，测试后本程序临时密钥数为 0。保留第一次中断记录与完整目标。[最初过程](artifacts/plan-live.log) · [恢复日志](artifacts/plan-live-resume.log) · [检查点和报告](artifacts/plan-live-result.json) · [用量](artifacts/plan-magpie-usage.json)
+
+**后台与桌面模拟回归。** Windows x64、Node 26.13.1、Electron 44.9.3。模型响应使用本机 HTTP 端点，后台、Git、命令和窗口实际执行。
+
+| 场景 | 实际结果 |
+| --- | --- |
+| 交接与重试 | 复现前项长答复使必要输入估算达到 6,090 token、超过 2,400 预算导致停顿，主会话收不到两项修改说明，命令从退出 8 变为成功却被当作停滞。现在保留前项原文，必要时按摘要交接，下一轮重放实际发送的输入。修改后的要求传到汇总，重复描述下的新报告仍会落盘。专项 3/3，全量 69/69。模拟 429 后代码对话间隔 5,127 毫秒，重启和换段后沿用原工作树。[修复前](artifacts/plan-edges-before.log) · [复测](artifacts/plan-edges-after.log) · [全量](artifacts/plan-backend-final.log) |
+| 100 轮与 244k 守护 | 212 轮、8 段。第 100 轮后子任务数仍为 0，第 101 轮完成规划。三个子任务分别执行 101、7、2 轮，最后汇总 1 轮。第二项第 3 轮模拟上报 244,000 token，第 4 轮沿用任务 ID 换段。最大实际输入按本地算法估算为 73,590 token。另跑普通对话 40 轮、40 段。[进程日志](artifacts/plan-long-030.log) · [主会话](artifacts/plan-030/long-main.png) · [接力](artifacts/plan-030/long-1180.png) |
+| 长会话回看 | 开发版本次打开 212 轮约 140 毫秒。桌面轮询所选目标为 153,904 字节，全量历史 468,137 字节。按 Ctrl+F 查找 096 批、苏州门店和 016 号店分别约 42、14、26 毫秒。折叠后命中、跨段定位、窄窗和重开保留均通过。以上为本机单次观察。[日志](artifacts/plan-long-ui-030.log) · [局部查找](artifacts/plan-030/long-scope.png) · [守护](artifacts/plan-030/drawer-guards.png) |
+| 在任务间切换 | 回放真实库存记录，原先切换范围会丢失已展开输出，从子任务跳回本段会显示全部 11 段。修复后输出仍展开，回到全部时滚动偏差 0px，跳到本项时仅显示对应段。折叠状态保留十个段号，390px 复测无横向溢出。[修复前](artifacts/plan-scope-before.log) · [复测](artifacts/plan-scope-after.log) |
+| 窗口宽度和修改 | 完整桌面首测在窄窗抽屉超时。复现 24 次越过 1180px 停靠边界立即点击，10 次仍按宽屏处理。修正后同样 24 次全部打开。开发版完整桌面复测通过，共 37 次模拟请求，覆盖改当前与待执行任务、旧答复失效、查找范围、守护、重连、验收、应用和归档。[首测](artifacts/plan-desktop-dev.log) · [复现](artifacts/plan-breakpoint-before.log) · [修复后](artifacts/plan-breakpoint-after.log) · [完整复测](artifacts/plan-desktop-dev-final.log) |
+| 改进建议 | `test/feedback.test.mjs` 模拟系统确认和浏览器，验证默认取消、撤销同意、拒绝附加参数、重复请求、关闭窗口、固定 URL 及标题正文。真实窗口走到预览、返回和关闭，开发版会显示本机概览。测试期间对外提交 Issue 数为 0。[开发版预览](artifacts/desktop-0.3.0/feedback-dev.png) |
+
+**Windows x64 未签名预览包。** 解压版完整桌面回归通过，37 次本机模拟请求，模拟两次 429 间隔 16,867 和 5,024 毫秒。便携版改进建议预览隐藏本机统计。重新加载 212 轮回放约 138 毫秒，三次查找为 26、13、18 毫秒。另用原 11 段记录复测切换、报告和窄窗口。24 次缩窄并立即点击、12 次双向变宽和缩窄再按 Esc，抽屉、停靠状态及焦点均正确。[完整桌面](artifacts/plan-desktop-win.log) · [建议预览](artifacts/desktop-0.3.0/feedback-portable.png) · [长会话](artifacts/plan-long-win.log) · [查看范围](artifacts/plan-scope-win.log) · [窗口切换](artifacts/plan-breakpoint-win.log)
+
+构建使用 Node 26.13.1、npm 11.20.0 和 Electron 44.9.3。44 个 JS 模块 `node --check` 通过。ZIP 逐项比对 2,053 个便携版文件与 69 个源码文件，并核验依赖许可、版本、排除项和 SHA-256。最后使用校验脚本的 `-SyncHandoff` 同步本记录。[构建](artifacts/plan-build-030.log) · [解压核对](artifacts/plan-test-copy.json) · [校验脚本](artifacts/verify-0.3.0.ps1) · [校验清单](artifacts/Xucheng-Agent-0.3.0-win-x64-SHA256SUMS.txt) · [结果](artifacts/plan-release-verification.json)
+
+本机 `ui-design-toolkit` 的导航指南补充了断点切换时立即操作、延迟事件和焦点恢复。中英文抽屉检索用例修复前均无匹配，修改后命中 `navigation-state`，工具仓库 25 项回归通过。该改动仅保存在本机的技能仓库。[技能回归](artifacts/plan-ui-toolkit.log)
+
+已检查 Git、进程、引用和文件副本。测试后给 `scratch/plan-inspect-030` 和 `scratch/portable-check-0.3.0` 追加 `_可删除+2026-12-29` 标记。两个本机示例的数据、工作树、旧版交付和报告均保留。
+
+项目根目录下复测命令如下。
+
+```powershell
+. .\scripts\project-env.ps1
+npm.cmd test
+npm.cmd run test:desktop
+# 首次生成 0.3.0 输出时使用 npm.cmd run dist:win
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.3.0-win-x64\Xucheng Agent.exe'
+& .\artifacts\verify-0.3.0.ps1
+```
+
+真实模型使用小型隔离项目和调低的轮数、上下文阈值。自然耗尽 244k token、线上 429、复杂仓库、系统读屏软件及GitHub 网页登录和真实提交建议仍待验证。本机 GitHub CLI 未登录，未能从中核对仓库 Issues 开关。Git 通过系统现有凭据管理器核对远端。
 
 ### 0.2.8 接力对话阅读和报告回看（2026-12-28）
 
@@ -576,6 +625,6 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 
 ## 下一步可直接执行
 
-下一步可用隔离样例验证更长的接续对话，检查跨多次编程追问时的上下文大小、响应延迟、重复读取，以及大量会话和长输出下的查找响应。真实模型测试仅限上文指定的 Magpie 测试服务。保留已有对话、测试现场、归档副本和验收报告。接手时核对 `git status -sb`、`git log -2 --oneline` 和远端 `main`。
+下一步可继续验证多轮整体追问后重新规划的历史可读性，以及大型项目里读取多个文件、连续长输出和高频改任务时的上下文开销。真实模型测试仅限上文指定的 Magpie 测试服务。保留已有对话、测试现场、归档副本和验收报告。接手时核对 `git status -sb`、`git log -2 --oneline` 和远端 `main`。
 
 后续每次交接记录“本次实现及所在文件、运行过的命令与结果、未通过或未验证项、下一项可以动手的工作”。如有中断，以当前 Git 工作树、测试产物和持久状态重建事实。

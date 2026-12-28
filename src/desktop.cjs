@@ -3,6 +3,7 @@ const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } = require('ele
 const { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } = require('node:fs')
 const { join, resolve, dirname } = require('node:path')
 const { pathToFileURL } = require('node:url')
+const { createFeedback } = require('./feedback.cjs')
 
 app.setName('续程 Agent')
 app.setAppUserModelId('org.xucheng.agent')
@@ -68,7 +69,7 @@ async function state(id) {
     const daemon = await call({ command: 'status' })
     const goals = await call({ command: 'list' })
     const selected = id === 'new' ? null : goals.some(goal => goal.id === id) ? id : goals.at(-1)?.id
-    return { online: true, daemon, goals, goal: selected ? await call({ command: 'status', id: selected }) : null }
+    return { online: true, daemon, goals, goal: selected ? await call({ command: 'status', id: selected, view: 'desktop' }) : null }
   } catch (error) {
     if (!isOffline(error)) throw error
     return { online: false, goals: [], goal: null }
@@ -117,11 +118,13 @@ async function boot() {
   ;({ startBackground } = await import('./launcher.mjs'))
   ;({ magpieModels } = await import('./magpie.mjs'))
   const { diagnose } = await import('./diagnostics.mjs')
+  const feedback = createFeedback({ home, development: !app.isPackaged, dialog, shell })
   settings = readSettings()
   const allowed = new Set(['submit', 'message', 'pause', 'resume', 'note', 'diff', 'apply', 'undo', 'reconcile', 'finish',
-    'checks', 'check', 'archive-preview', 'archive', 'restore', 'archive-reconcile'])
+    'checks', 'check', 'archive-preview', 'archive', 'restore', 'archive-reconcile', 'guards', 'edit-task'])
   const commands = {
     state, connect,
+    feedback: input => feedback(input, win),
     invoke: input => {
       if (!allowed.has(input?.command)) throw new Error('不支持的目标操作。')
       if (vaultError && ['submit', 'message', 'resume'].includes(input.command) && input.executor !== 'demo') throw new Error(vaultError)
@@ -146,6 +149,7 @@ async function boot() {
     if (!win || event.sender !== win.webContents || event.senderFrame?.url !== entry || !Object.hasOwn(commands, name)) {
       throw new Error('请求来源无效。')
     }
+    if (name === 'feedback' && event.senderFrame !== win.webContents.mainFrame) throw new Error('请求来源无效。')
     try { return { ok: true, value: await commands[name](...args) } }
     catch (error) { return { ok: false, error: isOffline(error) ? '后台未连接，请启动后台后重试。' : error.message } }
   })

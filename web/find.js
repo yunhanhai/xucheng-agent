@@ -1,4 +1,4 @@
-import { expandSession } from './conversation.js'
+import { expandProgress, expandSession } from './conversation.js'
 
 const bar = document.getElementById('find-bar')
 const query = document.getElementById('find-query')
@@ -13,7 +13,7 @@ function matches(text) {
   const pattern = new RegExp(RegExp.escape(text), 'giu')
   // Diff rows are adjacent spans without newline text between them.
   const fields = '.reply, .prose, .operation > span, .event > span, .tool-preview .log, .tool-preview .diff > span'
-  for (const field of main.querySelector('.overview').querySelectorAll(fields)) {
+  for (const field of main.querySelectorAll(`.overview .session:not([hidden]) :is(${fields})`)) {
     const walker = document.createTreeWalker(field, NodeFilter.SHOW_TEXT)
     let node = walker.nextNode(), offset = 0
     for (const match of field.textContent.matchAll(pattern)) {
@@ -49,6 +49,7 @@ function showHit(reveal) {
   if (!reveal) return
   const section = field.closest('.session')
   if (section.querySelector('.session-body').hidden) expandSession(section.querySelector('.session-toggle'), true)
+  if (field.closest('.brief [data-progress]:not(.last-progress)')) expandProgress(section.querySelector('.progress-toggle'), true)
   const details = field.closest('details')
   if (details) details.open = true
   // A tall reply can contain a wide code block or a separately scrolling command log.

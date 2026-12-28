@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { modelConfig } from './chat-completions.mjs'
-import { acknowledgeUnknown, modelFields } from './model-run.mjs'
+import { acknowledgeUnknown, defaultContext, modelFields, replan, rotate } from './model-run.mjs'
+import { activeTask } from './plan.mjs'
 import { prepareCodeGoal } from './code-workspace.mjs'
 import { recoverCheck } from './check-history.mjs'
 import { saveJson } from './persistence.mjs'
@@ -23,6 +24,26 @@ function integer(value, min, max, label) {
   return value
 }
 
+function limits(input, previous = {}) {
+  const rounds = input.rounds === undefined ? previous.rounds ?? 100 : input.rounds
+  const tokens = input.contextTokens === undefined ? previous.contextTokens ?? defaultContext : input.contextTokens
+  return {
+    rounds: integer(rounds, 1, 10000, '每会话轮数'),
+    contextTokens: integer(tokens, 1, 10000000, '上下文 token 上限')
+  }
+}
+
+// Invalidate only a pending model response. A write or check already underway must finish recording its outcome.
+function reconsider(goal) {
+  if (!goal.plan) return
+  if (goal.inFlight?.phase || goal.inFlight && goal.state !== 'running') {
+    goal.plan.needsReplan = true
+    return
+  }
+  goal.inFlight = null
+  if (goal.plan.stage !== 'planning') replan(goal)
+}
+
 function findGoal(goals, id) {
   const goal = goals.find(item => item.id === id)
   if (!goal) throw new CommandError('目标不存在。')
@@ -38,7 +59,7 @@ function loadGoals(file) {
     throw error
   }
   const data = JSON.parse(text)
-  if (![1, 2, 3, 4].includes(data?.schema) || !Array.isArray(data.goals)) {
+  if (![1, 2, 3, 4, 5].includes(data?.schema) || !Array.isArray(data.goals)) {
     throw new Error('无法识别 goals.json 的数据格式。')
   }
   return data.goals
@@ -74,6 +95,7 @@ export class GoalStore {
   list() {
     return this.goals.map(goal => ({
       id: goal.id, title: goal.title, state: goal.state, completedSteps: goal.checkpoints.length,
+      ...(goal.plan && { stage: goal.plan.stage }),
       ...(goal.executor === 'code' && { project: goal.project, base: goal.base }),
       needsAttention: Boolean(goal.archiveTx)
     }))
@@ -88,7 +110,8 @@ export class GoalStore {
     }
 
     // Snapshot replacement adapted from Xucheng Desk (MIT, see LICENSES/xucheng-desk.txt).
-    const schema = goals.some(goal => goal.archive || goal.archiveTx || goal.archiveHistory) ? 4 :
+    const schema = goals.some(goal => goal.plan || goal.contextTokens && goal.contextTokens !== defaultContext) ? 5 :
+      goals.some(goal => goal.archive || goal.archiveTx || goal.archiveHistory) ? 4 :
       goals.some(goal => goal.executor === 'code') ? 3 : goals.some(goal => goal.executor === 'model') ? 2 : 1
     saveJson(this.file, { schema, goals })
     this.goals = goals
@@ -105,18 +128,19 @@ export class GoalStore {
     }
     let fields
     if (executor === 'demo') {
-      if ([input.rounds, input.retries, input.workspace, input.expectText].some(value => value !== undefined)) {
+      if ([input.rounds, input.retries, input.workspace, input.expectText, input.contextTokens, input.plan].some(value => value !== undefined)) {
         throw new CommandError('会话、重试与工作区选项需要 --executor model。')
       }
       fields = { stepMs: integer(input.stepMs === undefined ? 1000 : input.stepMs, 1, 2147483647, '每步等待时间（毫秒）') }
     } else if (executor === 'model' || executor === 'code') {
       if (input.stepMs !== undefined) throw new CommandError('--step-ms 用于演示执行器。')
-      const rounds = integer(input.rounds === undefined ? 100 : input.rounds, 1, 10000, '每会话轮数')
+      if (input.plan !== undefined && typeof input.plan !== 'boolean') throw new CommandError('请指定是否由主会话安排子任务。')
+      const { rounds, contextTokens } = limits(input)
       const retries = input.retries === 'forever' ? null : integer(input.retries === undefined ? 5 : input.retries, 0, 1000, '额外重试次数')
       const expectText = input.expectText === undefined ? null : requiredText(input.expectText, 2000, '预期文本')
       try {
         const workspace = input.workspace === undefined ? null : realpathSync.native(input.workspace)
-        fields = modelFields(modelConfig(), workspace, rounds, retries, expectText)
+        fields = modelFields(modelConfig(), workspace, rounds, retries, expectText, contextTokens, input.plan)
         if (executor === 'code') {
           if (input.workspace !== undefined || input.expectText !== undefined) throw new Error('代码目标使用 --project 和 --test 设置工作区与验收。')
           requiredText(input.project, 4000, '项目目录')
@@ -149,11 +173,41 @@ export class GoalStore {
     })
   }
 
+  updateGuards(input) {
+    if (input.rounds === undefined && input.contextTokens === undefined) throw new CommandError('请指定轮数或上下文上限。')
+    return this.change(input.id, goal => {
+      if (goal.executor === 'demo' || goal.state === 'archived' || goal.archiveTx) throw new CommandError('当前目标无法设置会话守护。')
+      Object.assign(goal, limits(input, goal))
+    })
+  }
+
+  editTask({ id, taskId, title, description, revision }) {
+    return this.change(id, goal => {
+      const task = goal.plan?.tasks.find(item => item.id === taskId)
+      if (!task || task.state === 'done' || goal.reviewTx || goal.archiveTx) throw new CommandError('只能调整当前计划中尚未完成的子任务。')
+      if (revision !== undefined && revision !== task.revision) throw new CommandError('该任务已被更新，请重新打开核对最新要求。')
+      const name = title === undefined ? task.title : requiredText(title, 100, '子任务名称')
+      const text = description === undefined ? task.description : requiredText(description, 4000, '任务要求')
+      if (name === task.title && text === task.description) return
+      if (goal.inFlight && goal.state !== 'running') throw new CommandError('请先核对中断的执行。')
+      task.title = name
+      task.description = text
+      task.revision++
+      if (task.state === 'running' && !goal.inFlight?.phase) {
+        goal.inFlight = null
+        if (goal.session.turns) rotate(goal, '子任务已调整')
+      }
+    })
+  }
+
   note(id, text) {
     const value = requiredText(text, 4000, '用户补充')
     const current = this.get(id)
     if (current.executor === 'demo' || ['completed', 'archived'].includes(current.state) || current.archiveTx) throw new CommandError('只可补充未完成的模型目标。')
-    return this.change(id, goal => { goal.notes.push({ at: new Date().toISOString(), text: value }) })
+    return this.change(id, goal => {
+      goal.notes.push({ at: new Date().toISOString(), text: value })
+      if (goal.plan && goal.state !== 'review') reconsider(goal)
+    })
   }
 
   message(id, text) {
@@ -168,6 +222,7 @@ export class GoalStore {
     // One commit: a follow-up must never be saved without waking the conversation.
     return this.change(id, goal => {
       goal.notes.push({ at: new Date().toISOString(), text: value })
+      reconsider(goal)
       // Resuming a paused retry by message shares the same budget as resume.
       if (goal.state === 'blocked') goal.failures = 0
       if (!active) goal.state = 'queued'
@@ -185,6 +240,7 @@ export class GoalStore {
       goal.state = 'blocked'
       goal.errors.push({
         at: new Date().toISOString(), sessionId: goal.session.id, attemptId: goal.inFlight.id,
+        ...(goal.plan && { session: goal.session, task: activeTask(goal.plan) }),
         action: 'interrupted', code: 'UNKNOWN_OUTCOME', message: goal.inFlight.phase === 'check' ?
           '后台中断时验收结果尚未确认，请先核对现场。' : '后台中断时请求结果未知，请先核对现场。'
       })
@@ -224,8 +280,12 @@ export class GoalStore {
         }
         acknowledgeUnknown(goal, note)
       }
-      if (current.state === 'blocked') goal.failures = 0
+      if (current.state === 'blocked') {
+        goal.failures = 0
+        if (goal.plan) delete goal.plan.failedChecks
+      }
       goal.state = pause ? 'paused' : 'queued'
+      if (!pause && (goal.plan?.stage === 'done' || goal.plan?.needsReplan)) replan(goal)
     })
   }
 

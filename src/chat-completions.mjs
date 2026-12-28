@@ -43,7 +43,7 @@ function scrub(text, key) {
 }
 
 // The adapter makes one stateless request. The daemon owns the conversation and retry policy.
-export async function chatCompletion(connection, messages, signal) {
+export async function chatCompletion(connection, messages, signal, onUsage) {
   const deadline = AbortSignal.timeout(120000)
   let response, body
   try {
@@ -76,5 +76,7 @@ export async function chatCompletion(connection, messages, signal) {
       code: 'INVALID_PROGRESS', answered: Boolean(choice?.message)
     })
   }
+  const tokens = data.usage?.total_tokens
+  if (Number.isSafeInteger(tokens) && tokens > 0) onUsage?.(tokens)
   return choice.message.content
 }

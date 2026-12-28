@@ -18,9 +18,13 @@ export function isOffline(error) {
 }
 
 export async function call(command, { timeoutMs, model } = {}) {
+  // Older daemons would silently ignore a plan or context budget on a regular submit.
+  if (command.command === 'submit' && (command.plan || command.contextTokens !== undefined)) {
+    command = { ...command, command: 'submit-guarded' }
+  }
   // Older daemons must reject a model-bound request instead of running it with their own provider.
   if (model?.transport === 'magpie' && (command.command === 'message' || command.command === 'resume' ||
-      command.command === 'submit' && ['model', 'code'].includes(command.executor))) {
+      ['submit', 'submit-guarded'].includes(command.command) && ['model', 'code'].includes(command.executor))) {
     const { transport, baseUrl, name } = model
     command = { ...command, command: 'magpie', operation: command.command, model: { transport, baseUrl, name } }
   }

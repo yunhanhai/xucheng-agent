@@ -10,9 +10,11 @@ const usage = `续程 Agent · Windows
   node src/cli.mjs doctor
   node src/cli.mjs submit "目标" --criteria "验收条件" [--step-ms 1000]
   node src/cli.mjs submit "文本目标" --criteria "验收条件" --executor model
-       [--rounds 100] [--retries 5|forever] [--workspace Git根目录] [--expect-text "必须包含的文字"]
+       [--plan] [--rounds 100] [--context-tokens 244000] [--retries 5|forever] [--workspace Git根目录] [--expect-text "必须包含的文字"]
   node src/cli.mjs list
-  node src/cli.mjs submit "代码目标" --executor code --project 路径 --criteria "验收条件" --test '["node","check.mjs"]'
+  node src/cli.mjs submit "代码目标" --executor code --project 路径 --criteria "验收条件" --test '["node","check.mjs"]' [--plan] [--rounds 100] [--context-tokens 244000]
+  node src/cli.mjs guards 目标ID [--rounds 100] [--context-tokens 244000]
+  node src/cli.mjs edit-task 目标ID 子任务ID [--title "名称"] [--description "要求"]
   node src/cli.mjs diff 目标ID [文件...]
   node src/cli.mjs apply 目标ID --hash 预览摘要 --file 文件 [--file 文件]
   node src/cli.mjs undo 目标ID 批次ID
@@ -43,6 +45,7 @@ async function run([command, ...args]) {
     const { positionals, values } = parseArgs({
       args, allowPositionals: true, options: {
         criteria: { type: 'string' }, executor: { type: 'string' }, 'step-ms': { type: 'string' },
+        plan: { type: 'boolean' }, 'context-tokens': { type: 'string' },
         rounds: { type: 'string' }, retries: { type: 'string' }, workspace: { type: 'string' }, 'expect-text': { type: 'string' },
         project: { type: 'string' }, test: { type: 'string' }, 'test-timeout-ms': { type: 'string' }
       }
@@ -50,6 +53,7 @@ async function run([command, ...args]) {
     if (positionals.length !== 1) throw new Error(usage)
     result = await call({
       command, title: positionals[0], criteria: values.criteria, executor: values.executor,
+      plan: values.plan, contextTokens: values['context-tokens'] === undefined ? undefined : Number(values['context-tokens']),
       stepMs: values['step-ms'] === undefined ? undefined : Number(values['step-ms']),
       rounds: values.rounds === undefined ? undefined : Number(values.rounds),
       retries: values.retries === undefined || values.retries === 'forever' ? values.retries : Number(values.retries),
@@ -58,6 +62,20 @@ async function run([command, ...args]) {
       testCmd: values.test === undefined ? undefined : JSON.parse(values.test),
       testTimeoutMs: values['test-timeout-ms'] === undefined ? undefined : Number(values['test-timeout-ms'])
     })
+  } else if (command === 'guards') {
+    const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
+      rounds: { type: 'string' }, 'context-tokens': { type: 'string' }
+    } })
+    if (positionals.length !== 1) throw new Error(usage)
+    result = await call({ command, id: positionals[0],
+      rounds: values.rounds === undefined ? undefined : Number(values.rounds),
+      contextTokens: values['context-tokens'] === undefined ? undefined : Number(values['context-tokens']) })
+  } else if (command === 'edit-task') {
+    const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
+      title: { type: 'string' }, description: { type: 'string' }
+    } })
+    if (positionals.length !== 2 || !Object.keys(values).length) throw new Error(usage)
+    result = await call({ command, id: positionals[0], taskId: positionals[1], ...values })
   } else if (command === 'diff' && args.length >= 1) {
     result = await call({ command, id: args[0], files: args.length > 1 ? args.slice(1) : undefined })
   } else if (command === 'apply') {

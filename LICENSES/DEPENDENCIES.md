@@ -2,7 +2,7 @@
 
 | 内容 | 固定版本或来源 | 许可与保留位置 |
 | --- | --- | --- |
-| 本项目 | Xucheng Agent 0.2.8 | 根目录 `LICENSE`，MIT |
+| 本项目 | Xucheng Agent 0.3.0 | 根目录 `LICENSE`，MIT |
 | 官方 Codex CLI（Magpie 连接方式的外部前置） | 本机 npm `@openai/codex@0.180.0`，https://github.com/openai/codex | Apache-2.0，使用已安装的 `app-server`，由用户另行安装 |
 | Magpie（可选的本机模型网关） | 本机 Windows 客户端 0.1.7899，https://usemagpie.ai/ | 用户另行安装并按上游条款使用，调用本机 CLI，发行包仅含续程的连接代码 |
 | 对话工具图标 | npm `lucide-static@0.468.0`，https://github.com/lucide-icons/lucide | ISC/MIT；将所用图标合并到 `web/vendor/lucide.svg`，保留 `LICENSES/lucide.txt` |

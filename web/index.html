@@ -7,6 +7,8 @@
   <title>续程 Agent</title>
   <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="plan.css">
+  <link rel="stylesheet" href="feedback.css">
 </head>
 <body>
   <div class="surface">
@@ -28,6 +30,7 @@
       <nav id="goals" aria-label="对话列表"></nav>
       <div class="rail-footer">
         <p id="connection" role="status">正在连接…</p>
+        <button type="button" data-action="feedback" data-icon="lightbulb">改进建议</button>
         <button type="button" data-action="settings" data-icon="settings">模型与后台设置</button>
       </div>
     </aside>
@@ -41,6 +44,12 @@
         <button id="find" type="button" data-action="find" data-icon="search" aria-label="查找当前对话" title="查找当前对话 (Ctrl+F)" aria-controls="find-bar" aria-expanded="false" aria-keyshortcuts="Control+f" hidden></button>
         <button data-action="refresh" data-icon="refresh-cw" aria-label="刷新" title="刷新"></button>
       </header>
+      <div id="plan-strip" hidden>
+        <button type="button" data-action="leave-scope" id="leave-scope" data-icon="messages-square" hidden>全部记录</button>
+        <span id="scope-title"></span>
+        <button type="button" id="edit-current" data-action="edit-current" data-icon="pencil" hidden>修改子任务</button>
+        <button type="button" id="show-plan" data-action="plan-panel" data-icon="panel-right" aria-controls="plan-panel">任务计划</button>
+      </div>
       <div id="find-bar" role="search" aria-label="查找当前对话" hidden>
         <div class="find-box" data-icon="search">
           <input id="find-query" placeholder="查找当前对话" type="text" aria-label="查找当前对话中的消息、文件或命令" aria-controls="main" autocomplete="off" spellcheck="false">
@@ -61,11 +70,19 @@
           </div>
           <div id="retry-controls"></div>
         </div>
+        <div id="new-mode" hidden>
+          <div class="mode-picker" role="group" aria-label="工作方式">
+            <button type="button" data-action="plan-mode" data-mode="direct" data-icon="message-square" aria-pressed="true">直接对话</button>
+            <button type="button" data-action="plan-mode" data-mode="plan" data-icon="network" aria-pressed="false">主会话规划</button>
+          </div>
+          <span id="mode-description"></span>
+        </div>
         <form id="composer">
           <textarea id="prompt" rows="2" aria-label="发送消息" placeholder="问个问题，或选择项目开始编程…" maxlength="3000"></textarea>
           <div class="composer-tools">
             <button type="button" id="project" data-action="project" data-icon="folder-open"><span>选择项目</span></button>
             <button type="button" id="options" data-action="options" data-icon="square-terminal" title="项目与会话设置" aria-label="项目与会话设置"><span>会话设置</span></button>
+            <button type="button" id="guard-quick" data-action="guard-quick" data-icon="shield-check" aria-label="调整会话守护" hidden><span></span></button>
             <span class="spacer"></span>
             <button type="button" id="model" data-action="settings"><span></span><svg class="icon" aria-hidden="true"><use href="vendor/lucide.svg#chevron-down"></use></svg></button>
             <button type="submit" id="send" class="primary" data-icon="arrow-up" title="发送" aria-label="发送" disabled></button>
@@ -75,7 +92,15 @@
         <div id="recent-projects" hidden></div>
       </div>
     </div>
+    <aside id="plan-panel" aria-label="任务计划" hidden>
+      <header><h2 data-icon="list-tree">任务计划</h2>
+        <button type="button" data-action="close-plan" data-icon="x" aria-label="收起任务计划" title="收起任务计划"></button>
+      </header>
+      <nav id="plan-tree" aria-label="主会话与子任务"></nav>
+      <section id="guard-status" aria-label="会话守护"></section>
+    </aside>
   </div>
+  <dialog id="plan-drawer" aria-label="任务计划"></dialog>
   <dialog id="dialog" aria-labelledby="dialog-title">
     <form id="form">
       <div class="dialog-head"><h2 id="dialog-title"></h2><button type="button" data-action="cancel">关闭</button></div>

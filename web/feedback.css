@@ -1,0 +1,17 @@
+#feedback-dialog { width: min(560px, 94vw); font-size: 14px; overflow-wrap: anywhere; }
+#feedback-dialog .dialog-head { margin-bottom: 14px; }
+.feedback-consent { display: flex; align-items: center; gap: 10px; min-height: 38px; font-size: 15px; font-weight: 600; cursor: pointer; }
+.feedback-consent input { margin: 0; flex: none; }
+#feedback-privacy { margin-bottom: 16px; }
+#feedback-signals, #feedback-draft { margin: 16px 0; padding: 14px 16px; border-radius: 12px; background: var(--wash); }
+#feedback-signals { font-size: 13px; font-variant-numeric: tabular-nums; white-space: pre-line; }
+#feedback-signals::first-line { color: var(--accent); font-weight: 600; line-height: 2; }
+#feedback-dialog .field { min-width: 0; }
+#feedback-topic { text-overflow: ellipsis; }
+#feedback-body { margin-top: 6px; }
+#feedback-repository { margin-top: 5px; font: 13px/1.5 var(--mono); }
+#feedback-status:not(:empty) { margin-top: 12px; }
+#feedback-dialog footer { flex-wrap: wrap; margin-top: 16px; padding-top: 16px; }
+@media (max-width: 430px) {
+  #feedback-dialog footer button { width: 100%; }
+}

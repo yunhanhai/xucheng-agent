@@ -1,6 +1,8 @@
 import { closePreview, commandLabel, conversation, conversationParts, defaultTest, diffLines, duplicateNumbers, esc,
-  expandSession, icon, preview, projectLabels, readDiff, sessionDirectory } from './conversation.js'
+  expandProgress, expandSession, icon, preview, projectLabels, readDiff, sessionDirectory } from './conversation.js'
 import { closeFind, moveFind, openFind, updateFind } from './find.js'
+import { openFeedback, updateFeedback } from './feedback.js'
+import { defaultTokens, guardFields, guardText, hidePlan, renderPlan, toggleBranch, togglePlan } from './plan.js'
 
 const api = window.agent
 const $ = id => document.getElementById(id)
@@ -17,12 +19,13 @@ const goalNumber = number => number ? `<span class="sr-only">同名对话</span>
 const goal = () => state?.goal
 const drafts = new Map(), projectSettings = new Map()
 let project = '', modelName = '', draftId, sending = false, lastPage = '', navigation = 0
-const optionsFor = folder => projectSettings.get(folder) || { testCmd: defaultTest, rounds: 100 }
+const optionsFor = folder => projectSettings.get(folder) || { testCmd: defaultTest, rounds: 100, contextTokens: defaultTokens }
+let planned = false, scope = 'all'
 const projectNames = g => projectLabels([...state.goals.map(item => item.project), g?.project, project])
 const prompt = $('prompt'), main = $('main'), latest = $('latest'), pageRoot = $('page-root')
 const retryStatus = $('retry-status')
 const search = $('conversation-search'), findBar = $('find-bar'), findQuery = $('find-query'), foldHistory = $('fold-history')
-const conversationControls = [pageRoot, $('tools'), $('dock'), latest, $('find'), findBar, foldHistory]
+const conversationControls = [pageRoot, $('tools'), $('dock'), latest, $('find'), findBar, foldHistory, $('plan-strip'), $('plan-panel')]
 const positions = new Map()
 let reading, searchTerm = '', composing = false
 const nearEnd = () => main.scrollHeight - main.clientHeight - main.scrollTop < 24
@@ -49,27 +52,30 @@ function updateLatest(target) {
 }
 
 function updateReadingPosition(target) {
-  if (!reading || reading.parts < 2) return
-  const log = main.querySelector('.overview')
+  if (!reading || !goal()?.plan && reading.parts < 2) return
   if (target) reading.point = { id: target.querySelector('.session-toggle').dataset.session, top: main.scrollTop }
   if (reading.point?.top !== main.scrollTop) reading.point = null
   let id = reading.point?.id
   if (!id) {
     const line = main.scrollTop + Math.min(92, main.clientHeight / 3)
-    const section = nearEnd() ? log.lastElementChild : [...log.children].findLast(item => item.offsetTop <= line)
-    id = (section || log.firstElementChild).querySelector('.session-toggle').dataset.session
+    const sections = reading.sections
+    const section = nearEnd() ? sections.at(-1) : sections.findLast(item => item.offsetTop <= line)
+    id = (section || sections[0]).querySelector('.session-toggle').dataset.session
   }
-  const active = $('goals').querySelector('.session-link[aria-current=location]')
+  const container = goal()?.plan ? $('plan-tree') : $('goals')
+  const active = container.querySelector('.session-link[aria-current=location]')
   if (active?.dataset.session === id) return
   active?.removeAttribute('aria-current')
-  const link = $('goals').querySelector(`.session-link[data-session="${CSS.escape(id)}"]`)
+  const link = container.querySelector(`.session-link[data-session="${CSS.escape(id)}"]`)
   link?.setAttribute('aria-current', 'location')
+  container.querySelector('.is-reading')?.classList.remove('is-reading')
+  link?.closest('.plan-item')?.classList.add('is-reading')
   if (target) link?.scrollIntoView({ block: 'nearest' })
 }
 
 function updateFoldButton() {
   if (foldHistory.hidden) return
-  const collapse = !!main.querySelector('.session:not(:last-child) .session-toggle[aria-expanded=true]')
+  const collapse = reading.sections.slice(0, -1).some(section => !section.querySelector('.session-body').hidden)
   foldHistory.dataset.collapse = String(collapse)
   const label = collapse ? '收起旧会话' : '展开全部'
   foldHistory.title = label
@@ -78,7 +84,7 @@ function updateFoldButton() {
 }
 
 function foldSessions() {
-  const sections = [...main.querySelectorAll('.session')]
+  const sections = reading.sections
   const latestSession = sections.at(-1)
   const collapse = foldHistory.dataset.collapse === 'true'
   // Expanding history keeps the first visible heading or the line below it in place.
@@ -93,7 +99,7 @@ function foldSessions() {
 }
 
 function goLatest() {
-  const last = main.querySelector('.session:last-child .session-toggle[aria-expanded=false]')
+  const last = reading?.sections.at(-1)?.querySelector('.session-toggle[aria-expanded=false]')
   if (last) expandSession(last, true)
   if (reading) reading.point = null
   main.scrollTop = main.scrollHeight
@@ -134,7 +140,7 @@ function focusKey() {
   const data = document.activeElement?.dataset
   if (data?.file) return `[data-file="${CSS.escape(data.file)}"]`
   if (!data?.action) return ''
-  return `[data-action="${CSS.escape(data.action)}"]` + ['id', 'tab', 'batch', 'session', 'project'].filter(key => data[key])
+  return `[data-action="${CSS.escape(data.action)}"]` + ['id', 'tab', 'batch', 'session', 'project', 'task', 'scope'].filter(key => data[key])
     .map(key => `[data-${key}="${CSS.escape(data[key])}"]`).join('')
 }
 function restoreFocus(selector) { if (selector) document.querySelector(selector)?.focus({ preventScroll: true }) }
@@ -148,6 +154,7 @@ async function refresh(force = false) {
     if (version !== revision) return
     const before = goal()
     state = next
+    updateFeedback(state)
     for (const part of conversationControls) part.inert = false
     if (state.online) {
       selectedId = state.goal?.id || 'new'; remember()
@@ -163,7 +170,7 @@ function goalLink(item, projectName, number) {
   const folder = item.project ? `<span class="goal-project" title="${esc(item.project)}">${esc(projectName)}</span>` : ''
   const origin = number ? `<span class="goal-origin">${goalNumber(number)}${item.base ? `<span>起点 ${commit(item.base)}</span>` : ''}</span>` : ''
   return `<button type="button" data-action="select" class="goal-link" data-id="${esc(item.id)}" aria-current="${item.id === selectedId}">
-    ${icon(item.project ? 'message-square-code' : 'message-square')}<span>
+    ${icon(item.stage ? 'network' : item.project ? 'message-square-code' : 'message-square')}<span>
       <span class="goal-title" title="${esc(item.title)}">${esc(item.title)}</span>
       <span class="goal-meta">${folder}<span class="goal-state ${esc(item.state)}">${item.needsAttention ? '归档待核对' : stateLabel(item)}</span></span>
       ${origin}
@@ -183,7 +190,7 @@ function renderList(g, names, parts) {
   const empty = searchTerm || filter !== 'all' ? '没有匹配的对话' : state.online ? '暂无对话' : '后台未连接'
   $('goals').innerHTML = visible.reverse().map(item => {
     const link = goalLink(item, names.get(item.project), numbers.get(item.id))
-    return item.id === g?.id ? link + sessionDirectory(item.id, parts) : link
+    return item.id === g?.id && !g.plan ? link + sessionDirectory(item.id, parts) : link
   }).join('') || `<p class="rail-empty">${empty}</p>`
   return numbers
 }
@@ -231,7 +238,7 @@ function renderRetry(g, actions) {
 
 function render(force = false) {
   if (!state) return
-  const signature = JSON.stringify([state, tab, $('filter').value, busy, selectedId])
+  const signature = JSON.stringify([state, tab, scope, $('filter').value, busy, selectedId])
   if (!force && signature === lastRender) return
   lastRender = signature
   const active = document.activeElement, focus = focusKey()
@@ -240,18 +247,28 @@ function render(force = false) {
   $('connection').classList.toggle('online', state.online)
   const g = goal(), names = projectNames(g)
   const parts = g ? conversationParts(g) : []
+  if (!g?.plan || scope !== 'all' && !parts.some(part => part.scope === scope)) scope = 'all'
+  const visible = scope === 'all' ? parts : parts.filter(part => part.scope === scope)
   const numbers = renderList(g, names, parts)
   $('find').hidden = !g || g.executor === 'demo'
-  foldHistory.hidden = tab !== 'overview' || parts.length < 2
+  foldHistory.hidden = tab !== 'overview' || visible.length < 2
+  // Filtering a plan changes the visible sections, not the conversation or its open reports.
   const top = main.scrollTop, page = `${g?.id}:${tab}`
   const changedPage = lastPage !== page
-  if (reading) reading.top = nearEnd() && !findQuery.value ? null : top
+  if (reading) {
+    reading.top = nearEnd() && !findQuery.value ? null : top
+    delete reading.sections
+  }
   if (changedPage) {
     closeFind()
     rememberDetails()
     reading = null; latest.hidden = true
   }
   lastPage = page
+  const searchScope = scope === 'all' ? '当前对话' : scope === 'main' ? '主会话' : '此子任务'
+  findQuery.placeholder = '查找' + searchScope
+  findQuery.setAttribute('aria-label', '查找' + searchScope + '中的消息、文件或命令')
+  renderPlan(g, parts, scope)
   document.querySelector('.board').classList.toggle('start', !g)
   $('heading').innerHTML = g ? `<h1><span title="${esc(g.title)}">${esc(g.title)}</span>${goalNumber(numbers.get(g.id))}</h1><span class="badge ${esc(g.state)}">${stateLabel(g)}</span>` : '<h1>新对话</h1>'
   retryStatus.hidden = !(g?.retryAt && ['retry', 'queued', 'paused'].includes(g.state) && !g.inFlight && !g.reviewTx && !g.archiveTx)
@@ -292,7 +309,7 @@ function render(force = false) {
     ${g.project ? `<p class="path">原项目：${esc(g.project)}</p>` : ''}
     ${g.base ? `<p class="path">起始提交：<code>${esc(g.base)}</code></p>` : ''}
     ${g.workspace ? `<p class="path">${g.project ? '工作树：' : ''}${esc(g.workspace)}</p>` : ''}<p class="path">${esc(g.id)} · ${time(g.createdAt)}</p>
-    ${g.session ? `<p class="muted">会话 ${g.session.number} · ${g.session.turns} / ${g.rounds} 轮 · 重试上限 ${g.retries ?? '持续'}</p>` : ''}
+    ${g.session ? `<p class="muted">会话 ${g.session.number} · ${guardText(g)} · 重试上限 ${g.retries ?? '持续'}</p>` : ''}
     ${g.executor !== 'demo' && !g.verifying && !['completed', 'archived'].includes(g.state) && !g.archiveTx ? button('note', '仅记录补充', disabled, 'plus') : ''}</details>`
   const open = main.querySelector('.task-info')?.open && main.dataset.goal === g.id
   main.dataset.goal = g.id
@@ -301,17 +318,21 @@ function render(force = false) {
   main.querySelector('.task-actions').innerHTML = `${info}<div class="actions">${actions}</div>`
   if (open) main.querySelector('.task-info').open = true
   if (tab === 'overview') {
-    const count = g.executor === 'demo' ? 0 : g.checkpoints.length
-    reading = positions.get(g.id) || { top: attention ? 0 : null, seen: count }
+    const count = g.executor === 'demo' ? 0 : visible.reduce((total, part) => total + part.replies, 0)
+    const key = g.id + ':' + scope
+    reading = positions.get(key) || { top: attention || scope !== 'all' ? 0 : null, seen: count }
     reading.count = count
-    positions.set(g.id, reading)
+    positions.set(key, reading)
     if (changedPage) $('content').innerHTML = '<div class="overview" role="log" aria-label="对话内容"></div>'
     conversation($('content').firstElementChild, g, parts)
-    if (reading.top !== null && reading.parts === 1 && parts.length > 1) {
+    const sections = [...main.querySelectorAll('.session')]
+    for (const section of sections) section.hidden = scope !== 'all' && section.dataset.task !== scope
+    reading.sections = sections.filter(section => !section.hidden)
+    if (!g.plan && reading.top !== null && reading.parts === 1 && parts.length > 1) {
       // First handoff adds a heading above the line the user is reading.
       reading.top += main.querySelector('.session h2').offsetHeight
     }
-    reading.parts = parts.length
+    reading.parts = visible.length
     if (changedPage) {
       const open = new Set(localStorage.getItem('details:' + g.id)?.split(','))
       for (const details of main.querySelectorAll('details[data-detail]')) {
@@ -346,6 +367,14 @@ function renderComposer(g, names = projectNames(g)) {
     prompt.value = drafts.get(key) || ''
   }
   const path = g ? g.project : project
+  $('new-mode').hidden = !!g
+  if (!g) {
+    for (const button of $('new-mode').querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', String(planned === (button.dataset.mode === 'plan')))
+      button.disabled = sending
+    }
+    $('mode-description').textContent = planned ? '先分析，再安排子任务，最后汇总' : ''
+  }
   const recent = $('recent-projects')
   recent.hidden = !!g || !!path || !state.online || !names.size
   if (recent.hidden) recent.replaceChildren()
@@ -360,6 +389,8 @@ function renderComposer(g, names = projectNames(g)) {
   prompt.disabled = Boolean(blocked || g?.verifying)
   prompt.readOnly = sending
   prompt.placeholder = blocked ? '等待核对中断记录' : g?.verifying ? '正在复验…' : g ? '继续追问，或提出新的修改…' : path ? '描述你想对这个项目做的修改…' : '问个问题，或选择项目开始编程…'
+  if (g?.plan && !prompt.disabled) prompt.placeholder = '补充整体要求，交给主会话重新规划…'
+  if (!g && planned) prompt.placeholder = '描述完整目标、限制和验收要求…'
   if (!retryStatus.hidden) prompt.placeholder = g.state === 'paused' ? '发送追问会继续执行…' : '追问将随下一次请求一起发送…'
   $('project').hidden = Boolean(g && !path)
   $('project').querySelector('span').textContent = names.get(path) || '选择项目'
@@ -382,6 +413,7 @@ function selectConversation(id) {
   closeFind()
   for (const part of conversationControls) part.inert = true
   selectedId = id
+  scope = 'all'
   tab = 'overview'
   invalidateDiff(); checksVersion++; reportVersion++; checkHistory = null
   remember(); notice()
@@ -393,7 +425,7 @@ async function sendMessage() {
   if (g ? g.id !== selectedId : selectedId && selectedId !== 'new') return
   const input = g ? { command: 'message', id: g.id, text } : {
     command: 'submit', title: text, executor: project ? 'code' : 'model',
-    rounds: optionsFor(project).rounds,
+    rounds: optionsFor(project).rounds, contextTokens: optionsFor(project).contextTokens, plan: planned,
     criteria: project ? '按本次对话要求处理项目，说明实际改动与检查结果。' : '直接回答用户的问题，结合前文和最新追问。',
     ...(project && { project, testCmd: optionsFor(project).testCmd })
   }
@@ -406,7 +438,7 @@ async function sendMessage() {
     }
     const sent = await api.invoke(input)
     drafts.delete(key)
-    if (!g) project = ''
+    if (!g) { project = ''; planned = false }
     if (key === draftId) {
       prompt.value = ''
       selectConversation(sent.id)
@@ -416,7 +448,7 @@ async function sendMessage() {
     await refresh(true)
     if (selectedId === sent.id) { goLatest(); prompt.focus() }
   } catch (error) {
-    notice(error.message.includes('未知后台命令') ? '当前后台不支持对话追问。请在设置中停止并用新版重启后台。' : error.message)
+    notice(/未知后台命令|不支持的 Magpie 操作/.test(error.message) ? '当前后台版本较早。请在设置中停止并用新版重启后台。' : error.message)
     await refresh(true)
   } finally { sending = false; renderComposer(goal()) }
 }
@@ -436,9 +468,8 @@ function projectForm() {
   let folder = project
   openForm('项目与会话设置', `<label class="field">Git 项目根目录<div class="row"><input name="project" value="${esc(project)}" placeholder="留空为普通对话">${button('pick', '选择目录')}</div></label>
     ${field('验收命令', 'test', JSON.stringify(optionsFor(folder).testCmd), '命令以当前用户权限运行。默认仅检查已跟踪文件的差异格式，不运行项目测试。')}
-    <label class="field">每会话轮数<input name="rounds" type="number" required min="1" max="10000" value="${optionsFor(folder).rounds}">
-      <small>默认 100 轮。达到上限后，下一轮会在原对话下自动开启新会话，沿用项目和进度。</small></label>
-    <p class="muted">草稿和设置按目录保留在当前窗口。修改留在独立工作树，需审查后手动应用。</p>`, '确定', data => {
+    ${guardFields(optionsFor(folder))}
+    <label class="check-field"><input type="checkbox" name="plan" ${planned ? 'checked' : ''}>主会话分析并安排子任务</label>`, '确定', data => {
     const path = data.get('project').trim()
     let testCmd = defaultTest
     if (path) {
@@ -446,7 +477,8 @@ function projectForm() {
       try { testCmd = raw.startsWith('[') ? JSON.parse(raw) : raw.split(/\s+/) } catch { throw new Error('命令格式不正确，例如 ["npm","test"]。') }
       if (!Array.isArray(testCmd) || !testCmd.length || testCmd.some(arg => typeof arg !== 'string') || !testCmd[0].trim()) throw new Error('请输入验收命令。')
     }
-    projectSettings.set(path, { testCmd, rounds: Number(data.get('rounds')) })
+    projectSettings.set(path, { testCmd, rounds: Number(data.get('rounds')), contextTokens: Number(data.get('contextTokens')) })
+    planned = data.has('plan')
     selectProject(path)
   })
   const input = $('form').elements.project
@@ -456,9 +488,30 @@ function projectForm() {
     folder = path
     input.form.elements.test.value = JSON.stringify(optionsFor(folder).testCmd)
     input.form.elements.rounds.value = optionsFor(folder).rounds
+    input.form.elements.contextTokens.value = optionsFor(folder).contextTokens
   }
   input.addEventListener('input', updateOptions)
   input.addEventListener('change', updateOptions)
+}
+
+function guardForm(g) {
+  openForm('调整会话守护', `<p class="guard-current">最新会话 · ${guardText(g)}</p>
+    ${guardFields(g)}
+    <p class="guard-help">保存后从下一轮生效。优先使用模型报告的 token 数，缺少用量时按文本估算。</p>`, '保存设置', async data => {
+    await api.invoke({ command: 'guards', id: g.id, rounds: Number(data.get('rounds')), contextTokens: Number(data.get('contextTokens')) })
+    toast('守护设置已保存，从下一轮生效。')
+  })
+}
+
+function editTaskForm(g, id) {
+  const task = g.plan.tasks.find(item => item.id === id)
+  const help = task.state === 'running' ? '保存后以新要求继续。未采用的旧回复将丢弃，已开始的文件写入会先记录结果。' : '保存后，子会话会按新要求执行。'
+  openForm('修改子任务', `<label class="field">任务名称<input name="title" maxlength="100" required value="${esc(task.title)}"></label>
+    <label class="field">任务要求<textarea rows="5" name="description" maxlength="4000" required>${esc(task.description)}</textarea></label>
+    <p class="guard-help">${help}</p>`, '保存修改', async data => {
+    await api.invoke({ command: 'edit-task', id: g.id, taskId: id, title: data.get('title'), description: data.get('description'), revision: task.revision })
+    toast('子任务要求已更新。')
+  })
 }
 
 const checkPurpose = value => ({ model: '自动验收', finish: '完成前复验', legacy: '旧版记录' })[value] || '验收'
@@ -623,12 +676,21 @@ function openForm(title, fields, submit, task) {
 const field = (label, name, value = '', help = '', type = 'text') => `<label class="field">${label}<input name="${name}" type="${type}" value="${esc(value)}">${help ? `<small>${help}</small>` : ''}</label>`
 
 async function createForm() {
-  openForm('新建目标', `<label class="field">任务类型<select name="executor"><option value="code">代码任务</option><option value="model">文本任务</option><option value="demo">后台演示 · 无需密钥</option></select></label><label class="field">目标<textarea name="title" rows="2" required maxlength="3000" placeholder="具体说明要完成什么"></textarea></label><label class="field">验收条件<textarea name="criteria" rows="2" required maxlength="8000" placeholder="怎样判断这件事已经完成"></textarea></label><div id="code-fields"><label class="field">Git 项目根目录<div class="row"><input name="project" placeholder="选择已有提交的 Git 仓库">${button('pick', '选择目录')}</div></label>${field('验收命令（JSON 参数数组）', 'test', '["npm","test"]', '在独立工作树中执行，请先准备好项目依赖。')}</div><div id="demo-fields" hidden>${field('每步间隔（毫秒）', 'stepMs', '5000', '演示固定完成两步，方便观察关窗后是否继续。', 'number')}</div><details id="advanced"><summary>会话与重试设置</summary><div class="pair">${field('每会话轮数', 'rounds', '100', '', 'number')}${field('额外重试次数', 'retries', '5', '填 forever 表示持续重试。')}</div></details>`, '提交并执行', async data => {
+  openForm('新建目标', `<label class="field">任务类型<select name="executor"><option value="code">代码任务</option><option value="model">文本任务</option><option value="demo">后台演示 · 无需密钥</option></select></label><label class="field">目标<textarea name="title" rows="2" required maxlength="3000" placeholder="具体说明要完成什么"></textarea></label><label class="field">验收条件<textarea name="criteria" rows="2" required maxlength="8000" placeholder="怎样判断这件事已经完成"></textarea></label><div id="code-fields"><label class="field">Git 项目根目录<div class="row"><input name="project" placeholder="选择已有提交的 Git 仓库">${button('pick', '选择目录')}</div></label>${field('验收命令（JSON 参数数组）', 'test', '["npm","test"]', '在独立工作树中执行，请先准备好项目依赖。')}</div><div id="demo-fields" hidden>${field('每步间隔（毫秒）', 'stepMs', '5000', '演示固定完成两步，方便观察关窗后是否继续。', 'number')}</div><details id="advanced"><summary>会话与重试设置</summary>
+    ${guardFields({ rounds: 100 })}
+    <label class="check-field"><input type="checkbox" name="plan">主会话分析并安排子任务</label>
+    ${field('额外重试次数', 'retries', '5', '填 forever 表示持续重试。')}</details>`, '提交并执行', async data => {
     const input = { command: 'submit', title: data.get('title'), criteria: data.get('criteria'), executor: data.get('executor') }
     if (input.executor === 'demo') input.stepMs = Number(data.get('stepMs'))
-    else { input.rounds = Number(data.get('rounds')); input.retries = data.get('retries') === 'forever' ? 'forever' : Number(data.get('retries')) }
+    else {
+      input.rounds = Number(data.get('rounds'))
+      input.contextTokens = Number(data.get('contextTokens'))
+      input.plan = data.has('plan')
+      input.retries = data.get('retries') === 'forever' ? 'forever' : Number(data.get('retries'))
+    }
     if (input.executor === 'code') { input.project = data.get('project'); input.testCmd = JSON.parse(data.get('test')) }
-    const created = await api.invoke(input); selectConversation(created.id)
+    const created = await api.invoke(input)
+    selectConversation(created.id)
     toast('目标已提交，关闭窗口后后台仍会继续。')
   })
 }
@@ -771,6 +833,26 @@ async function runDiagnostics(element) {
 
 async function act(action, element) {
   clearTimeout(toastTimer); $('toast').hidden = true
+  if (action === 'feedback') return openFeedback(state)
+  if (action === 'plan-mode') {
+    planned = element.dataset.mode === 'plan'
+    renderComposer(null)
+    prompt.focus()
+    return
+  }
+  if (action === 'plan-panel') return togglePlan()
+  if (action === 'close-plan') return hidePlan()
+  if (action === 'toggle-branch') return toggleBranch(element)
+  if (action === 'guards' || action === 'guard-quick') return guardForm(goal())
+  if (action === 'edit-task' || action === 'edit-current') return editTaskForm(goal(), element.dataset.task)
+  if (action === 'scope' || action === 'leave-scope') {
+    if ($('plan-drawer').open) hidePlan()
+    scope = element.dataset.scope || 'all'
+    tab = 'overview'
+    render(true)
+    if (document.activeElement === document.body) $('show-plan').focus({ preventScroll: true })
+    return
+  }
   if (action === 'cancel') { $('dialog').close(); return }
   if (action === 'sidebar') {
     showSidebar(document.body.classList.contains('rail-hidden'))
@@ -833,7 +915,13 @@ async function act(action, element) {
       return
     }
     if (compact.matches) showSidebar(false)
-    if (tab !== 'overview') { tab = 'overview'; render(true) }
+    if ($('plan-drawer').open) hidePlan()
+    const targetScope = scope === 'all' ? 'all' : element.dataset.scope || 'all'
+    if (tab !== 'overview' || scope !== targetScope) {
+      tab = 'overview'
+      scope = targetScope
+      render(true)
+    }
     const anchor = main.querySelector(`.session-toggle[data-session="${CSS.escape(element.dataset.session)}"]`)
     if (!anchor) return
     expandSession(anchor, true)
@@ -841,6 +929,14 @@ async function act(action, element) {
     anchor.focus({ preventScroll: true })
     updateFoldButton()
     updateLatest(anchor.closest('.session'))
+    return
+  }
+  if (action === 'toggle-progress') {
+    const section = element.closest('.session')
+    const previous = element.getBoundingClientRect().top
+    expandProgress(element, element.getAttribute('aria-expanded') !== 'true')
+    main.scrollTop += element.getBoundingClientRect().top - previous
+    updateLatest(section)
     return
   }
   if (action === 'toggle-session') {
@@ -981,7 +1077,7 @@ findQuery.addEventListener('input', event => {
   if (!event.isComposing && !composing) revealHit(updateFind(true))
 })
 document.addEventListener('keydown', event => {
-  if ($('dialog').open || event.isComposing || event.keyCode === 229 || event.altKey) return
+  if (document.querySelector('dialog[open]') || event.isComposing || event.keyCode === 229 || event.altKey) return
   if (event.ctrlKey && !event.shiftKey) {
     if (event.key.toLowerCase() === 'k') {
       event.preventDefault()
@@ -1025,6 +1121,7 @@ $('form').addEventListener('change', event => {
   if (event.target.name !== 'executor') return
   const mode = event.target.value
   $('code-fields').hidden = mode !== 'code'; $('demo-fields').hidden = mode !== 'demo'; $('advanced').hidden = mode === 'demo'
+  for (const input of $('advanced').querySelectorAll('input')) input.disabled = mode === 'demo'
 })
 document.addEventListener('change', event => {
   if (event.target.closest('[inert]')) return
