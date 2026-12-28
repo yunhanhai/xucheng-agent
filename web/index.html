@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>续程 Agent</title>
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="surface">
+    <aside class="rail" id="sidebar">
+      <div class="brand"><img src="icon.png" alt=""><strong>续程 Agent</strong></div>
+      <div class="new-row">
+        <button type="button" data-action="new" id="new-chat" data-icon="square-pen">新对话</button>
+        <button type="button" data-action="create" id="create" data-icon="sliders-horizontal" aria-label="高级任务" title="高级任务"></button>
+      </div>
+      <div class="rail-heading"><h2>对话</h2><select id="filter" aria-label="筛选对话"><option value="all">全部</option><option value="attention">需要处理</option><option value="active">正在推进</option><option value="completed">已完成</option><option value="archived">已归档</option></select></div>
+      <nav id="goals" aria-label="对话列表"></nav>
+      <div class="rail-footer">
+        <p id="connection" role="status">正在连接…</p>
+        <button type="button" data-action="settings" data-icon="settings">模型与后台设置</button>
+      </div>
+    </aside>
+    <div class="board">
+      <header class="topbar">
+        <button data-action="sidebar" data-icon="panel-left" aria-label="切换侧栏" title="切换侧栏" aria-controls="sidebar" aria-expanded="true"></button>
+        <div id="heading"></div>
+        <div id="tools"></div>
+        <button data-action="refresh" data-icon="refresh-cw" aria-label="刷新" title="刷新"></button>
+      </header>
+      <div id="notice" class="notice" role="alert" hidden></div>
+      <main id="main" tabindex="-1"><div id="page-root"><div id="content"></div></div></main>
+      <button type="button" id="latest" data-action="latest" data-icon="arrow-up" aria-controls="main" hidden><span></span></button>
+      <div id="dock" hidden>
+        <div id="retry-status" hidden>
+          <div>
+            <span id="retry-summary" role="status"></span>
+            <span id="retry-time" role="timer"></span>
+          </div>
+          <div id="retry-controls"></div>
+        </div>
+        <form id="composer">
+          <textarea id="prompt" rows="2" aria-label="发送消息" placeholder="问个问题，或选择项目开始编程…" maxlength="3000"></textarea>
+          <div class="composer-tools">
+            <button type="button" id="project" data-action="project" data-icon="folder-open"><span>选择项目</span></button>
+            <button type="button" id="options" data-action="options" data-icon="square-terminal" title="项目与会话设置" aria-label="项目与会话设置"></button>
+            <span class="spacer"></span>
+            <button type="button" id="model" data-action="settings"><span></span><svg class="icon" aria-hidden="true"><use href="vendor/lucide.svg#chevron-down"></use></svg></button>
+            <button type="submit" id="send" class="primary" data-icon="arrow-up" title="发送" aria-label="发送" disabled></button>
+          </div>
+        </form>
+        <div id="context"></div>
+      </div>
+    </div>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <form id="form">
+      <div class="dialog-head"><h2 id="dialog-title"></h2><button type="button" data-action="cancel">关闭</button></div>
+      <div id="fields"></div>
+      <p id="form-error" role="alert"></p>
+      <footer><button type="button" data-action="cancel">取消</button><button class="primary" id="form-submit">保存</button></footer>
+    </form>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+  <script src="vendor/markdown-it.min.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

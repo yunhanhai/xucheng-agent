@@ -1,0 +1,24 @@
+{
+  "name": "xucheng-agent",
+  "productName": "续程 Agent",
+  "version": "0.2.7",
+  "private": true,
+  "description": "支持独立后台和跨会话续跑的个人代码 Agent",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/desktop.cjs",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "start": "electron .",
+    "setup:desktop": "node scripts/setup-desktop.mjs",
+    "test": "node --test --test-concurrency=1 test/daemon.test.mjs test/model.test.mjs test/code.test.mjs test/archive.test.mjs test/check-history.test.mjs test/diagnostics.test.mjs",
+    "test:desktop": "node scripts/check-desktop.mjs",
+    "dist:win": "node scripts/package-win.mjs"
+  },
+  "devDependencies": {
+    "electron": "44.9.3",
+    "rcedit": "5.0.2"
+  }
+}

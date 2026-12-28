@@ -1,11 +1,49 @@
 # 开发交接
 
-更新于 2026-12-11（北京时间）。项目工作名为“续程 Agent”，正式品牌待定。
+更新于 2026-12-28（北京时间）。项目工作名为“续程 Agent”，正式品牌待定。
 
 ## 当前已完成
 
+- **0.2.7 已跑通 Magpie 真实连续编程和可折叠的会话导航。** 用户指定本项目后续真实模型测试只用本机 Magpie 的“xingchiapi-测试”，对应 `api.xingchiapi.com` 和 `xingchiapi/gpt-6.3-astra`。先核对供应商 ID、地址及模型，使用该单模型的临时网关密钥。该项授权用于本项目测试，测试资料放在隔离示例目录内。若该路不可用，保留现场并排查。其他模型与路由组均不参与真实测试。
+- `src/magpie.mjs` 调用本机 Magpie 和官方 Codex CLI 的 `app-server`，每轮以临时会话提交续程整理的文本或编程输入，复用原有工作树、编辑、验收与错误处理。`src/chat-completions.mjs`、`src/daemon.mjs`、`src/ipc.mjs`、`src/cli.mjs` 按已选连接方式、网关和模型核对请求。`src/desktop.cjs`、`src/preload.cjs`、`src/diagnostics.mjs` 和 `web/app.js` 支持选择本机模型及检查设置。普通 Chat 保留旧配置格式。安装前置与用法见 [README](README.md) 和 [依赖说明](LICENSES/DEPENDENCIES.md)。
+- `web/app.js`、`web/conversation.js`、`web/index.html`、`web/style.css` 在新对话设置中提供每会话轮数（默认 100）。接力后，侧栏显示有时间和摘要的连续会话目录。可跳转、折叠目录或单独收起一段，按对话保存选择。首次交接时上翻阅读位置不动。按实际 sessionId 分段，包含仅有错误的会话。回归见 `test/model.test.mjs`、`test/code.test.mjs` 和 `scripts/check-desktop.mjs`。
+- **0.2.6 对话内查看重试时间、暂停和继续。** `web/index.html`、`web/app.js`、`web/conversation.js` 和 `web/style.css` 将限流提示和操作放到输入框上方。计时只更新本地文字，后台决定请求时机。`src/goals.mjs` 修复暂停后用追问唤醒时重置失败计数的问题。桌面还修复了补充表单刚关闭时点击确认完成可能丢失错误提示的问题。回归见 `test/model.test.mjs` 和 `scripts/check-desktop.mjs`。存档格式、协议与依赖沿用既有版本。
+- **0.2.5 同一项目的同名代码对话可以按编号和起始提交找回。** 继续沿用直接发消息、改代码和追问的主入口。`src/goals.mjs` 为代码对话的 `list` 摘要补上已有的 `base`。`web/conversation.js` 按完整列表的创建顺序分组，标题按单行显示方式归并空白。`web/app.js` 和 `web/style.css` 在侧栏、顶栏和冲突跳转处展示编号，任务信息列出完整提交号和工作树。编号不参与寻址，未改动原始标题、模型输入、存档格式或依赖。复测用例在 `test/code.test.mjs` 和 `scripts/check-desktop.mjs`。
+- 已将 `D:\Projects\local-dev-flow` 的最新版项目级 Skill 接入本项目：`D:\Projects\xucheng-agent\.claude\skills\local-dev-flow` 是指向其 `skills\local-dev-flow` 的 Windows junction，不覆盖本项目现有源码、规则或全局 Claude Code 配置。Claude Code 使用说明在源项目 `docs/Claude Code使用.md`，当前项目应在新会话中显式调用 `/local-dev-flow`。已用实际 Claude Code 2.1.357 在 `D:\Projects\xucheng-agent` 做正常非 bare 冷启动探测，其初始化输出的 `slash_commands` 和 `skills` 均包含 `local-dev-flow`；`plugin validate` 对真实 Skill 目录通过。已向本机自适应档案显式记录一次 `verification/success`，`profile --json` 显示 1 条记录、版本指纹 `021e4c75306b`。
+- `local-dev-flow` 已同步到包含“近期反馈排序和工作区复核”的上游更新（`0a3e741`），并保留本地文档提交。最终源仓库提交为 `a7060e7`，本地状态干净，GitHub 与 Gitee 的 `main` 均已核验到同一提交。仓库全量测试 `node --test` **78/78 通过**；新增 Claude Code 使用说明及其 Markdown 链接检查通过。自适应档案仍是本机显式反馈提醒，不会自动读取聊天、改写规则或证明模型质量。本机 PATH 上的 `claude` npm shim 仍因安装占位文件不是原生 Windows 二进制而不可直接执行；验证使用的是 VS Code 扩展自带的 Claude Code 2.1.357 二进制。
 - 独立的本地 Git 仓库位于 `D:\Projects\xucheng-agent`，已建立项目开发约定、功能验收表、接手提示词和本机 PowerShell 项目环境脚本。
-- 当前处于开发起点。独立后台、CLI、模型适配器、桌面客户端和安装包都是待实现项。首个里程碑为 [M1 后台与命令行](README.md#开发顺序)。
+- M1 后台与命令行已实现并通过独立进程验收。当前 `main` 仍位于 `18e97b0`，只有本工作树；M1–M4 实现、测试及文档改动尚未提交，接手时需保留并核对这些文件。启动、提交和重连的 PowerShell 示例见 [README.md](README.md)。
+- `src/cli.mjs` 提供 `start / submit / list / status / pause / resume / stop`。`src/daemon.mjs` 在独立进程内调度目标并执行步骤，CLI 退出后继续推进。`src/ipc.mjs` 按数据目录定位 Windows 命名管道，同一目录同时启动的客户端共用一个后台。
+- `src/goals.mjs` 将目标、验收条件、状态和步骤结果一起写入临时文件，刷新后替换 `goals.json`，保存成功后才确认进度。后台同时执行一个目标，恢复时沿用目标 ID 和已提交检查点。暂停的目标等待用户继续。
+- M1 的演示执行器先记录输入，再为第一步记录计算 SHA-256。两步都保存执行 PID 和时间。运行时只用 Node 内置模块。
+- M2 文本执行器已接入独立后台。`src/chat-completions.mjs` 实现 DeepSeek 兼容的 HTTP 适配器。`src/model-policy.mjs` 和 `src/model-run.mjs` 负责错误分类、重试时间、会话轮数、交接与文本验收。`src/workspace-evidence.mjs` 在每轮请求前只读核对用户指定的 Git 工作区。CLI 的 `--executor model`、`note` 和 `resume --checked` 均经过正常入口测试。
+- 后台按目标保存服务基址、模型名和请求标识，密钥由启动环境提供。首次写入模型目标时存档升级为格式 2。旧格式 1 的演示目标可继续读取，其暂停状态和检查点均通过兼容测试。
+- M3 代码任务已从 CLI 跑通。`--executor code --project ... --test ...` 创建目标专属 Git worktree；`src/code-files.mjs` 按文件摘要读写文本，`src/acceptance.mjs`、`src/check-worker.mjs` 和 `src/command.mjs` 运行真实验收命令，失败输出进入下一轮。首次写入代码目标时存档使用格式 3，继续兼容格式 1、2。
+- `src/code-workspace.mjs` 和 `src/code-review.mjs` 提供差异预览、逐文件应用、按批次撤销、中断核对和完成确认。验收通过先进入 `review`，用户运行 `finish` 才重新验收并确认完成。每次文件操作先保存操作前后摘要；新应用批次额外保存原始字节，撤销不丢失原文件换行。
+- 本次接续完成 M3 收尾，修复了两个实际复现的问题：撤销在 `core.autocrlf=true` 下把原有 LF 变成 CRLF 却报告成功；`review` 后新增要求未进入执行轮次仍可完成。还补上暂停后文件核对阶段的取消检查，取消验收后直接保存报告，避免退出过程中继续生成差异。
+- `src/persistence.mjs` 对 Windows 原子替换遇到的短暂文件占用做有上限重试，真实 PowerShell 文件锁回归已通过。`README.md` 已补齐 M3 操作、状态和限制。
+- M4 桌面客户端已实现并通过实际窗口验收。`src/desktop.cjs`、`src/preload.cjs`、`web/` 连接现有命名管道；CLI 和桌面共用 `src/launcher.mjs` 的独立后台启动器。关闭所有桌面窗口后后台继续，重开能读到同一目标。
+- 桌面支持 demo/model/code 目标、状态筛选、暂停与继续、补充要求、真实验收记录、逐文件预览/应用/按批次撤销、执行中断的核对说明及文件事务核对。模型配置通过 `safeStorage` 加密保存，密钥不回传界面，后台运行期间拒绝替换设置。
+- Windows 便携包与源码打包入口在 `scripts/package-win.mjs`，包含固定 Electron 44.9.3、自带 Node 26.13.1/npm 11.20.0、CLI 启动脚本和第三方许可。新增根目录 MIT `LICENSE` 与 `LICENSES/DEPENDENCIES.md`；名称仍沿用工作名“续程 Agent”，没有外部发布。
+- `PRODUCT.md`、`DESIGN.md` 和 `.impeccable/design.json` 记录继承原型的产品事实及实际视觉规则。键盘焦点、异步表单时序、深色侧栏焦点对比度已根据独立复核修复并增加桌面回归。
+- 0.1.1 新增已完成代码目标的归档、恢复与中断核对。`src/code-archive.mjs` 先保存普通文件（含忽略/未跟踪/二进制/空目录）、暂存补丁和当前 HEAD 历史 bundle，校验后才经 Git 解除 worktree；原项目、验收与撤销备份保留。CLI 和桌面均可正常操作，首次归档将存档升级为格式 4，继续读取旧格式 1–3。
+- 归档拒绝过期预览、嵌套仓库、链接、子模块、特殊索引/工作树配置、未完成 Git 操作及不在当前 HEAD 历史中的 reflog 提交。恢复拒绝损坏归档和占用路径。`archiveTx` 保留中断现场；列表通过 `needsAttention` 显示“归档待核对”，桌面“需要处理”可找回。
+- 已生成 0.1.1 Windows 便携预览包和源码包，0.1.0 保留。当前仍未提交 Git、未对外发布、未调用真实线上模型。
+- 0.1.2 增加代码验收历史。`src/check-history.mjs` 读取既有报告，检查 UUID、目标工作目录、报告格式及 512 KiB 单份大小限制；旧报告无需迁移。CLI 的 `checks / check` 与桌面共用后台入口，报告独立于工作树，归档后仍可查阅。
+- `src/check-worker.mjs` 的新报告记录验收 ID 和来源（自动验收/完成前复验）。桌面可切换报告、查看命令、退出码、时间和输出；默认跟随最新，手动选择后刷新保留选择。异步读取通过版本号和目标 ID 避免旧响应覆盖当前记录。
+- 已生成并验收 0.1.2 Windows 便携预览包和源码包，旧版交付保留。核心回归 25/25 通过，开发版与便携版真实窗口流程通过。未调用真实线上模型，代码仍未提交或对外发布。
+- 0.1.3 增加 `src/diagnostics.mjs`，CLI `doctor` 与桌面设置中的“运行诊断”检查 Node/npm、Git、数据目录、基础存档格式及模型配置。`src/chat-completions.mjs` 的配置校验接受显式环境，诊断与实际执行复用规则；`src/desktop.cjs` 的启动与诊断共用环境构造。
+- 诊断分别报告客户端下次启动环境与当前后台实际环境，使用有超时的只读 IPC 请求；仅写入自己的临时探针，不更改目标存档，不启动、停止或恢复后台，不发送模型请求。界面保留未保存草稿，关闭表单后的旧响应不会污染新表单。
+- 已生成并验证 0.1.3 Windows 便携包与源码包，保留旧版交付。29 项进程回归、开发版和便携版桌面流程通过；诊断的包内 CLI 与桌面识别同一个后台和包内 Node。仍为未签名本地预览版，模型只用本机模拟端点验收。
+- 0.1.4 修复诊断等待与异常后台响应：`src/ipc.mjs` 的显式超时限制整次请求，即使持续收到数据也按时结束；`src/diagnostics.mjs` 校验后台 PID 与检查项结构，异常结果只降级当前后台部分，本机结果保留。目标操作的原有超时策略不变。
+- 新增真实命名管道故障回归、Windows ACL 拒绝与恢复用例，以及桌面旧协议/异常响应/持续未结束响应的回归。专项 9/9、全量 34/34、真实 0.1.2 后台兼容、开发版与 0.1.4 便携版桌面流程均通过，Windows 包和源码包已生成；旧版交付保留。
+- 0.1.5 修复中断验收报告损坏阻止整个后台启动、错误报告替换可信结果、停止后台时丢失完成前复验核对记录。`src/check-history.mjs`、`src/acceptance.mjs` 与 `src/goals.mjs` 共用报告校验；`src/code-review.mjs`、`src/daemon.mjs` 和 `web/app.js` 区分正在复验与中断待核对，保留工作树、原始报告和人工核对入口。
+- **0.2.0 用户明确纠正方向：桌面首先是能直接发消息、读写项目和连续追问的编程对话，不以任务管理台为主界面。** `web/index.html`、`web/app.js`、`web/conversation.js` 与 `web/style.css` 提供新对话、常驻输入框、完整公开回复、操作记录和对应验收跳转。高级表单、文件审查、中断核对和归档仍可用。后续验收优先走对话入口。
+- `src/goals.mjs`、`src/daemon.mjs`、`src/desktop.cjs`、`src/cli.mjs` 新增 `message`，同一次落盘保存追问并按需重新排队。`src/model-run.mjs` 为新检查点保留编辑路径和验收摘要，旧记录不捏造操作。前端固定分发 markdown-it 14.1.0 与 Lucide 0.468.0 图标子集，来源及许可见 `LICENSES/`。无存档迁移。
+- 0.2.1 在 `web/conversation.js` 按条更新对话，提供逐文件当前差异与按报告 ID 读取的当轮命令输出。复验时只更新上一轮的标记，保留正文选择和展开的命令输出。`web/app.js`、`web/index.html` 和 `web/style.css` 保留窗口内的阅读位置、未读数和草稿。上翻提示独占一行。按对话在本机记录已展开的执行详情序号，重开窗口无需再找回该折叠项。未改变后台、存档格式、依赖和默认验收命令。
+- 0.2.2 支持同名 Git 项目之间切换。`src/goals.mjs` 的 `list` 为代码目标返回原项目路径，沿用现有存档。`web/conversation.js`、`web/app.js` 和 `web/style.css` 在对话列表和输入框标出项目，按需要补父目录。新对话按输入的路径分开保存草稿与已确认的命令，追问按对话 ID 分开保存。仅在当前窗口内保留这些草稿和新对话命令偏好。已有目标仍从后台读取验收命令。切换期间暂时停用旧视图，迟到的操作不能改变另一对话的选择。
+- 0.2.3 增加同一原项目的跨对话文件保护。`src/code-workspace.mjs`、`src/code-review.mjs` 在显式选文件时返回冲突路径和可选的关联对话，应用前再次核对。写入前记录 `reviewTx.previousBatchIds`，正常完成或中断核对通过后，在一次存档替换中写入新批次并给重叠的旧批次记下 `supersededBy`。`web/app.js`、`web/conversation.js` 与 `web/style.css` 保留可读的差异和勾选，提供相关对话跳转与重新核对。同一项目的桌面预览按序读取，跳过失效选择。存档格式号和依赖未变。
+- 0.2.4 在 `src/code-workspace.mjs` 和 `src/code-review.mjs` 区分原项目提交变化与文件冲突。显式选文件的 `diff` 对前者返回 `conflict.kind = head-changed`、`base` 和 `head`，不关联其他对话的历史应用批次。重叠的中断事务仍需优先核对。`web/app.js` 和 `web/style.css` 显示两次提交的编号，允许新建同项目草稿。仅当没有该项目的草稿时填入旧对话首条需求，沿用窗口内该路径的验收设置，未设置时使用默认差异格式检查。手动发送经现有 `submit` 创建新工作树，旧对话不变。依赖和存档格式未变。
 
 ## 可复用的东西在哪里
 
@@ -16,19 +54,490 @@
 | `src/policy.mjs`、`src/desk.mjs` | 错误分类、重试等待、进度记录、会话交接以及目标的启动与恢复 |
 | `src/workspace.mjs` | 每目标的 Git worktree、真实测试、差异、选择应用和撤销前核对 |
 | `src/agent.mjs`、`src/worker-client.mjs` | 通过独立 Node 进程接入官方 SDK 的经验，原型锁定 SDK 与 Harness 版本为 0.2.2-rc.5 |
-| `src/desktop.cjs` | 退出应用时调用 `desk.shutdown()`；这是 M1 要改变的进程归属 |
+| `src/desktop.cjs` | 原型退出应用时调用 `desk.shutdown()`。本仓库的 M1 由独立后台持有目标生命周期 |
 | `test/desk.test.mjs`、`scripts/check-sdk.mjs`、`scripts/check-desktop.mjs` | 原型上已有的功能、协议及桌面回归用例；移植后在新工程中重新运行 |
 
 历史证据：原型的 10 项回归测试通过，真实 Harness 子进程与本机模拟模型服务跑通了限流、换会话、文件修改和验收。该对照涉及官方 DeepSeek Harness，不是与 Hermes 的实机比较。
 
+本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
+
 ## 已验证与待验证
 
-- 本次在项目根目录实际运行 `. .\scripts\project-env.ps1` 后，Node 的 `os.tmpdir()` 为 `D:\Projects\xucheng-agent\scratch\tmp`，`npm config get cache` 为 `D:\Projects\xucheng-agent\scratch\npm-cache`，`XUCHENG_AGENT_HOME` 为 `D:\Projects\xucheng-agent\data`。已验证这些目录存在且运行数据、缓存、产物和工作树的示例路径均被 Git 忽略。
-- 当前无可运行的独立 Agent，尚无本项目的功能测试成绩。
-- 待验证的第一件事是后台能否独立于客户端存活；其次是进程重启后按目标状态恢复。带真实密钥的模型质量、机器并发能力、与 Hermes 的同条件对比都没有在本仓库验证。
+### 0.2.7 真实编程、关窗续跑与会话导航（2026-12-28）
+
+仅本次真实测试使用 Magpie 0.1.7899 与官方 Codex CLI 0.180.0。原 Chat Completions 入口在 Magpie 转换到 Responses 后上游返回 [403 client_not_allowed](artifacts/session-live.log)。改为以续程自身身份接入官方 [Codex App Server](https://developers.openai.com/codex/app-server/) 后，[连接验证](artifacts/session-codex-client.log)取得模型回答。模型外部依赖均由用户在本机安装。客户端的运行目录和配置在目标数据目录下隔离。每轮通过官方客户端提交一份由续程保存的历史和当前输入，下列会话数按续程的持久会话 ID 统计。
+
+| 入口 | 实际结果 |
+| --- | --- |
+| CLI 购物车 | [首次调用](artifacts/session-live-cli.log)遇到 502 断流。补上错误分类后用 `resume` 恢复原目标。每会话 1 轮，4 轮跨 4 段。原测试得到 253，预期 750。原工作树中修好小计后重启后台，PID 35292 → 35340。追问要求增加总价和边界测试。两次自动验收、完成前复验和应用到示例原仓库后的 4 项断言通过。[检查点与验收 ID](artifacts/session-live-result.json) · [恢复记录](artifacts/session-live-resume.log) |
+| 桌面运费 | “新对话”设置每会话 2 轮，运费修复请求发出后关闭桌面。后台 2304 完成 3 项验收。重启至 33648 后在原对话追加应付总额，第二段收到第一段的验收 ID 和改动。4 轮、2 段、3 份验收通过。测试驱动第一次取得旧复选框，只应用实现文件。随后通过文件视图另选测试文件，核对原仓库和工作树内容一致，集成测试 5 项通过，两处各 5 项独立断言通过。[桌面过程](artifacts/session-live-desktop.log) · [检查点与报告](artifacts/session-live-desktop.json) · [分批应用复核](artifacts/session-desktop-apply.log) |
+
+接续验证所用的两个示例项目和持久状态在 `scratch/magpie-continuity-fQX6cG/`。其中的 `state` 由桌面保存指定的 Magpie 设置。保留原目录和独立 Git 工作树供本机复查。通过 [路由及用量](artifacts/session-magpie-usage.json) 可核对每个请求的供应商、模型、实际服务、状态和 Magpie 计价。该记录排除了密钥、账号与消息正文。测试用小型 JavaScript 仓库及明确降低的轮数上限，长会话自然耗尽、真实 429、大型项目和长期稳定性仍待实测。
+
+[接力前的界面](artifacts/sessions-live/before.png) · [Magpie 设置](artifacts/sessions-live/settings.png) · [运费实测复验](artifacts/sessions-live/delivery-verified.png) · [独立折叠两段](artifacts/sessions-live/collapsed.png) · [窄窗口跳转](artifacts/sessions-live/compact.png)
+
+已复现并修正首次接力出现标题使阅读行下移 46px 的问题，选区顶端从 295.375px 移到 341.375px，修复后仍为 295.375px。暂停验收、核对后继续及旧版首轮中断记录按请求 ID 与会话 ID 归位。[复现](artifacts/session-viewport-before.log) · [窗口复测](artifacts/session-viewport-final.log) · [分段修复前](artifacts/session-group-before.log) · [分段复测](artifacts/session-group-after.log) · [同名 Chat 后台错配拦截](artifacts/session-ui-initial.log)
+
+离线复测命令如下。模型端点为本机模拟，Electron、CLI、独立后台、Git 和 Node 验收真实运行。
+
+```powershell
+. .\scripts\project-env.ps1
+node --test --test-name-pattern '代码修改后追问遇到 429' test/code.test.mjs
+node --test --test-name-pattern '^Magpie ' test/model.test.mjs
+npm.cmd test
+npm.cmd run test:desktop
+# 仅在同名输出不存在时构建
+npm.cmd run dist:win
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.2.7-win-x64\Xucheng Agent.exe'
+& .\artifacts\verify-0.2.7.ps1
+```
+
+从 ZIP 解压后的客户端打开原运费目标，继续在同一输入框追问上次的边界用例和验收结果。第 3 段第 5 轮读到了上次复验 ID `faf0cf07-8293-4779-a33c-fce3fb96d7a6`。回答 49.99 元加运费后为 55.99 元，50 元时应付 50 元，正确复述两组测试的 3 / 2 项结果。核对原工作树、已应用批次、文件内容和旧检查点，自动验收和再次复验均退出 0。[接续日志](artifacts/session-live-portable.log) · [新旧会话与验收 ID](artifacts/session-portable-live.json) · [解压版第三段及复验](artifacts/sessions-live/portable-continuation.png) · [收起目录](artifacts/sessions-live/portable-folded.png)
+
+本轮网关记录共 12 条，连接验证和两个编程项目共 10 次成功，另有前述 403 和 502。均为用户指定的服务，`swapped` 与 `handed_on` 全部为 false。Magpie 计价字段合计约 0.840432 美元，上游实际扣款以供应商账单为准。已核对测试临时密钥均已移除。使用中的本机示例入口是 [Open-Magpie-0.2.7.cmd](artifacts/Open-Magpie-0.2.7.cmd)，直接连接上述隔离的 `state` 数据目录，依赖本项目的 `artifacts` 与 `scratch` 相对位置。启动时使用本机 Magpie 和本次的单模型设置，窗口打开后可查看两条记录。[启动入口验证](artifacts/session-launcher.json)
+
+[后台全量](artifacts/session-full-final.log) **48/48 通过**。模拟 429 要求等待 4 秒，代码任务在暂停、人工编辑和重启后实际间隔 9274 毫秒，同会话重试后收到上下文耗尽响应，再由下一会话继续。已核对工作树修改、用户追问、前次验收 ID 和输出。模拟回归显式隔离真实网关环境。[开发版](artifacts/session-desktop-final.log)和[解压版](artifacts/session-portable.log)完整窗口流程均通过，各 29 次模拟请求。新增覆盖普通入口自定轮数、单独的错误段、命令输出与草稿、键盘定位、重开及 760px 侧栏。解压版另验证两条真实记录的独立折叠、重开、390px 适配和无障碍树内的按钮名称。[检查日志](artifacts/session-ui-portable.log)
+
+Windows x64、Node.js 26.13.1、Electron 44.9.3、Git 2.56.0.windows.4。35 个 JS 模块语法检查与 `git diff --check` 通过。[构建](artifacts/session-build.log)成功，解压副本和便携目录的 2045 个文件[逐个匹配](artifacts/session-test-copy.json)。用 [校验脚本](artifacts/verify-0.2.7.ps1) 的 `-SyncHandoff` 同步最终交接记录后，核对版本、许可、运行时、文件排除和两份 ZIP 的 [SHA-256 清单](artifacts/Xucheng-Agent-0.2.7-win-x64-SHA256SUMS.txt)。[最终比对记录](artifacts/session-release-verification.json)。代码保持工作树状态，未提交 Git 或外发。该版本是本地未签名的便携预览包。真实测试使用本机已安装的 Magpie 和 Codex，其他版本、其他模型及系统读屏软件尚未验收。
+
+核对进程、路径、Git 引用和成果后，已为 `scratch` 下的 `magpie-continuity-eqSZDU`、`xucheng-codex-EPjcp5`、`portable-check-0.2.7` 加上 `_可删除+2026-12-28`。首个目录为初次 403 的测试现场，只有夹具初始提交，测试工作树已由 Git 解除。可打开的两个实测项目均在 `magpie-continuity-fQX6cG`，继续保留供核对。
+
+### 0.2.6 限流等待、追问和恢复（2026-12-28）
+
+```powershell
+. .\scripts\project-env.ps1
+node --test --test-name-pattern '限流等待和暂停' test/model.test.mjs
+npm.cmd test
+npm.cmd run test:desktop
+# 仅在同名输出不存在时构建
+npm.cmd run dist:win
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.2.6-win-x64\Xucheng Agent.exe'
+& .\artifacts\verify-0.2.6.ps1
+```
+
+接手时上次 0.2.5 的构建已完成，解压验收未留下完成日志。已比对两个 ZIP 的 SHA-256、源码与便携目录和解压目录中的 2044 个文件。旧包中的交接文档早于当前工作区。Codex 会话的 HTTP 400 和更早的 429 属于开发过程中的服务错误。以下产品验证用本机模拟模型、真实 Electron 窗口、命名管道、CLI、Git 和验收命令。
+
+[修复前的进程用例](artifacts/retry-budget-before.log)复现了明确允许额外一次重试时，第一次 429 后暂停再追问会把失败次数从 1 重置为 0。[后台全量](artifacts/retry-full.log) **44/44 通过**，包括等待时追问、暂停后再次追问、到期时按顺序传递两条消息、第二次限流后按预算停止。共请求两次。原有 3 秒等待跨重启用例实测间隔 3040 毫秒。34 个一方 JS 模块通过 `node --check`。
+
+[旧界面](artifacts/retry-reading-before.png)上翻时只能从标题知道正在等待，实际时间与暂停按钮在视野外。[旧回归日志](artifacts/retry-desktop-before.log)。新流程从购物车的第三条答复继续，遇到 16 秒限流时上翻，核对正文选区、滚动位置及展开项，补充“按八折计算。”并切换对话。键盘暂停后关闭客户端和后台，重连同一目标，超过等待时间后仍需手动继续。第二次限流要求等待 5 秒，随后自动重试。核对三次请求的时间、目标和会话 ID、历史进度、追问顺序及回复数量。另一次带 60 秒等待头的账户配额型 429 进入“需要处理”。
+
+[等待与阅读](artifacts/desktop-0.2.6/retry-reading.png) · [暂停重开](artifacts/desktop-0.2.6/retry-paused.png) · [窄窗口](artifacts/desktop-0.2.6/retry-narrow.png)
+
+[0.2.5 解压版首次测试](artifacts/duplicate-portable.log)通过同名对话与冲突跳转，之后等待“补充要求阻止完成”提示超时。[针对性复现](artifacts/retry-race-before.log)在旧表单关闭事件的捕获阶段点击“确认完成”，随后表单清理使通用点击处理器丢弃了页面错误。0.2.6 按点击时是否有打开的表单来识别错误所属界面，桌面测试固定覆盖这个事件顺序。0.2.5 使用原源码包脚本[再次测试](artifacts/duplicate-portable-retest.log)时在“同名新对话验收通过”超时。
+
+用相同的 0.2.5 源码 ZIP 及解压版重跑，[旧版完整验收](artifacts/duplicate-portable-final.log)通过，24 次模拟请求，包含[同名对话](artifacts/desktop-0.2.5-portable/duplicate-chat.png)、[冲突跳转](artifacts/desktop-0.2.5-portable/duplicate-conflict.png)、关窗续跑、归档恢复与故障核对。该版本同名对话一次等待超时的原因未能单独复现。
+
+0.2.6 [开发版完整验收](artifacts/retry-desktop.log)通过，28 次模拟请求，实测两次限流后的请求间隔为 16826 和 5035 毫秒。随后把重试次数和时间按完整短语换行，以便在窄窗口阅读。[Windows 构建](artifacts/retry-build.log)生成便携版和源码 ZIP。[首次解压测试](artifacts/retry-portable.log)在“回到最新”后等待上翻提示超时，尚未定位该次超时的原因。同一份包和同一套脚本[完整复测](artifacts/retry-portable-final.log)通过，额外从脚本截取长对话流程，连续 30 次回到底部并马上上翻，提示均正确切换。[阅读复测](artifacts/retry-scroll-recheck.log)
+
+解压版的 28 次模拟请求中，限流场景沿用对话 `3b1e689e-e4b0-4377-97f4-68b615df13cf`、会话 `3cdd4840-17ca-4933-a0da-734a685438f2`，后台 PID 从 15020 变为 24552。实测请求间隔 17308 和 5025 毫秒。检查了 760 × 600 和 320 × 640 CSS 像素下的暂停与等待提示，重试次数保持在同一行。开发版和解压版均验证了关闭补充表单的瞬间触发完成操作、原项目文件保护、真实命令失败后修复、归档恢复与后台强杀后的人工核对。
+
+解压目录与便携目录的 2044 个文件[逐一匹配](artifacts/retry-test-copy.json)。交接补充完成后，用 [校验脚本](artifacts/verify-0.2.6.ps1) 的 `-SyncHandoff` 仅同步交接文档到便携目录和两个 ZIP，更新 [SHA-256 清单](artifacts/Xucheng-Agent-0.2.6-win-x64-SHA256SUMS.txt)并[复核发布文件](artifacts/retry-release-verification.json)。工作区 `git diff --check` 通过。Windows x64、Electron 44.9.3、Node 26.13.1、npm 11.20.0、Git 2.56.0.windows.4。未实测线上模型质量、费用、系统读屏软件或原生目录选择器。当前为本机未签名预览版，尚未提交 Git 或对外发布。
+
+核对进程、引用及内容后，`scratch\` 下的 `portable-check-0.2.5`、`portable-check-0.2.6`、`retry-race-shots`、`daemon-test-fEP5mY` 和 `daemon-test-j9s8dt` 均已加后缀 `_可删除+2026-12-28`，目录仍保留。后两个是本次故障复现的隔离模拟项目，额外工作树已解除，仓库只有测试生成的初始提交。
+
+### 0.2.5 同名代码对话、起始提交和验收记录（2026-12-23）
+
+上轮 Codex 对话最后连续 7 次返回 HTTP 429，0.2.4 解压版验收已完成。接手时保留了项目已有的未提交修改、0.2.4 交付物和上轮新增的回归测试。本次检查了工作树和实际日志，继续未完成的同名对话场景。Codex 的服务限流与本产品的模拟模型测试分别记录。
+
+```powershell
+. .\scripts\project-env.ps1
+node --test --test-name-pattern '同一项目同名对话' test/code.test.mjs
+npm.cmd test
+npm.cmd run test:desktop
+# 仅在同名输出不存在时构建
+npm.cmd run dist:win
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.2.5-win-x64\Xucheng Agent.exe'
+& .\artifacts\verify-0.2.5.ps1
+```
+
+[修复前的 CLI 测试](artifacts/duplicate-baseline.log)中三条对话的起始提交均为 `undefined`。本次再次复现后补齐列表字段，[专项测试](artifacts/duplicate-core.log) 3/3 通过，[后台全量](artifacts/duplicate-full.log) **43/43 通过**，包括后台重启后的三条同名记录及旧存档兼容。后台全量在修改版本号之前运行，日志开头的 npm 版本标识仍为 0.2.4，包含本次后台代码和新增用例。模拟 429 要求等待 3 秒，实测间隔 3040 毫秒，暂停和重启后沿用原会话。
+
+[旧界面复现](artifacts/duplicate-before-desktop.log)时，在批发项目重复使用预填的首条需求，三条记录显示完全相同的标题、项目和状态，见[修改前](artifacts/duplicate-before.png)。其中两条来自同一次提交。[开发版首次通过](artifacts/duplicate-desktop.log)后，又把序号放入可访问的一级标题，加入同名文件冲突跳转测试。[最终开发版完整流程](artifacts/duplicate-desktop-final.log)通过。三条对话分别有独立工作树，第二条完成后，“需要处理”中仍为 #3 和 #1。用 Enter 选中第三条可找回该条草稿，重开窗口后仍选中第三条。逐一核对提交号、工作树、验收 ID 和命令目录。第三条应用后，第二条的文件审查显示冲突，点击相关对话进入第三条，撤销后原项目内容恢复。
+
+[同名对话](artifacts/desktop-0.2.5/duplicate-chat.png) · [760px 键盘操作](artifacts/desktop-0.2.5/duplicate-narrow.png) · [任务信息](artifacts/desktop-0.2.5/duplicate-info.png) · [同名文件冲突](artifacts/desktop-0.2.5/duplicate-conflict.png)
+
+本次使用真实 Windows Electron 窗口、CLI、独立后台、Git 和 Node 命令，本机模拟模型端点。尚未验证线上模型质量、费用、系统读屏软件或原生目录选择器。编号只对同一原项目中标题相同的代码对话生效，标题仅因宽度截断而看起来相似时仍需核对完整标题。草稿仍只保留到当前窗口关闭。当前代码未提交，未对外发布。
+
+### 0.2.4 原项目新增提交后的审查和新对话（2026-12-16）
+
+```powershell
+. .\scripts\project-env.ps1
+node --test --test-name-pattern '原项目新增提交' test/code.test.mjs
+npm.cmd test
+npm.cmd run test:desktop
+# 仅在同名输出不存在时构建
+npm.cmd run dist:win
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.2.4-win-x64\Xucheng Agent.exe'
+& .\artifacts\verify-0.2.4.ps1
+```
+
+[修复前的回归](artifacts/head-change-baseline.log)在隔离仓库复现了提示错误。第一条对话应用的 `calc.mjs` 已经提交，第二条对话的旧差异无法应用，返回的冲突却仍关联到第一条对话。原先已能拒绝过期写入。本次修正冲突归因，为已应用过的对话也返回新旧提交信息，重叠的中断事务仍需先处理。`test/code.test.mjs` 检查了后台重启前后的差异、原有报告、旧工作树、原项目 HEAD、暂存内容和未暂存编辑。
+
+后台[首轮全量检查](artifacts/head-change-full.log)有一项演示暂停未赶在第二步完成前执行。[原用例单独复测](artifacts/head-change-daemon.log) 5/5 通过，未改暂停逻辑或该测试。[最终全量](artifacts/head-change-full-final.log) **42/42 通过**，约 394 秒。
+
+[首次桌面测试](artifacts/head-change-desktop.log)在键盘操作处超时。[事件记录](artifacts/head-change-focus.log)显示模拟 Enter 只发了按下和松开，补全回车字符后才触发原生按钮点击并聚焦输入框。`scripts/check-desktop.mjs` 已修正按键模拟。[专项桌面流程](artifacts/head-change-scenario.log)和[开发版完整流程](artifacts/head-change-desktop-final.log)均通过，完整流程约 177 秒，模拟模型请求 20 次。
+
+在桌面勾选 `cart.mjs` 后，原项目先提交取整规则。点应用后，界面保留[旧差异与两次提交号](artifacts/desktop-0.2.4/head-changed.png)，[390px 窄窗口](artifacts/desktop-0.2.4/head-changed-mobile.png)能用 Enter 打开新对话。验证未发送时没有新目标或模型请求，普通对话、同名项目与旧追问的草稿分别保留。[已有项目草稿](artifacts/desktop-0.2.4/head-draft.png)优先恢复，未设项目命令时只检查差异格式。手动发送前原项目再次提交。新工作树读到第二次提交的注释和取整逻辑，执行 `node bulk.test.mjs` 返回 0，[新差异](artifacts/desktop-0.2.4/head-new-review.png)可以单独审查。旧工作树、原项目文件和旧报告未被改写。
+
+[Windows x64 构建](artifacts/head-change-build.log)成功。[解压版完整流程](artifacts/head-change-portable.log)通过，约 178 秒，使用 20 次模拟模型请求。原项目由 `71c364c0ef` 更新到 `479a1848e1`，新工作树基于发送时的 `1ac1431a10`。包内 CLI 与桌面共用后台。关闭桌面后 PID `36984` 完成演示，重开接续成功。强杀后台后复验记录、损坏报告和人工核对流程均通过。解压测试副本与便携目录[逐文件比对](artifacts/head-change-test-copy.json)后标为 `scratch\portable-check-0.2.4_可删除+2026-12-16`，未删除。[校验脚本](artifacts/verify-0.2.4.ps1)检查便携版 2044 个文件、源码包 57 个文件、版本、排除项、运行时与许可。实测后只同步交接文档到便携目录和两个 ZIP，更新 [SHA-256 清单](artifacts/Xucheng-Agent-0.2.4-win-x64-SHA256SUMS.txt)并[复核](artifacts/head-change-release-verification.json)。
+
+新对话仅重用用户确认发送的需求和当前窗口的项目验收设置，不合并旧代码或迁移后续追问、模型回复与高级任务参数。普通追问保留旧工作树。测试使用真实 Electron、Git、独立后台和 Node 命令，模型使用本机模拟端点。未验证线上模型质量、计费或原生目录选择器。当前为未签名的本地预览版，未提交或外发。
+
+### 0.2.3 同一项目多条对话的文件审查与撤销（2026-12-16）
+
+```powershell
+. .\scripts\project-env.ps1
+npm.cmd test
+npm.cmd run test:desktop
+# 只在同名产物不存在时构建
+npm.cmd run dist:win
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.2.3-win-x64\Xucheng Agent.exe'
+& .\artifacts\verify-0.2.3.ps1
+```
+
+在复现用例中，A 应用 `calc.mjs`，用户自行恢复到基线，B 又写入与 A 完全相同的内容。[先前的撤销](artifacts/review-batch-baseline.log)误撤了 B 的改动。[旧版中断记录](artifacts/review-order-baseline.log)也能仅凭字节匹配被误认为最后一次应用。桌面另复现了[其他对话先应用后仍能重复提交](artifacts/review-desktop-baseline.log)、[工作树变化后自动放开新预览](artifacts/review-stale-baseline.log)和[快速勾选时相互争用项目审查](artifacts/review-multi-baseline.log)。这些是修复前的日志。
+
+[后台全量回归](artifacts/review-full-final.log) **41/41 通过**，约 401 秒。`test/code.test.mjs` 经 CLI、独立后台与 Git 验证多选冲突时整次拒绝，原项目无关暂存内容不变。相同字节的后续批次成功后，即使后台重启、后续批次被撤销或用户再次写入，旧批次也不能再执行撤销。在隔离存档中模拟写入后落盘中断，待核对时拒绝其他对话操作重叠文件，独立文件仍可应用，核对通过后旧撤销停用。缺少先后记录且存在重叠的旧事务保留现场，无重叠的旧事务仍能核对并撤销。
+
+[开发版桌面完整流程](artifacts/review-multi-desktop.log)通过，约 208 秒，模拟模型请求 18 次。`scripts/check-desktop.mjs` 用 CLI 在桌面预览和提交之间应用另一条对话的修改。桌面拒绝过期写入，显示[冲突路径及相关对话](artifacts/desktop-0.2.3/review-conflict.png)，并保留草稿。[390px 窄布局](artifacts/desktop-0.2.3/review-conflict-mobile.png)的操作仍可见。[连续勾选两项](artifacts/desktop-0.2.3/review-multiple.png)后取消冲突文件，单独应用和撤销 `cart.test.mjs`，`cart.mjs` 的修改保持不变。另验证了用户自行编辑、[工作树变化后须重新核对](artifacts/desktop-0.2.3/review-stale.png)以及文件退出差异列表后重新读取。
+
+[Windows x64 构建](artifacts/review-build.log)成功。[从 ZIP 解压运行的便携版](artifacts/review-portable.log)完整流程通过，约 278 秒，模拟模型请求 18 次。包内 `agent.cmd status`、`doctor` 与桌面识别同一后台和包内 Node。关闭窗口后后台 PID `17664` 完成演示，重开连接同一进程。复验 `b6041a4d-fe37-402c-a614-454b8e3b0edd` 中断且报告损坏后，重连、人工核对、重新验收与完成均通过。另以[模拟桌面 IPC](artifacts/review-queue.log)验证读取失败不会阻断后续请求，过期选择被跳过，其他项目仍可读取。
+
+[校验脚本](artifacts/verify-0.2.3.ps1)对比了便携包 2044 个文件、源码包 57 个文件，并检查包内版本、运行时、许可、排除项和 [SHA-256 清单](artifacts/Xucheng-Agent-0.2.3-win-x64-SHA256SUMS.txt)。便携实测后仅同步 `HANDOFF.md` 到便携目录与两个 ZIP，更新校验值，[最终复核结果](artifacts/review-release-verification.json)保存在本机。解压测试目录[逐文件核对](artifacts/review-test-copy.json)后标为 `scratch\portable-check-0.2.3_可删除+2026-12-16`，未删除。旧版交付保留。
+
+撤销仍是整批操作，任一文件被后续应用就停用整批撤销，保留记录和备份，不提供部分撤销。工作树预览只显示相对起始提交的差异。保护依赖同一数据目录的后台和其持久记录，不能协调多个不同数据目录的后台或外部编辑器并发写入。升级时应停止旧后台并用新版启动。测试使用隔离的假用户目录、真实 Electron、命名管道、Git 和 Node、本机模拟模型服务。未自动操作 Windows 原生目录选择器，未验证线上模型或计费。当前为未签名的本地预览版，未提交或外发。
+
+### 0.2.2 同名项目切换与草稿隔离（2026-12-16）
+
+[旧版复现](artifacts/projects-baseline.log)显示，从零售项目换到批发项目后，仍能看到零售草稿和 `node cart.test.mjs`。[切换时序复现](artifacts/projects-switch-before.log)显示，选中另一个项目、等待后台读取时，点击旧页的“文件”会把新项目切到文件页。`scripts/check-desktop.mjs` 现在用两个独立的“示例项目”，两边都提交“修复购物车总价计算错误”，修改同名的 `cart.mjs`，用不同测试核对按件和按箱计价。
+
+```powershell
+. .\scripts\project-env.ps1
+npm.cmd test
+npm.cmd run test:desktop
+# 仅在同名产物不存在时构建
+npm.cmd run dist:win
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.2.2-win-x64\Xucheng Agent.exe'
+& .\artifacts\verify-0.2.2.ps1
+```
+
+[后台回归](artifacts/projects-full.log) **39/39 通过**，约 421 秒。`test/code.test.mjs` 覆盖列表与独立目标的项目路径一致。[开发版桌面](artifacts/projects-desktop.log)通过，约 131 秒，模拟模型请求 18 次。零售与批发对话分别保留 3 份、1 份报告。检查了先写需求再选目录、已有草稿优先、错误命令取消、失败后恢复输入、切换时旧页点击和报告选择、追问内容及真实命令输出。批发应用及撤销没有改变零售原件。实际后台完成零售追问时，批发报告仍在。另在隔离命名管道中延迟返回零售报告，确认批发报告 ID、输出和草稿保留。关窗重开、复验中断、损坏报告、归档恢复与诊断流程通过。见[常规窗口](artifacts/desktop-0.2.2/projects-chat.png)和[760px 窄窗口](artifacts/desktop-0.2.2/projects-narrow.png)。
+
+[Windows x64 构建](artifacts/projects-build.log)成功。[从 ZIP 解压运行的便携版](artifacts/projects-portable.log)通过完整桌面回归，约 155 秒，模拟模型请求 18 次。零售对话 `88f6f7d5-706a-47a2-8045-7939f6ea3f5a` 与批发对话 `80649e5c-09c0-4992-a8ae-fca661e1f770` 的实际文件、命令、报告和追问均分离。关窗后后台 PID `7592` 完成演示，重开仍连接该进程。复验 `e6a807ba-bede-4a48-af61-67c113f84263` 中断且报告损坏，重连后人工核对、再次验收并完成。包内 CLI、Node、归档恢复与故障管道测试通过。
+
+[本机校验脚本](artifacts/verify-0.2.2.ps1)比对了 Windows 包内的 2044 个文件、源码包内的 57 个文件，并核对运行时、许可与 [SHA-256 清单](artifacts/Xucheng-Agent-0.2.2-win-x64-SHA256SUMS.txt)。见[校验结果](artifacts/projects-release-verification.json)。测试副本逐文件核对后标为 `scratch\portable-check-0.2.2_可删除+2026-12-16`，未删除。窗口实测完成后仅将 `HANDOFF.md` 同步到便携目录和两个 ZIP，更新校验值并复核。旧版交付保留。
+
+新对话以输入的目录路径区分草稿和命令，改正错误目录后不会自动带入旧目录内容。切回原路径可找回未发送的文字。窗口重开后不恢复这些临时输入。桌面回归通过“项目与验收”表单填入路径，未自动操作 Windows 原生选目录窗口。使用本机模拟模型服务，未测试线上模型、计费或实际回答质量。未新增依赖。当前为未签名的本地预览版，未提交或对外发布。
+
+### 0.2.1 对话阅读、内联结果与复验重连（2026-12-16）
+
+从 `main` 原工作树接续。上次的[窗口断言失败](artifacts/chat-reading-desktop.log)把两类问题合在了一起。[拆分复现](artifacts/chat-recheck-before.log)确认复验中和重开后均漏标旧报告，重开后还丢失展开选择。原逻辑把报告能否对应模型轮次用于判断新旧。现在按正在执行的验收 ID 判断，并单独展示完成前复验。直接关窗的[首次测试](artifacts/chat-reading-dev-0.2.1.log)也证实在退出时保存展开状态不可靠，改为展开或收起时记录。`scripts/check-desktop.mjs` 等待页面解析完成后再读连接状态，修复[启动阶段偶发空节点](artifacts/chat-recheck-baseline.log)。
+
+```powershell
+. .\scripts\project-env.ps1
+npm.cmd test
+npm.cmd run test:desktop
+# 首次构建时运行。已有同名交付包时跳过此行，直接复测下方的便携版。
+npm.cmd run dist:win
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.2.1-win-x64\Xucheng Agent.exe'
+& .\artifacts\verify-0.2.1.ps1
+```
+
+[后台进程回归](artifacts/chat-reading-full.log) **39/39 通过**，约 345 秒。[开发版真实窗口](artifacts/chat-reading-layout.log)通过，约 135 秒，模拟模型请求 15 次。对话 `e2c09059-2e6d-4564-afa8-7fe6ee5bf7f3` 在同一个独立工作树改公式和补测试，实跑两次 Node 命令，原项目未变。窗口验证了上翻时保留选区与未读位置、跨对话草稿隔离、直接关窗及从验收页关窗后的详情恢复、按轮输出、损坏报告修复后重读。复验 `542a09d3-be20-4d7b-b942-d91fa266c54e` 期间重开窗口，随后强制中止测试后台并损坏该次报告。重连后界面仍展示旧报告的“非本次”提示，人工核对后重新验收并完成。新复验报告不带旧标记。
+
+[Windows x64 构建](artifacts/chat-reading-build.log)成功。[从 ZIP 解压后运行的桌面测试](artifacts/chat-reading-portable.log)通过，约 115 秒，模拟模型请求 15 次。对话 `81bd1f4b-ecc8-43aa-b2b4-e3b5f7fd7b60` 首问修改 `cart.mjs`，追问在同一工作树补 `cart.test.mjs`，两次 Node 验收均通过，原项目未变。关窗后后台 PID `23576` 继续执行，重开仍连接该进程。复验 `92c55f85-face-41eb-b8e6-24d5a0b03c77` 中断且报告损坏后，重连、人工核对和重新验收均通过。包内 CLI、诊断、归档及恢复也已验证。
+
+窗口测试后仅同步 `HANDOFF.md` 到便携目录和两个 ZIP，并更新 [SHA-256 清单](artifacts/Xucheng-Agent-0.2.1-win-x64-SHA256SUMS.txt)。[本机校验脚本](artifacts/verify-0.2.1.ps1)逐文件比对 Windows 包与便携目录的 2044 个文件、源码包与工作区的 57 个文件，并核对运行时、许可文件及两个 ZIP 的校验值，详见[校验结果](artifacts/chat-reading-release-verification.json)。测试副本已核对并标为 `scratch\portable-check-0.2.1_可删除+2026-12-16`，未删除。旧版产物保留。
+
+[长对话](artifacts/desktop-0.2.1/chat-reading.png) · [差异与输出](artifacts/desktop-0.2.1/chat-inline.png) · [760 像素](artifacts/desktop-0.2.1/chat-narrow.png) · [390 像素模拟视口](artifacts/desktop-0.2.1/chat-reading-mobile.png) · [正在复验](artifacts/desktop-0.2.1/check-verifying.png) · [中断核对](artifacts/desktop-0.2.1/check-recovery.png)
+
+使用隔离测试目录和本机模拟模型服务，Git、Node、命名管道、后台与 Electron 窗口为真实进程。未调用线上模型，未自动操作系统原生选目录对话框。草稿、未读位置只在当前窗口保留。仍为未签名本地预览版，未提交 Git 或对外发布。
+
+### 0.2.0 编程对话（2026-12-14）
+
+```powershell
+. .\scripts\project-env.ps1
+npm.cmd test
+npm.cmd run test:desktop
+npm.cmd run dist:win
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.2.0-win-x64\Xucheng Agent.exe'
+```
+
+进程回归 **39/39 通过**（约 465 秒），开发版真实 Electron 流程通过（约 110 秒，本机模拟端点 14 次请求）。未配置密钥时保留草稿打开设置，输入法组合回车未触发提交；普通提问、按钮追问、错误项目修正重发、切换草稿、Markdown 转义和关窗重连已验证。对话 `d53c31fa-c679-4c3f-9ba9-e3bbadd7db19` 首问修正 `cart.mjs`，追问在同一工作树补 `cart.test.mjs` 零数量测试，两次真实 Node 命令通过，原项目字节未变。从第一轮命令跳转到对应报告，文件视图读到实际 Git 差异。另一次仅指定项目，实跑 `git diff --check HEAD` 退出码 0，界面标明“差异格式检查”。项目路径由窗口“项目与验收”填写，没有自动操作系统原生文件夹选择器。
+
+[进程回归](artifacts/conversation-full.log) · [开发版桌面](artifacts/conversation-desktop.log) · [直接发送](artifacts/desktop-0.2.0/chat-compose.png) · [对话与追问](artifacts/desktop-0.2.0/chat-code.png) · [代码差异](artifacts/desktop-0.2.0/chat-diff.png) · [窄窗口](artifacts/desktop-0.2.0/chat-narrow.png)
+
+34 个项目 JS 模块语法、版本及 `git diff --check` 通过。已检查实际窗口截图。界面[设计检测](artifacts/conversation-design-detect.json)退出码 2，1 条字体识别警告（CSS 和设计文档都声明了 Windows 字体栈）和 75 条颜色、字号、圆角建议，未按零告警记录。没有真实线上凭据；模型答复使用模拟服务，按轮更新，未实现逐字流式回复和任意终端交互。未发草稿只在当前窗口保存。只在用户明确审查应用后写回原项目，默认检查不覆盖未跟踪文件。仍为未签名本地预览版，未提交 Git 或对外发布。
+
+### 0.1.5 中断验收的隔离与恢复（2026-12-14）
+
+中间版本的[进程回归](artifacts/report-recovery-full.log) 38/38 通过，[打包校验](artifacts/report-recovery-release-verification.json)通过。用户在构建后指出主界面方向偏离，未单独运行 0.1.5 便携版窗口流程，后续交付以 0.2.0 为准。
+
+继续使用 `main` 的原工作树。没有新增依赖或迁移存档。三项缺陷均在修改对应逻辑前复现：仅损坏一份报告就使 `start` 误报 `goals.json` 损坏；退出码 7 但声称通过的报告覆盖上次验收；`stop` 取消复验后丢失执行 ID。见[启动失败](artifacts/report-recovery-before.log)、[结果矛盾](artifacts/report-validation-before.log)、[取消丢失核对记录](artifacts/report-stop-before.log)。
+
+```powershell
+. .\scripts\project-env.ps1
+node --test --test-concurrency=1 --test-name-pattern='中断报告损坏|中断复验拒收|后台中断时验收|暂停验收|验收历史兼容|暂停期间缺失|停止后台中断完成前复验' test/code.test.mjs test/check-history.test.mjs
+npm.cmd test
+npm.cmd run test:desktop
+```
+
+| 检查 | 实际观察 |
+| --- | --- |
+| 自动验收中断 | 在测试项目第二轮验收时强杀后台，等待真实命令和验收工作进程退出，再损坏本次报告。重启后排队演示完成，代码目标停在 `blocked`，原检查点、上次可信验收和坏文件保留。重复重启没有重写主存档，普通继续及直接完成被拒绝。核对后只增加一次模型请求，带入上次结果、报告不可用说明和核对记录，新验收通过。 |
+| 报告核验与补读 | 自动验收、完成前复验、历史和恢复共用格式与结果校验。工作目录、命令、ID、验收进程、来源、输出类型、退出码与结束原因异常及超限报告未替换上次结果。旧版无 ID 和来源的报告恢复后仍待核对。已暂停目标不自动恢复；补回迟到的报告后，空白说明被拒绝，有效说明使新一轮收到实际取消报告。 |
+| 停止与重启 | `stop` 中断完成前复验后，`finish` 调用返回中断说明。重启保留复验 ID、`cancelled` 结果与待核对状态，不自动重跑。核对后重新进入审查，再次复验成功才完成。 |
+| 开发版桌面 | 实际 Electron 流程通过（约 84 秒）。复验 `2e28c5f9-133b-4d2d-a3a9-5ced84527e2e` 在原窗口自动显示进度，关窗重开仍在“正在推进”，`verifying` 未写入存档。强杀测试后台、损坏复验报告、从桌面重启后 PID `37668`；新旧记录区分，默认定位本次坏报告，仍可查看上次结果。核对后重新验收并确认完成。初版桌面测试脚本的变量重名已修正。 |
+
+[恢复专项](artifacts/report-recovery-process.log) · [迟到报告](artifacts/report-recovery-late.log) · [显式停止](artifacts/report-stop-after.log) · [开发版桌面](artifacts/report-recovery-desktop.log) · [正在复验](artifacts/desktop-0.1.5/check-verifying.png) · [待核对](artifacts/desktop-0.1.5/check-recovery.png) · [760px 记录页](artifacts/desktop-0.1.5/check-recovery-narrow.png)
+
+未验证：没有用户配置的线上模型凭据，模型响应仍是本机模拟；未覆盖磁盘耗尽、文件读取期间并发替换、旧版已写入主存档的异常结果自动修复。独立报告校验不等于对历史来源做签名鉴定。`doctor` 仍只检查主存档基础格式，不扫描验收报告。未签名、未提交 Git、未对外发布。
+
+### 0.1.4 诊断故障与恢复（2026-12-13）
+
+在原工作树继续，保留已有修改。先复现：缺失检查项的响应被误判为 `online`；持续发送部分 JSON 会不断刷新 socket 空闲计时，使 2 秒/12 秒诊断时限失效，最终被测试外层超时终止。修复只涉及 IPC 显式时限和诊断结果校验，没有新增依赖或存档迁移。
+
+```powershell
+. .\scripts\project-env.ps1
+node --test test/diagnostics.test.mjs
+npm.cmd test
+npm.cmd run test:desktop
+node .\artifacts\diagnostics-hardening-compat.mjs
+npm.cmd run dist:win
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.1.4-win-x64\Xucheng Agent.exe'
+```
+
+专项 **9/9 通过**（约 28 秒），全量进程回归 **34/34 通过**（约 321 秒）。开发版真实 Electron 桌面流程通过（约 64 秒），0.1.4 Windows 便携版同一流程通过（约 68 秒）。33 个 JS 模块语法检查、`git diff --check`、文档本地链接和版本一致性检查通过。沿用 Electron 44.9.3、Node 26.13.1、npm 11.20.0。模型响应仅由本机模拟端点提供，两个完整桌面流程各收到 5 次模型请求，诊断本身没有请求模型。
+
+[修复前复现](artifacts/diagnostics-hardening-before.log) · [专项回归](artifacts/diagnostics-hardening-process.log) · [全量回归](artifacts/diagnostics-hardening-full.log) · [开发版桌面](artifacts/diagnostics-hardening-desktop.log) · [便携版桌面](artifacts/diagnostics-hardening-portable.log) · [Windows 权限](artifacts/diagnostics-hardening-acl.log) · [实际旧后台兼容](artifacts/diagnostics-hardening-compat.json) · [构建日志](artifacts/diagnostics-hardening-build.log) · [发布包校验](artifacts/diagnostics-hardening-release-verification.json)
+
+| 检查 | 实际观察 |
+| --- | --- |
+| 超时与连接释放 | 命名管道每 40ms 发送一段未结束的 JSON，显式 300ms 请求按时失败且连接关闭。CLI 无响应状态检查约 2 秒返回，后台环境检查约 12 秒返回；本机结果保留，存档未变，恢复正常响应后可重新诊断。快速解析失败也会清除长超时计时器，不阻止进程退出。 |
+| 旧协议与异常格式 | 旧协议 400、缺失/空/非数组检查项、空项目、缺少必需字段和未知状态均显示 `unavailable`，保留启动环境和存档检查；报告不误记成功，也不因异常项目使整份报告失败。 |
+| 实际 0.1.2 后台 | 旧包后台 PID `24464`、目标 `124cd9eb-b765-4478-b5c1-c123ef55e6c7`；新 CLI 诊断显示不支持，PID 与存档不变。显式停止并用新版启动为 PID `15672` 后诊断在线，暂停目标仍暂停，存档逐字节相同。模型请求为 0。 |
+| Windows ACL | 仅对测试目录拒绝创建文件/目录，或对测试 `goals.json` 拒绝读取。先独立验证真实访问报 EPERM/EACCES，再检查 CLI 错误与退出码 1；恢复原 ACL 后通过。存档和未知文件原始字节保留，没有探针残留。首次测试的 PowerShell 模块加载失败已改用 .NET ACL 接口，未修改系统模块或用户目录权限。 |
+| 开发版桌面 | 旧协议、异常结果、持续未结束结果通过真实 Electron 界面与命名管道验证，失败后恢复可再检查；草稿与存档保留。关闭桌面 PID `12508` 后后台 PID `27404` 继续，代码目标 `fac028e1-7611-4d93-942a-314b1948dd4f` 完成验收历史、归档恢复等旧流程。 |
+| 便携版 | 相同故障与恢复路径全部通过，包内 `agent.cmd doctor` 和桌面识别相同后台与包内 Node。关闭桌面 PID `20232` 后后台 PID `23880` 完成目标 `95be2f2c-2a9c-4c62-b2c3-ec75673b3ad7`；代码目标 `660ad429-aeb0-4366-a9fc-edc228bcdb9b` 完成失败到修正、验收历史、归档、重开恢复与中断核对。 |
+
+本轮没有修改 `web/`、CSS 或设计系统。已目视检查[故障诊断截图](artifacts/desktop-0.1.4/diagnostics-unavailable.png)；新桌面截图集中于 `artifacts/desktop-0.1.4/`，旧版截图保留。未使用独立子代理复核。
+
+交付在 `artifacts\Xucheng-Agent-0.1.4-win-x64\`，Windows ZIP、源码 ZIP 和 SHA-256 文件同在 `artifacts`；最终交接文档已同步进两个 ZIP 与便携目录，运行代码与已测试版本一致。可用 `artifacts/verify-0.1.4.ps1` 重新核对 ZIP、便携目录和工作区文件。任务测试目录已由测试清理流程移除，原有清理标记和 M1 现场保留，本轮没有新增清理标记。
+
+未验证：磁盘耗尽、杀毒拦截、大量存档和所有既有文件的替换权限。诊断时限约束后台 IPC，不是整个文件系统或系统阻塞的全局截止时间。没有线上模型凭据，未调用真实模型服务。Electron 分发仍沿用 M4 来源，官方重新下载未验证。未签名、未提交 Git、未对外发布。
+
+### 0.1.3 本机运行诊断（2026-12-13）
+
+原工作树继续开发，已有未提交内容保留。本轮没有新增外部依赖或存档迁移。诊断在后台离线时也可运行；在线时额外查询后台环境，避免把当前终端或桌面保存的设置误认为运行中后台已经使用的设置。
+
+```powershell
+. .\scripts\project-env.ps1
+node .\src\cli.mjs doctor
+node --test test/diagnostics.test.mjs
+npm.cmd test
+npm.cmd run test:desktop
+npm.cmd run dist:win
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.1.3-win-x64\Xucheng Agent.exe'
+```
+
+诊断专项 **4/4 通过**，全量进程回归 **29/29 通过**（约 232 秒）。开发版实际 Electron 桌面流程通过（约 55 秒），便携版相同流程通过（约 45 秒），后者额外检查 `agent.cmd doctor` 与 390px 诊断布局。33 个 JS 模块语法检查、`git diff --check` 通过；对修改目标 `web/app.js` 的机械检测返回 `[]`。运行时继续锁定 Electron 44.9.3、Node 26.13.1、npm 11.20.0。
+
+[诊断专项](artifacts/diagnostics-process-test.log) · [全量回归](artifacts/diagnostics-full-test.log) · [开发版桌面](artifacts/diagnostics-desktop-test.log) · [便携版桌面](artifacts/diagnostics-portable-test.log) · [构建日志](artifacts/diagnostics-build.log) · [本机诊断](artifacts/diagnostics-local.json) · [界面检测](artifacts/diagnostics-design-detect.json)
+
+| 检查 | 实际观察 |
+| --- | --- |
+| 离线诊断 | 未启动后台仍返回运行时和配置结果；直接 CLI 对尚不存在的数据目录只提示，不创建目录。已有目录的探针写入、刷新、重命名、读取通过后清理，未生成目标存档。 |
+| 存档与数据保护 | 损坏 JSON、`goals.json.tmp` 被目录占用、数据路径被普通文件占用均给出错误；原始字节、占用路径内的用户文件保持原样。报告不输出损坏 JSON 中的测试私有内容。 |
+| 环境区分 | 后台启动为 `active-model`，新 CLI 环境为 `next-model`；报告分别显示两者，暂停目标的存档逐字节不变，后台 PID 不变。模型模拟端点请求计数为 0。 |
+| 配置与缺失依赖 | 缺失 Node/Git、带凭据或查询参数的非法地址分别提示；第三方地址不借用 `DEEPSEEK_API_KEY`，报告不输出测试密钥。 |
+| 桌面 | 离线、在线、未保存草稿、关闭表单后的迟到响应、损坏存档及修复重试均通过。关闭客户端 PID `24344` 后后台 PID `28224` 继续推进；完整历史、归档恢复等旧流程仍通过。 |
+| 便携版 | 包内 `agent.cmd doctor` 与桌面报告同一后台 PID `16172`，Node 路径为包内 `resources/runtime/node.exe`，诊断没有发送模型请求或暴露测试密钥。关闭客户端 PID `22452` 后后台继续；代码目标 `11941aeb-ca58-4a83-ad97-4dba53a91c49` 完成验收历史、归档、重开、恢复与中断核对。 |
+
+已目视检查实际诊断区域截图：[离线](artifacts/diagnostics-offline.png) · [在线](artifacts/diagnostics-online.png) · [780px 窄窗口](artifacts/diagnostics-narrow.png) · [390px 附加适配](artifacts/diagnostics-mobile.png) · [损坏存档](artifacts/diagnostics-corrupt.png)。截图是对话框内滚动到诊断区域后的视口。原生窗口最小宽度 760px，390px 为附加检查。诊断复用设置对话框与已有控件，本轮未改 CSS、配色、字体或设计系统。未进行独立子代理复核。
+
+交付在 `artifacts\Xucheng-Agent-0.1.3-win-x64\`，Windows ZIP、源码 ZIP 和 SHA-256 文件同在 `artifacts`。测试现场已通过测试清理流程移除，本轮没有新增可删除标记；既有标记目录和 M1 复查现场保留。
+
+限制：模型项仅做本机配置检查，不验证联网、鉴权、余额或项目依赖。npm 项核对 Node 同目录文件与版本；没有执行项目命令。存档检查复用加载器的基础格式校验，不检查每个目标的全部数据一致性；临时探针不等于既有目标文件均可替换。未实测磁盘耗尽、Windows ACL 拒绝、第三方杀毒拦截或大量存档。Electron 仍使用 M4 记录的同版本分发来源，官方下载安装流程未重新验证。未调用真实线上模型，未签名、未提交 Git、未对外发布。
+
+### 0.1.2 代码验收历史（2026-12-13）
+
+本次继续使用原工作树，保留已有未提交内容。历史查询扫描 `code-runtime/<目标ID>/checks` 中的报告，列表只回传摘要，选中后再读取单份全文；不增加重复的持久清单，不升级存档格式。新报告记录 ID 与验收来源，旧版报告显示为“旧版记录”。
+
+```powershell
+. .\scripts\project-env.ps1
+npm.cmd test
+npm.cmd run test:desktop
+npm.cmd run dist:win
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.1.2-win-x64\Xucheng Agent.exe'
+# 查询实际目标的历史：
+$goalId = Read-Host '代码目标 ID'
+$checks = node .\src\cli.mjs checks $goalId | ConvertFrom-Json
+node .\src\cli.mjs check $goalId $checks.checks[0].id
+```
+
+**核心进程测试 25/25 通过**（约 257 秒），开发版实际 Electron 桌面流程通过（约 55 秒），Windows 便携版相同流程通过（约 45 秒）。31 个 JS 模块语法检查和 `git diff --check` 通过；`impeccable detect --json web/app.js` 返回 `[]`。包内运行时为 Electron 44.9.3、Node.js 26.13.1、npm 11.20.0；未新增依赖。
+
+[全量测试](artifacts/history-full-test.log) · [历史接口专项](artifacts/history-api-test.log) · [开发版桌面流程](artifacts/history-desktop-test.log) · [便携版桌面流程](artifacts/history-portable-test.log) · [构建日志](artifacts/history-build.log) · [界面检测](artifacts/history-design-detect.json)
+
+| 检查 | 实际结果 |
+| --- | --- |
+| 失败、修复与完成复验 | 真实验收命令退出码 3 → 0；同一目标的历史保留失败与通过输出，完成前复验单独记录。核心用例在后台重启后逐项比较历史摘要和全文，保持一致。 |
+| 兼容与异常隔离 | 删除新字段模拟旧报告，仍可读取；拒绝无效 ID、路径越界、跨目标读取、工作目录不符及非代码目标。损坏 JSON 单独标为不可读，其他报告正常，后台重启后也可查询。 |
+| 中断与归档 | 强杀后台后，验收工作进程写下 cancelled 报告，重启后的历史可查。归档后的查询保留全部报告，没有重新创建 worktree。 |
+| 桌面交互 | 目标 `1fb9b6c4-44e6-43f9-85ac-407db011f661` 共 4 次验收；键盘切换失败记录、刷新保留选择、关窗重开、后台重启、归档后读取、损坏报告修复后刷新均通过。关闭桌面 PID `11204` 后后台 PID `35912` 继续推进。 |
+| 便携版 | 目标 `5a174e3a-ffc9-4884-abad-fdb887988dc1` 同样保留 4 次验收，失败退出码 3 → 0，归档后重开与后台重启均可查。关闭桌面 PID `40008` 后后台 PID `9944` 继续推进，重开仍连接该后台。验收使用包内 Node，包内 CLI 与桌面连接同一后台。 |
+
+首次桌面测试发现新成功记录未自动取代先前失败记录，已改为默认跟随最新；用户主动选择历史后保持选择。修正后完整桌面流程通过。截图：[空状态](artifacts/history-empty.png) · [失败](artifacts/history-failed.png) · [通过](artifacts/history-passed.png) · [完成前复验](artifacts/history-finish.png) · [损坏报告](artifacts/history-error.png) · [归档后查阅](artifacts/history-archived.png) · [780px](artifacts/history-narrow.png) · [390px 附加适配](artifacts/history-mobile.png)。本轮未修改 CSS、字体、配色和设计系统。独立界面复核工具两次返回任务内容为空，未取得独立结论；由主代理补做截图与交互复核。
+
+交付位于 `artifacts\Xucheng-Agent-0.1.2-win-x64\`，Windows ZIP、源码 ZIP 和 SHA-256 文件同在 `artifacts`。测试使用独立临时目录并已清理，本轮没有新增可删除标记；上一轮的 `scratch\daemon-test-wnwQUv_可删除+2026-12-12` 保留原样。
+
+限制：依赖本机 `code-runtime` 报告仍在，不能恢复已删除报告；大量报告的扫描性能尚未做压力验收。验收输出沿用 14000 字符上限，历史不补回此前被截断的内容。模型响应仅使用本机模拟端点，真实线上服务、成本与质量尚未验证。便携版未签名，Electron 运行文件仍沿用 M4 记录的同版本来源，新的官方下载安装流程未复测。当前代码未提交，未对外发布。
+
+### 0.1.1 归档与恢复（2026-12-12）
+
+本次在 `D:\Projects\xucheng-agent` 的原工作树接续开发，保留已有未提交内容。环境仍为 Windows x64、Node.js 26.13.1、Git 2.56.0.windows.4、Electron 44.9.3。只使用本机模拟模型响应；归档、Git、后台、CLI、桌面和验收命令均真实运行。
+
+```powershell
+. .\scripts\project-env.ps1
+npm.cmd test
+npm.cmd run test:desktop
+npm.cmd run dist:win
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.1.1-win-x64\Xucheng Agent.exe'
+```
+
+全量回归 **24/24 通过**（新增归档 4 项），约 317 秒。之后为归档中断的“需要处理”列表新增状态字段，针对性恢复用例及列表兼容用例通过；便携版最终桌面流程再次通过。开发版和便携版均验证关窗继续、归档后重开查看验收记录、恢复原工作树，便携版额外验证归档中断的筛选和核对入口。29 个 JS 模块语法检查和 `git diff --check` 通过。
+
+[全量日志](artifacts/archive-full-test.log) · [归档专项](artifacts/archive-process-test.log) · [中断列表回归](artifacts/archive-attention-test.log) · [列表兼容](artifacts/archive-list-compat-test.log) · [开发版桌面](artifacts/archive-desktop-test.log) · [最终便携版](artifacts/archive-portable-test.log)
+
+| 检查 | 实际证据 |
+| --- | --- |
+| 完整往返 | 目标 `69a08b8c-a2ed-4c95-85e7-4fbaf6848279` 归档后 Git 工作树引用消失；重启后恢复本地提交 `a976d2705c1a4d9a66ee46862de3ffefc944b446`、暂存区、CRLF 原始字节、未跟踪二进制、忽略文件、空目录及文件换目录状态。原项目已有暂存与未暂存编辑不变，恢复后还能撤销此前应用批次。 |
+| 边界保护 | 拒绝旧预览、junction、嵌套 `.git`、assume-unchanged、intent-to-add、锁定工作树及回退 HEAD 后仍仅存在于 reflog 的提交。备份损坏时恢复不创建工作树；目标路径被用户占用时保留其文件。 |
+| 中断恢复 | 注入归档移除后确认保存失败、恢复完成后确认保存失败；重启不重放操作，核对匹配才确认。恢复后用户新编辑会阻止确认。备份过程中出现新文件时保留工作树和备份，核对后取消未完成归档。 |
+| 真实桌面 | 开发版目标 `751187e4-26f4-4578-8946-319b32518dce`、最终便携版目标 `39ee14c4-ac10-43a2-b0ad-086f33b4bbfb` 均通过归档、关闭窗口、重开查看验收记录及恢复。便携版归档中断后在“需要处理”显示“归档待核对”，点击核对后目标退出该筛选且工作树保留。 |
+| 生命周期与运行时 | 最终便携版关闭桌面 PID `4820` 后后台 PID `14484` 继续完成演示；重开连接同一后台。代码验收使用包内 Node，`agent.cmd` 与桌面连接同一后台。 |
+
+首次桌面归档测试的恢复等待超时来自测试把列表摘要当作完整目标、得到空工作树路径，已改为读取 `status`；修正后开发版及便携版均通过。独立 UI 复核提出归档中断未纳入“需要处理”筛选，修正并由真实窗口回归后确认解决。截图：[归档预览](artifacts/archive-preview-desktop.png) · [已归档](artifacts/archive-desktop.png) · [窄窗口](artifacts/archive-narrow.png) · [待核对入口](artifacts/archive-attention-desktop.png)。机械检查仅提示既有侧栏颜色与字体声明差异，本轮未更改 CSS 或视觉体系。
+
+本地交付在 `artifacts\Xucheng-Agent-0.1.1-win-x64\`，ZIP、源码 ZIP 与 SHA-256 同在 `artifacts`。归档文件和测试现场未纳入发布包。没有新增外部依赖，也没有标记或删除用户既有目录。
+
+限制：仅归档已完成的普通 detached 代码工作树；不处理链接、子模块等明确拒绝的状态。归档保存所有普通忽略文件，可能含私有内容，保存在本机数据目录。它不压缩/自动删除副本，不承诺节省磁盘；验收与撤销报告保留原位置，恢复依赖完整数据目录和原仓库。部分文件移除/恢复中断时保留现场，需按备份人工核对，不自动覆盖未知内容。尚未做大规模仓库、磁盘掉电、并发外部写入及跨机器迁移验收；校验不等于外部文件锁。真实线上模型、签名安装包及正式发布仍待后续。
+
+### M4 桌面与发布验收（2026-12-12）
+
+Windows x64、PowerShell 7.7.0、Node.js 26.13.1、Git 2.56.0.windows.4。后台全量 **20/20 通过**，开发版和 Windows 便携版各 **1 项完整桌面流程通过**；流程中的模型服务是本机 Chat Completions 模拟端点，其余窗口、IPC、后台、文件和验收命令均真实运行。语法检查覆盖 27 个 JS 模块，`git diff --check` 通过。
+
+```powershell
+. .\scripts\project-env.ps1
+npm.cmd ci --no-audit --no-fund
+npm.cmd run setup:desktop
+npm.cmd test
+npm.cmd run test:desktop
+npm.cmd run dist:win
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.1.0-win-x64\Xucheng Agent.exe'
+```
+
+[后台全量日志](artifacts/m4-core-test.log) · [开发版桌面日志](artifacts/m4-desktop-test.log) · [便携版桌面日志](artifacts/m4-portable-test.log) · [构建日志](artifacts/m4-build.log)
+
+| 验收项 | 实际结果 |
+| --- | --- |
+| 关闭与重开客户端 | 开发版关闭桌面 PID `38592`，后台 PID `28504` 继续完成目标 `f0d69b87-ca50-4be1-a6d9-6a63b5741d94`；重开连接同一 PID。便携版关闭 PID `33576` 后，后台 PID `372` 完成目标 `bc4d0298-e764-4a2e-b678-80c805407e13`，重开同样连接原后台。 |
+| 包内运行时与 CLI | 便携版清除开发 Node 路径提示后启动，真实验收输出中的 `process.execPath` 与包内 `resources/runtime/node.exe` 匹配。`agent.cmd status` 与桌面返回同一后台 PID。 |
+| 从界面交付代码 | 创建目标、读取真实验收输出、选择文件、预览、应用、撤销、补充要求、继续和完成均由实际界面操作。用户后续编辑阻止撤销，内容保留；新要求阻止按旧验收完成，下一轮收到说明。 |
+| 结果未知的请求 | 模型请求悬挂时从界面暂停，填写核对说明后继续；新会话收到 `reconciled` 记录并完成。模型端点共收到 4 次请求。 |
+| 设置与隔离 | 加密文件中不包含明文测试密钥；重开设置不返回密钥。运行中的后台阻止配置替换。页面无 `require` / `process`，仅暴露指定 IPC 操作。 |
+| 键盘及并发输入 | Space 勾选文件、异步加载差异后焦点仍在同一文件；刷新保留目标导航焦点。提交后立即关闭旧表单并打开新草稿，旧响应不会关闭或清空新草稿。 |
+| 视觉与尺寸 | 检查真实 1360px 窗口及 780px/390px 渲染，未出现文档横向溢出。原生窗口最小宽度 760px，390px 是附加适配检查。独立复核三项修正已全部确认解决。 |
+
+截图：[文件审查](artifacts/m4-review.png) · [真实验收](artifacts/m4-checks.png) · [中断核对](artifacts/m4-recovery.png) · [设置](artifacts/m4-settings.png) · [键盘焦点](artifacts/m4-focus.png) · [窄窗口](artifacts/m4-narrow.png)。
+
+本轮先复现并修复：`dialog` 关闭事件延迟到新表单打开后清空新表单；旧提交返回关闭后来打开的草稿；文件列表及目标列表刷新丢失键盘焦点。机械设计检查只发现对话框彩色阴影，已替换中性阴影；深色侧栏焦点改为 `#f2bd72`，独立复核测得对背景 7.34:1、对选中面 4.94:1。相关回归加入 `scripts/check-desktop.mjs`。
+
+Electron 包本身安装成功，但上游运行文件下载在本机未完成；本次复用相邻原型中相同版本 44.9.3 的分发文件，版本和两处 EXE 的 SHA-256 一致（`61f45e6f522c666c6156222680712870b38f3a4acbd2e847b987f53ddb613544`）。GitHub 探测遇到证书吊销服务离线错误。未关闭 TLS 校验；新机器从官方地址的完整下载过程仍待验证。`setup:desktop` 保留上游安装器的摘要校验与项目内缓存路径。
+
+M4 当时交付为本地未签名预览版，源码采用 MIT，第三方许可随包保留；后续 0.1.1 手动归档见上文。线上 API 质量、成本和可靠性尚未实测；系统沙箱、自动清理、可调并发、大型仓库和复杂 Git 场景仍有 M3 所列限制。Windows 安装器、自动升级、正式品牌、外部发布及 Hermes 对照尚未验收。
+
+### M3 全量回归（2026-12-12）
+
+本次接续先核对未提交代码和原聊天中断位置，基线全量 17 项通过。最终环境为 Windows x64、PowerShell 7.7.0、Node.js 26.13.1、Git 2.56.0.windows.4；仍使用本机 HTTP 模拟模型 `fixture-chat`。CLI、独立后台、Git、验收命令、文件锁与进程中断均实际执行，补丁写入后的状态保存故障使用异常注入。
+
+```powershell
+. .\scripts\project-env.ps1
+New-Item -ItemType Directory -Force artifacts | Out-Null
+npm.cmd test 2>&1 | Tee-Object -FilePath .\artifacts\m3-process-test.log
+# 只复测代码任务时：node --test test/code.test.mjs
+```
+
+最终 **20 项通过、0 项失败**，约 202 秒：M3 7 项、M1 5 项、M2 8 项。另运行 `node src/cli.mjs --help` 及 `src/`、`test/` 中 20 个模块的 `node --check`，均通过；`git diff --check` 通过。[全量输出](artifacts/m3-process-test.log) · [代码回归](test/code.test.mjs)
+
+| 验收项 | 实际结果 |
+| --- | --- |
+| 目标隔离、失败修复与换会话 | 目标 `df1a9dfd-35d4-44e0-b5bb-5af85e06d5f9` 在独立 worktree 中先写 `41`，真实命令退出 `3`；收到失败输出后改成 `42`，验收退出 `0`。一轮上限使该目标经过 4 个会话。另一个目标工作树隔离，原仓库已有暂存与未暂存内容不变。 |
+| 审查、应用与用户编辑保护 | 过期预览被拒绝，原仓库选中文件已有修改时不应用。正常应用新增文件后，用户编辑及暂存操作均阻止撤销；恢复现场后只撤销所选批次，其他暂存内容保留。 |
+| 无效修改及超时 | 拒绝过期文件摘要、`../` 越界和 junction 路径写入。挂起的验收命令到时被终止，保存 `reason=timeout` 和失败结果，确认 PID 已退出。 |
+| 后台强杀 | 强杀后台 PID `16084`，验收子进程 PID `9500` 随后退出。重启保留同一目标和工作树，状态 `blocked`，普通 `resume` 被拒绝；工作进程写下 `cancelled` 报告，重启后可读到。 |
+| 暂停与继续 | 暂停后验收 PID `24012` 和工作进程 PID `2044` 均退出；工作进程活着时持久状态的恢复检查拒绝继续。等待后台保存取消报告后，CLI 带核对说明继续，新会话收到取消记录并沿用原工作树，通过验收和 `finish`。 |
+| 应用与撤销的中断恢复 | `core.autocrlf=true` 下应用新增文件得到 CRLF，故障注入阻断随后确认保存；未知编辑会阻止 `reconcile`，恢复预期文件后成功确认。已有 LF 文件修改/删除后撤销，原始字节与暂存内容完全恢复；再次故障注入阻断撤销确认，重启核对成功。损坏的原始备份会在写入前阻止撤销。 |
+| 完成前重新核对 | `review` 后新增说明会阻止 `finish`，必须先 `resume`，模型收到新说明。验收后的文件变更也被拒绝。未改变 Git 差异、但由忽略文件触发的真实验收失败仍被重新执行捕获，记录退出 `8` 并进入 `blocked`；恢复后可继续完成。 |
+| 既有 M1/M2 行为 | 客户端退出后后台推进、强杀恢复、暂停跨重启、排队及文件锁通过。服务要求等待 3 秒，实际间隔 3036 毫秒，暂停和后台重启后仍沿用原会话；会话切换、失败预算、用户补充及旧存档兼容均通过。 |
+
+新增回归在修复前分别复现原文件换行损失和新增要求被跳过，见 [修复前记录](artifacts/m3-regression-before.log)；修复后三项针对性回归通过，见 [修复后记录](artifacts/m3-regression-after.log)。首次暂停用例把“子进程已退出”误当作“后台已结束处理”，断言收到的是退出保护提示；已改为等待取消报告保存，并让取消路径跳过差异生成，针对性复测及最终全量均通过。[暂停及撤销复测](artifacts/m3-pause-test.log)
+
+当前限制与未验证项：
+
+- 未调用真实线上模型，API 可用性、线上质量与长任务成本未实测；M3 验收命令是真实执行，模型响应是模拟数据。
+- 当前代码操作面向普通 UTF-8 文本；大型仓库、二进制编辑、自定义 Git clean/smudge 过滤器、子模块和复杂属性组合未做兼容验收。工作树从 HEAD 建立，依赖安装与原项目未提交内容需按任务准备。
+- 应用前后的独立核对不能代替外部编辑器的文件锁；不要在应用/撤销过程中同时修改选中文件。部分写入中断时保留记录供人工核对，不自动重放。旧应用批次没有原始备份时保留反向补丁路径，但必须通过恢复后摘要检查才确认撤销。
+- `finish` 验证目标工作树，不代表原项目合并后的集成测试通过。M3 当时尚无归档入口，后续 0.1.1 已增加手动归档和恢复，报告与撤销备份保留。本次测试临时仓库已按 Git worktree 接口解除并清理，没有标记待删除目录。
+- M3 当时的待办包括桌面客户端、Windows 包及整体许可；这些已在上方 M4 中完成本地预览交付。当前仍同时运行 1 个目标，可调并发和 Hermes 同条件比较尚未完成。
+
+### M2 全量回归（2026-12-12）
+
+本机 Windows x64、Node.js 26.13.1、内置 Undici 8.12.4，Git 2.56.0.windows.4。项目用 `.node-version` 固定复测用 Node 版本。模型端点是本机 HTTP 模拟服务，模型 ID 为 `fixture-chat`。客户端、后台、网络请求、Git 读写和进程中断均在真实进程中运行。已核对官方 Chat Completions 接口文档，尚未使用真实密钥验证线上模型。[官方接口文档](https://api-docs.deepseek.com/api/create-chat-completion)
+
+```powershell
+. .\scripts\project-env.ps1
+New-Item -ItemType Directory -Force artifacts | Out-Null
+npm.cmd test 2>&1 | Tee-Object -FilePath .\artifacts\m2-process-test.log
+```
+
+12 项通过，0 项失败，包含原有 4 项 M1 进程回归。[本机完整输出](artifacts/m2-process-test.log) · [模型回归用例](test/model.test.mjs)
+
+| 验收项 | 实际结果 |
+| --- | --- |
+| 限流、暂停和重启 | 端点要求等待 3 秒。PID `12564` 遇到 429，暂停并重启为 PID `35328`，实测两次请求间隔 3033 毫秒。重试沿用会话 `779c67ff-5582-4f0b-a5e3-a7040c497a0f` 和既有首轮答复。另一个用例让已暂停目标越过截止时间且其他目标继续执行，请求数到手工恢复前始终为 1。 |
+| 双重换会话 | 目标 `6a740884-5fc8-4d9d-8321-dc81adc9bfac` 在一轮上限后从会话 1 转到 2，服务报告上下文耗尽后转到 3。新会话收到原目标、验收条件、最新补充、已有进度、错误和下一步。后台查到两个变更路径，测试用真实 Git 差异独立重算摘要，并核对暂存内容及既有文件。 |
+| 预算与完成条件 | 对 503，零次额外重试发 1 次请求，额外一次发 2 次，持续模式在第 3 次成功。401 和账户配额型 429 在持续模式下各发 1 次即停止。模型返回无效格式会消耗轮数和重试预算。自报完成但正文缺指定文本时，下一轮收到实际失败记录，修正后才标记完成。 |
+| 进度停滞 | 相同 `working`、工作区和用户补充连续出现时按失败退避。增加回归前，测试端点收到了多余的第 4 次请求。修正后在额外重试一次的设置下共发 3 次请求，只保留 1 条进展检查点，最终进入 `blocked`。 |
+| 结果不明与中途补充 | 请求发出后强制终止后台，重启保留同一 `inFlight`，普通继续被拒绝。写入核对说明后才发起新会话。暂停时迟到的响应未覆盖状态或检查点。另测请求途中加入新要求后，后台再次核对并取得新正文。 |
+
+首次集成测试有一次等待工作区交接超时，单项复测通过。该用例已改为由模拟端点显式等待测试写入补充，再返回换会话错误。上表记录的是改后全量回归。
+
+### M1 首次进程验收（2026-12-12）
+
+首次验收在 Windows x64（系统版本 10.0.26300）和 Node.js v26.13.1 上运行 `npm.cmd test`，当时只包含 M1 的四项用例。测试从 CLI 启动独立后台，每次 CLI 调用另起进程，数据保存在 `scratch\` 下的独立目录。以下命令可单独复测 M1。
+
+```powershell
+. .\scripts\project-env.ps1
+New-Item -ItemType Directory -Force artifacts | Out-Null
+node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-process-test.log
+```
+
+本次结果为 4 项通过、0 项失败。完整进程测试在 [test/daemon.test.mjs](test/daemon.test.mjs)，本机运行输出在 [artifacts/m1-process-test.log](artifacts/m1-process-test.log)。证据中的步骤时间使用 UTC。
+
+| 场景 | 本项目实际观察 |
+| --- | --- |
+| 所有客户端退出再重连 | 提交进程在 `16:31:58.848Z` 退出，目标 `e67867ed-b729-4ea7-afce-967b8746254b` 的两步分别在 `16:31:59.840Z` 和 `16:32:00.854Z` 由后台 PID `23300` 写入。在此期间测试只读取磁盘。新 CLI 通过同一 ID 取出结果，测试独立重算了摘要并确认匹配。正常停止并重启后记录一致。 |
+| 运行中强制终止 | 目标 `112a4340-0764-4d1f-8b7e-45b8c58cb490` 落下第一个检查点后，测试强制终止 PID `16368` 并确认进程已退出。新后台 PID `30652` 完成第二步。首个检查点的 PID、时间和结果逐项一致，最终正好有两条记录。 |
+| 暂停跨重启 | 同批目标 `98b010f0-eefd-4933-98e0-f994084850d9` 在第一步后暂停。后台重启且另一目标完成后，它的状态仍为 `paused`，整条记录与暂停时相同。手动 `resume` 后才完成第二步。 |
+| 并发启动、排队和失败 | 三个同时启动的 CLI 返回相同后台 PID。验证了排队目标的暂停和继续，以及释放执行位后的自动推进。无效参数、未知目标和已完成目标的继续请求均返回非零退出码。模拟写盘失败后目标列表仍为空。损坏的 JSON 使后台启动失败并保留原文件，还原存档后可再次启动。 |
+
+另用两个独立 PowerShell 进程验证了关闭整个提交终端的情形。第一个终端提交时检查点为空，退出后 PID `35516` 完成两步。第二个终端查到同一目标 `e6796865-98a9-4612-bfc8-d8d409d1051a` 并显式停止了后台。保留的复查现场在 `scratch\m1-terminal-a05fea3227c643128f9029280d3c0df8\goals.json`。
+
+项目环境脚本将临时目录、npm 缓存和默认数据目录分别指向 `scratch\tmp`、`scratch\npm-cache` 和 `data\`。M1 的进程与磁盘测试使用两步演示执行器，M2 的模拟服务覆盖跨会话与限流，M3 已运行真实代码验收命令。线上模型质量、机器并发能力和与 Hermes 的同条件对比仍待后续验证。
 
 ## 下一步可直接执行
 
-先在新仓库建立最小后台和 CLI。让命令行提交一个可以观察到两步结果的测试目标，退出第一个客户端，另开客户端读取结果。接着在检查点终止并重启后台，确认沿用同一目标 ID、已完成步骤仍在、暂停状态不会自行变成运行。把确实使用的启动、测试命令和证据写回这里，再推进 M2。
+下一步可先用隔离样例验证更长的接续对话，检查跨多次编程追问时的上下文大小、响应延迟、重复读取与验收记录定位。真实模型测试仅限上文指定的 Magpie 测试服务。保留已有对话、测试现场、归档副本和验收报告，当前代码保持未提交。
 
 后续每次交接记录“本次实现及所在文件、运行过的命令与结果、未通过或未验证项、下一项可以动手的工作”。如有中断，以当前 Git 工作树、测试产物和持久状态重建事实。

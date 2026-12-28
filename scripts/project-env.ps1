@@ -14,5 +14,7 @@
     $env:TMP = $tempDir
     $env:TMPDIR = $tempDir
     $env:npm_config_cache = $npmCacheDir
+    $env:ELECTRON_CACHE = Join-Path $scratchDir 'electron-cache'
+    $env:electron_config_cache = $env:ELECTRON_CACHE
     $env:XUCHENG_AGENT_HOME = $dataDir
 } ([System.IO.Path]::GetDirectoryName($PSScriptRoot))

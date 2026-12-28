@@ -1,0 +1,240 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { readFileSync, realpathSync } from 'node:fs'
+import { join } from 'node:path'
+import { modelConfig } from './chat-completions.mjs'
+import { acknowledgeUnknown, modelFields } from './model-run.mjs'
+import { prepareCodeGoal } from './code-workspace.mjs'
+import { recoverCheck } from './check-history.mjs'
+import { saveJson } from './persistence.mjs'
+
+export class CommandError extends Error {}
+
+function requiredText(value, limit, label) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > limit) {
+    throw new CommandError(`${label}须为 1 至 ${limit} 个字符。`)
+  }
+  return value.trim()
+}
+
+function integer(value, min, max, label) {
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new CommandError(label + '须为 ' + min + ' 至 ' + max + ' 之间的整数。')
+  }
+  return value
+}
+
+function findGoal(goals, id) {
+  const goal = goals.find(item => item.id === id)
+  if (!goal) throw new CommandError('目标不存在。')
+  return goal
+}
+
+function loadGoals(file) {
+  let text
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch (error) {
+    if (error.code === 'ENOENT') return []
+    throw error
+  }
+  const data = JSON.parse(text)
+  if (![1, 2, 3, 4].includes(data?.schema) || !Array.isArray(data.goals)) {
+    throw new Error('无法识别 goals.json 的数据格式。')
+  }
+  return data.goals
+}
+
+// The two steps have no external side effects. Only a committed checkpoint counts.
+function nextCheckpoint(goal) {
+  const number = goal.checkpoints.length + 1
+  const at = new Date().toISOString()
+  const pid = process.pid
+  if (number === 1) {
+    return { number, at, pid, kind: 'capture', result: { title: goal.title, criteria: goal.criteria } }
+  }
+  if (number === 2) {
+    const input = JSON.stringify(goal.checkpoints[0].result)
+    const result = createHash('sha256').update(input, 'utf8').digest('hex')
+    return { number, at, pid, kind: 'sha256', result }
+  }
+  throw new Error(`目标 ${goal.id} 的检查点数量异常。`)
+}
+
+export class GoalStore {
+  constructor(home) {
+    this.home = home
+    this.file = join(home, 'goals.json')
+    this.goals = loadGoals(this.file)
+  }
+
+  get(id) {
+    return findGoal(this.goals, id)
+  }
+
+  list() {
+    return this.goals.map(goal => ({
+      id: goal.id, title: goal.title, state: goal.state, completedSteps: goal.checkpoints.length,
+      ...(goal.executor === 'code' && { project: goal.project, base: goal.base }),
+      needsAttention: Boolean(goal.archiveTx)
+    }))
+  }
+
+  commit(edit) {
+    const goals = structuredClone(this.goals)
+    const changed = edit(goals)
+    if (!goals.some(goal => goal.state === 'running' || goal.state === 'retry')) {
+      const next = goals.find(goal => goal.state === 'queued')
+      if (next) next.state = next.retryAt > Date.now() ? 'retry' : 'running'
+    }
+
+    // Snapshot replacement adapted from Xucheng Desk (MIT, see LICENSES/xucheng-desk.txt).
+    const schema = goals.some(goal => goal.archive || goal.archiveTx || goal.archiveHistory) ? 4 :
+      goals.some(goal => goal.executor === 'code') ? 3 : goals.some(goal => goal.executor === 'model') ? 2 : 1
+    saveJson(this.file, { schema, goals })
+    this.goals = goals
+    return changed
+  }
+
+  async submit(input) {
+    const title = requiredText(input.title, 3000, '目标')
+    const criteria = requiredText(input.criteria, 8000, '验收条件')
+    const executor = input.executor === undefined ? 'demo' : input.executor
+    const id = randomUUID()
+    if (executor !== 'code' && [input.project, input.testCmd, input.testTimeoutMs].some(value => value !== undefined)) {
+      throw new CommandError('项目和验收命令需要 --executor code。')
+    }
+    let fields
+    if (executor === 'demo') {
+      if ([input.rounds, input.retries, input.workspace, input.expectText].some(value => value !== undefined)) {
+        throw new CommandError('会话、重试与工作区选项需要 --executor model。')
+      }
+      fields = { stepMs: integer(input.stepMs === undefined ? 1000 : input.stepMs, 1, 2147483647, '每步等待时间（毫秒）') }
+    } else if (executor === 'model' || executor === 'code') {
+      if (input.stepMs !== undefined) throw new CommandError('--step-ms 用于演示执行器。')
+      const rounds = integer(input.rounds === undefined ? 100 : input.rounds, 1, 10000, '每会话轮数')
+      const retries = input.retries === 'forever' ? null : integer(input.retries === undefined ? 5 : input.retries, 0, 1000, '额外重试次数')
+      const expectText = input.expectText === undefined ? null : requiredText(input.expectText, 2000, '预期文本')
+      try {
+        const workspace = input.workspace === undefined ? null : realpathSync.native(input.workspace)
+        fields = modelFields(modelConfig(), workspace, rounds, retries, expectText)
+        if (executor === 'code') {
+          if (input.workspace !== undefined || input.expectText !== undefined) throw new Error('代码目标使用 --project 和 --test 设置工作区与验收。')
+          requiredText(input.project, 4000, '项目目录')
+          if (!Array.isArray(input.testCmd) || !input.testCmd.length ||
+              input.testCmd.some(arg => typeof arg !== 'string' || arg.includes('\0')) || !input.testCmd[0].trim()) {
+            throw new Error('代码目标需要 --test JSON参数数组，例如 ["node","check.mjs"]。')
+          }
+          const testTimeoutMs = integer(input.testTimeoutMs ?? 120000, 100, 2147483647, '验收超时毫秒')
+          fields = { ...fields, ...await prepareCodeGoal(input.project, this.home, id), testCmd: input.testCmd, testTimeoutMs, readFiles: [], lastRealTest: null }
+        }
+      } catch (error) { throw new CommandError(error.message) }
+    } else {
+      throw new CommandError('执行器须为 demo、model 或 code。')
+    }
+    return this.commit(goals => {
+      const goal = {
+        id, title, criteria, executor, ...fields,
+        createdAt: new Date().toISOString(), state: 'queued', checkpoints: []
+      }
+      goals.push(goal)
+      return goal
+    })
+  }
+
+  change(id, edit) {
+    return this.commit(goals => {
+      const goal = findGoal(goals, id)
+      edit(goal)
+      return goal
+    })
+  }
+
+  note(id, text) {
+    const value = requiredText(text, 4000, '用户补充')
+    const current = this.get(id)
+    if (current.executor === 'demo' || ['completed', 'archived'].includes(current.state) || current.archiveTx) throw new CommandError('只可补充未完成的模型目标。')
+    return this.change(id, goal => { goal.notes.push({ at: new Date().toISOString(), text: value }) })
+  }
+
+  message(id, text) {
+    const value = requiredText(text, 4000, '消息')
+    const current = this.get(id)
+    if (current.executor === 'demo') throw new CommandError('后台演示不支持对话。')
+    if (current.state === 'archived' || current.archiveTx || current.reviewTx) {
+      throw new CommandError('请先恢复工作树或核对未完成的文件操作。')
+    }
+    const active = ['running', 'retry', 'queued'].includes(current.state)
+    if (!active && current.inFlight) throw new CommandError('上次执行结果尚未确认，请先核对后继续。')
+    // One commit: a follow-up must never be saved without waking the conversation.
+    return this.change(id, goal => {
+      goal.notes.push({ at: new Date().toISOString(), text: value })
+      // Resuming a paused retry by message shares the same budget as resume.
+      if (goal.state === 'blocked') goal.failures = 0
+      if (!active) goal.state = 'queued'
+    })
+  }
+
+  recover() {
+    const unresolved = goal => goal.inFlight && ['running', 'retry', 'queued', 'review'].includes(goal.state)
+    const recovered = structuredClone(this.goals)
+    let changed = false
+    for (const goal of recovered) {
+      changed = recoverCheck(goal) || changed
+      if (!unresolved(goal)) continue
+      changed = true
+      goal.state = 'blocked'
+      goal.errors.push({
+        at: new Date().toISOString(), sessionId: goal.session.id, attemptId: goal.inFlight.id,
+        action: 'interrupted', code: 'UNKNOWN_OUTCOME', message: goal.inFlight.phase === 'check' ?
+          '后台中断时验收结果尚未确认，请先核对现场。' : '后台中断时请求结果未知，请先核对现场。'
+      })
+    }
+    if (changed) this.commit(goals => { goals.splice(0, goals.length, ...recovered) })
+  }
+
+  control(id, action, checked) {
+    const current = this.get(id)
+    if (current.archiveTx) throw new CommandError('请先用 archive-reconcile 核对中断的归档操作。')
+    if (current.state === 'archived') throw new CommandError('目标已归档，请先恢复工作树。')
+    if (current.state === 'completed') throw new CommandError('该目标已完成。')
+    if (current.reviewTx) throw new CommandError('请先用 reconcile 核对中断的文件操作。')
+    const pause = action === 'pause'
+    if (pause && ['paused', 'blocked'].includes(current.state)) return current
+    if (!pause && !['paused', 'blocked', 'review'].includes(current.state)) return current
+    if (!pause && current.inFlight && !checked) {
+      throw new CommandError('上次执行结果尚未确认。请核对后使用 resume 目标ID --checked "核对记录"。')
+    }
+    if (!pause && current.inFlight?.workerPid) {
+      try {
+        process.kill(current.inFlight.workerPid, 0)
+        throw new CommandError('上次验收工作进程仍在退出，请稍后再继续。')
+      } catch (error) { if (error.code !== 'ESRCH') throw error }
+    }
+    if (checked !== undefined && !current.inFlight) throw new CommandError('该目标没有待核对的请求。')
+    return this.change(id, goal => {
+      if (!pause && goal.inFlight) {
+        const note = requiredText(checked, 4000, '核对记录')
+        recoverCheck(goal)
+        if (goal.inFlight.reportError) {
+          goal.errors.push({
+            at: new Date().toISOString(), sessionId: goal.session.id, attemptId: goal.inFlight.id,
+            action: 'interrupted', code: 'CHECK_REPORT_UNAVAILABLE',
+            message: goal.inFlight.reportError + '本次验收结果未知，不能用以往结果代替。'
+          })
+        }
+        acknowledgeUnknown(goal, note)
+      }
+      if (current.state === 'blocked') goal.failures = 0
+      goal.state = pause ? 'paused' : 'queued'
+    })
+  }
+
+  advance(id) {
+    return this.commit(goals => {
+      const goal = findGoal(goals, id)
+      goal.checkpoints.push(nextCheckpoint(goal))
+      if (goal.checkpoints.length === 2) goal.state = 'completed'
+      return goal
+    })
+  }
+}

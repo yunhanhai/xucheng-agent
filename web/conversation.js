@@ -1,0 +1,284 @@
+export const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+export const icon = name => `<svg class="icon" aria-hidden="true"><use href="vendor/lucide.svg#${name}"></use></svg>`
+// Show only enough of each path to distinguish projects with the same folder name.
+export function projectLabels(paths) {
+  const folders = new Map(), counts = new Map(), seen = new Set()
+  for (const path of new Set(paths.filter(Boolean))) {
+    const parts = path.split(/[\\/]/).filter(Boolean)
+    const labels = parts.map((_, i) => parts.slice(-i - 1).join('/'))
+    folders.set(path, labels)
+    const key = labels.at(-1)?.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    for (const name of labels) {
+      const suffix = name.toLowerCase()
+      counts.set(suffix, (counts.get(suffix) || 0) + 1)
+    }
+  }
+  return new Map([...folders].map(([path, labels]) => [path, labels.find(name => counts.get(name.toLowerCase()) === 1) || path]))
+}
+
+// The daemon lists goals in creation order. Number before filtering or reversing the list.
+export function duplicateNumbers(goals) {
+  const groups = new Map(), numbers = new Map()
+  for (const { id, title, project } of goals) {
+    if (!project) continue
+    const key = JSON.stringify([project, title.replace(/[ \t\r\n]+/g, ' ')])
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(id)
+  }
+  for (const ids of groups.values()) {
+    if (ids.length > 1) ids.forEach((id, index) => numbers.set(id, index + 1))
+  }
+  return numbers
+}
+
+export const defaultTest = ['git', 'diff', '--check', 'HEAD']
+export const commandLabel = argv => JSON.stringify(argv) === JSON.stringify(defaultTest) ? '差异格式检查' : argv.join(' ')
+
+// Responses are display-only: never navigate to or fetch embedded model content.
+const markdown = window.markdownit({ html: false, breaks: true }).disable(['image', 'link', 'autolink'])
+const clock = at => new Date(at).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
+const timestamp = at => `<time datetime="${esc(at)}" title="${esc(new Date(at).toLocaleString('zh-CN'))}">${clock(at)}</time>`
+
+function user(text, at) {
+  return `<article class="user-message" aria-label="你"><div class="prose">${esc(text)}</div>${timestamp(at)}</article>`
+}
+
+function operation(name, text, tab, extra = '', checkId = '', file = '') {
+  const body = icon(name) + `<span>${esc(text)}</span>`
+  if (!tab) return `<div class="operation">${body}</div>`
+  const link = `<button type="button" class="operation ${extra}" data-action="tab" data-tab="${tab}" data-check="${esc(checkId)}" title="${file ? '打开文件审查' : '打开验收记录'}">${body}${icon('chevron-right')}</button>`
+  if (!checkId && !file) return link
+  return `<div class="tool-result"><div class="tool-row">${link}
+    <button type="button" class="preview-toggle" data-action="preview" ${file ? `data-path="${esc(file)}"` : `data-check="${esc(checkId)}"`} aria-expanded="false">${file ? '当前差异' : '命令输出'}${icon('chevron-down')}</button></div>
+    <div class="tool-preview" hidden></div></div>`
+}
+
+export function diffLines(text) {
+  return esc(text).split('\n').map(line => `<span class="${line.startsWith('+') ? 'add' : line.startsWith('-') ? 'minus' : line.startsWith('@@') ? 'hunk' : ''}">${line}</span>`).join('')
+}
+
+export function closePreview(toggle) {
+  toggle.setAttribute('aria-expanded', 'false')
+  const box = toggle.closest('.tool-result').querySelector('.tool-preview')
+  box.hidden = true
+  box.replaceChildren()
+}
+
+// The daemon admits one review per project. Skip obsolete selections while a read is in flight.
+const diffReads = new Map()
+export async function readDiff({ id, project }, files, current) {
+  while (diffReads.has(project)) await diffReads.get(project)
+  if (!current()) return
+  const request = window.agent.invoke({ command: 'diff', id, ...(files && { files }) })
+  // Only the caller that started this read should receive its error.
+  diffReads.set(project, request.catch(() => {}))
+  try { return await request }
+  finally { diffReads.delete(project) }
+}
+
+export async function preview(toggle, goal) {
+  if (toggle.getAttribute('aria-expanded') === 'true') return closePreview(toggle)
+  const { path, check } = toggle.dataset
+  const box = toggle.closest('.tool-result').querySelector('.tool-preview')
+  toggle.setAttribute('aria-expanded', 'true')
+  box.hidden = false
+  box.innerHTML = '<p role="status">正在读取…</p>'
+  // Closing, navigating or starting another turn detaches this particular request's placeholder.
+  const pending = box.firstElementChild
+  try {
+    const result = path ? await readDiff(goal, [path], () => pending.isConnected)
+      : await window.agent.invoke({ command: 'check', id: goal.id, checkId: check })
+    if (!pending.isConnected) return
+    if (path) {
+      const start = result.text.indexOf('\n@@')
+      const patch = result.text.slice(start + 1).trimEnd()
+      box.innerHTML = `<p>当前工作树与起始提交的差异${result.truncated ? '（未完整显示）' : ''}</p><pre class="diff" tabindex="0">${diffLines(patch)}</pre>`
+    } else {
+      box.innerHTML = `<p>${esc(result.argv.join(' '))} · 退出码 ${esc(result.exitCode ?? '未返回')}</p><pre class="log" tabindex="0">${esc(result.output || '此命令没有输出。')}</pre>`
+    }
+  } catch (error) {
+    if (!pending.isConnected) return
+    pending.className = 'error-text'
+    pending.textContent = error.message
+  }
+}
+
+function checkLine(g, check) {
+  const status = check.reason === 'cancelled' ? '已中断' : check.passed ? '通过' : `未通过${check.exitCode == null ? '' : ' · 退出码 ' + check.exitCode}`
+  const purpose = check.purpose === 'finish' ? '完成前复验 · ' : ''
+  return operation('square-terminal', `${purpose}${commandLabel(g.testCmd)} · ${status}`, 'checks', check.passed ? 'success' : 'failed', check.id)
+}
+
+function assistant(g, step, index, check) {
+  const { result, at } = step
+  const reads = step.input.code?.contents?.filter(file => file.text !== null && file.path !== 'AGENTS.md').map(file => file.path) || []
+  const actions = []
+  if (reads.length) actions.push(operation('file-text', '读取 ' + reads.join('、')))
+  for (const path of step.editedFiles || []) actions.push(operation('file-pen-line', '编辑 ' + path, 'files', '', '', path))
+  if (check) actions.push(checkLine(g, check))
+  const text = result.answer || result.summary
+  return `<article class="assistant-message" aria-label="续程 Agent">
+    <div class="byline"><img src="icon.png" alt="">续程${timestamp(at)}</div>
+    ${actions.length ? `<div class="operations">${actions.join('')}</div>` : ''}
+    <div class="reply">${markdown.render(text)}</div>
+    ${result.status === 'blocked' && result.next ? `<p class="prose">${esc(result.next)}</p>` : ''}
+    <div class="message-controls"><button type="button" data-action="copy" data-step="${index}" aria-label="复制回复" title="复制回复">${icon('copy')}</button>
+    ${result.evidence || result.answer && result.summary !== result.answer ? `<details data-detail="${index}"><summary>执行详情</summary><p class="prose">${esc([result.answer && result.summary, result.evidence].filter(Boolean).join('\n'))}</p></details>` : ''}</div>
+  </article>`
+}
+
+// The same persisted sequence drives the sidebar and the conversation, including sessions with only errors.
+export function conversationParts(g) {
+  const events = [{ key: 'title', at: g.createdAt, render: () => user(g.title, g.createdAt) }]
+  const last = g.lastRealTest
+  for (const [i, note] of (g.notes || []).entries()) events.push({ key: `note:${i}`, at: note.at, render: () => user(note.text, note.at) })
+  for (const [index, step] of g.checkpoints.entries()) {
+    const check = step.check || (last?.id === step.attemptId ? last : null)
+    events.push({ key: `step:${index}:${check?.id || ''}`, at: step.at, step, sessionId: step.sessionId || step.input?.session?.id,
+      render: () => step.kind === 'model'
+        ? assistant(g, step, index, check)
+        : operation('circle-check', step.kind === 'capture' ? '已记录目标和验收条件' : 'SHA-256：' + step.result) })
+  }
+  const errors = g.errors || []
+  for (const [i, error] of errors.entries()) {
+    const text = error.action === 'reconciled' ? '核对记录：' + error.message : error.message
+    // Older CODE_INTERRUPTED records precede the reconciliation for the same attempt.
+    const sessionId = error.sessionId || (error.code === 'CODE_INTERRUPTED' && (errors[i + 1]?.sessionId || g.inFlight?.sessionId))
+    events.push({ key: `error:${i}`, at: error.at, sessionId, error,
+      render: () => `<div class="event">${timestamp(error.at)}<span>${esc(text)}</span></div>` })
+  }
+  if (last && !g.checkpoints.some(step => step.attemptId === last.id)) {
+    const sessionId = last.id && (last.id === g.inFlight?.id ? g.inFlight.sessionId :
+      errors.find(error => error.attemptId === last.id)?.sessionId)
+    events.push({ key: `check:${last.id || last.finishedAt}`, at: last.finishedAt, sessionId, render: () => checkLine(g, last) })
+  }
+  let activity = ''
+  if (g.verifying) activity = '正在复验'
+  else if (g.state === 'queued') activity = '等待执行'
+  else if (g.state === 'running') activity = g.executor === 'demo' ? '正在执行演示' :
+    g.inFlight?.phase === 'check' ? '正在运行 ' + commandLabel(g.testCmd) :
+    g.inFlight?.phase === 'editing' ? '正在编辑文件' : g.inFlight ? '正在等待模型回复' : '正在准备上下文'
+  events.sort((a, b) => a.at.localeCompare(b.at))
+  const parts = new Map()
+  function partFor(id) {
+    if (!parts.has(id)) parts.set(id, { id, number: parts.size + 1, events: [], replies: 0 })
+    return parts.get(id)
+  }
+  // A follow-up between two sessions leads the next one. A message sent mid-request stays in time order.
+  const pending = []
+  const firstSession = events.find(event => event.sessionId)?.sessionId || g.session?.id || ''
+  let part
+  for (const event of events) {
+    if (event.key === 'title' || event.key.startsWith('note:')) {
+      pending.push(event)
+      continue
+    }
+    part = partFor(event.sessionId || part?.id || firstSession)
+    part.events.push(...pending, event)
+    pending.length = 0
+    if (event.step) {
+      part.replies++
+      part.session = event.step.input?.session
+      part.summary = event.step.result.summary
+    } else if (event.error && !part.summary) {
+      part.summary = event.error.action === 'rotate' ? '服务要求切换会话' : event.error.message
+    }
+  }
+  const current = partFor(g.session?.id || '')
+  current.session = g.session
+  current.events.push(...pending)
+  current.summary ||= activity || '等待接续'
+  if (activity) current.events.push({ key: `activity:${activity}`, render: () => `<div class="activity" role="status">${icon('circle-dot')}${esc(activity)}</div>` })
+  return [...parts.values()]
+}
+
+export function sessionDirectory(goalId, parts) {
+  if (parts.length < 2) return ''
+  const open = !localStorage.getItem('hide-sessions:' + goalId)
+  const links = parts.map(part => {
+    const latest = part === parts.at(-1)
+    const at = part.events[0]?.at
+    const label = '会话 ' + (part.session?.number || part.number)
+    return `<li><button type="button" class="session-link" data-action="jump-session" data-id="${esc(goalId)}"
+      data-session="${esc(part.id)}" ${latest ? 'aria-current="step"' : ''} title="${esc(part.summary)}">
+      <span>${esc(label)}${latest ? '<small>最新</small>' : at ? timestamp(at) : ''}</span>
+      <span class="session-excerpt">${esc(part.summary)}</span></button></li>`
+  })
+  return `<div class="session-directory">
+    <button type="button" class="session-index" data-action="session-index" data-id="${esc(goalId)}" aria-expanded="${open}" aria-controls="session-list">
+      ${icon('chevron-down')}连续会话<span>${parts.length} 段</span>
+    </button><ol id="session-list" ${open ? '' : 'hidden'}>${links.join('')}</ol>
+  </div>`
+}
+
+function renderEvents(log, events) {
+  const keys = new Set(events.map(event => event.key))
+  for (const child of [...log.children]) if (!keys.has(child.dataset.event)) child.remove()
+  // Existing messages keep their relative order, including when a late report precedes the last message.
+  let next = log.firstElementChild
+  for (const event of events) {
+    if (next?.dataset.event === event.key) { next = next.nextElementSibling; continue }
+    const template = document.createElement('template')
+    template.innerHTML = event.render()
+    const node = template.content.firstElementChild
+    node.dataset.event = event.key
+    log.insertBefore(node, next)
+  }
+}
+
+export function expandSession(button, open) {
+  const section = button.closest('.session')
+  button.setAttribute('aria-expanded', String(open))
+  section.querySelector('.session-body').hidden = !open
+  if (open) localStorage.removeItem(section.dataset.preference)
+  else localStorage.setItem(section.dataset.preference, section.dataset.last)
+}
+
+const reasons = {
+  '目标开始': '对话开始', '已达到每会话轮数上限': '上一段达到轮数上限',
+  '服务要求更换会话': '服务要求切换', '用户已核对中断的请求': '中断核对后继续'
+}
+
+export function conversation(log, g, parts) {
+  // Keep the same message nodes, text selection and open reports when the first handoff occurs.
+  for (const part of parts) {
+    let section = log.children[part.number - 1]
+    if (!section) {
+      section = document.createElement('section')
+      section.className = 'session'
+      section.innerHTML = `<h2 hidden><button type="button" class="session-toggle" data-action="toggle-session" aria-controls="part-${part.number}">
+        ${icon('chevron-down')}<span class="session-title"></span><span class="session-reason"></span><span class="session-summary"></span><span class="reply-count"></span>
+      </button></h2><div class="session-body" id="part-${part.number}"></div>`
+      log.append(section)
+    }
+    if (parts.length > 1) {
+      const button = section.querySelector('.session-toggle')
+      const reason = part.session?.reason
+      const end = part.events.findLast(event => event.at)
+      section.dataset.preference = 'fold:' + g.id + ':' + part.id
+      section.dataset.last = end?.key || 'pending'
+      const open = localStorage.getItem(section.dataset.preference) !== section.dataset.last
+      button.parentElement.hidden = false
+      button.dataset.session = part.id
+      button.setAttribute('aria-expanded', String(open))
+      button.querySelector('.session-title').textContent = '会话 ' + (part.session?.number || part.number)
+      button.querySelector('.session-reason').textContent = reasons[reason] || reason || ''
+      button.querySelector('.session-summary').textContent = part.summary
+      button.querySelector('.reply-count').textContent = part.replies + ' 条回复'
+      section.querySelector('.session-body').hidden = !open
+    }
+    renderEvents(section.querySelector('.session-body'), part.events)
+  }
+  const last = g.lastRealTest
+  // A new check changes the label, not the message or its open command output.
+  const checking = g.verifying || g.inFlight?.phase === 'check'
+  const previous = checking && last && (!last.id || last.id !== g.inFlight?.id)
+    ? log.querySelector(`.operation[data-tab="checks"][data-check="${CSS.escape(last.id || '')}"] > span`) : null
+  const marker = log.querySelector('.previous-check')
+  if (marker?.parentElement !== previous) {
+    marker?.remove()
+    previous?.insertAdjacentHTML('afterbegin', '<span class="previous-check">上一次验收（非本次） · </span>')
+  }
+}

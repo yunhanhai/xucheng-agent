@@ -1,0 +1,359 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import test from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { connectionFor, modelConfig } from '../src/chat-completions.mjs'
+import { codexError, directModel } from '../src/magpie.mjs'
+import { disposition, retryAfterAt } from '../src/model-policy.mjs'
+import { fixture, until, waitForExit } from './support.mjs'
+
+import { criteria, progress, reply, problem, service, sampleKey } from './model-support.mjs'
+
+test('Magpie 限定本机单一模型，连接匹配已保存的模型与方式，兼容旧 Chat 存档', () => {
+  const baseUrl = 'http://127.0.0.1:12345/v1', name = 'fixture/test-model'
+  const env = { XUCHENG_MODEL_TRANSPORT: 'magpie', XUCHENG_MODEL_BASE_URL: baseUrl + '/', XUCHENG_MODEL: name }
+  const model = modelConfig(env)
+  assert.deepEqual(model, { baseUrl, name, transport: 'magpie' })
+  assert.equal(directModel(name), true)
+  assert.deepEqual(connectionFor({ model }, env), model)
+  for (const invalid of ['group/example', 'fixture/*', 'fixture/a?', 'fixture/[ab]', 'fixture/a,other/b', 'test-model']) {
+    assert.equal(directModel(invalid), false)
+    assert.throws(() => modelConfig({ ...env, XUCHENG_MODEL: invalid }), /单个/)
+  }
+  assert.throws(() => modelConfig({ ...env, XUCHENG_MODEL_BASE_URL: 'https://example.invalid/v1' }), /本机/)
+  assert.throws(() => connectionFor({ model }, { ...env, XUCHENG_MODEL: 'fixture/other' }), /模型/)
+  const legacy = { baseUrl, name }
+  const chat = { XUCHENG_MODEL_BASE_URL: baseUrl, XUCHENG_MODEL: name, XUCHENG_MODEL_API_KEY: sampleKey }
+  assert.deepEqual(modelConfig(chat), legacy)
+  assert.deepEqual(connectionFor({ model: legacy }, chat), { ...legacy, key: sampleKey })
+  assert.throws(() => connectionFor({ model: legacy }, env), /连接方式/)
+  assert.throws(() => connectionFor({ model }, chat), /连接方式/)
+})
+
+test('Magpie 识别断流、限流、换会话和鉴权或配额错误', () => {
+  const disconnected = codexError({ message: 'stream disconnected before completion: unexpected EOF (502: you can retry your request)' }, sampleKey)
+  assert.equal(disconnected.status, 502)
+  assert.equal(disposition(disconnected), 'retry')
+  const start = Date.now()
+  const limited = codexError({
+    message: 'Too many requests. Retry-After: 4',
+    codexErrorInfo: { responseStreamConnectionFailed: { httpStatusCode: 429 } }
+  }, sampleKey)
+  assert.equal(disposition(limited), 'retry')
+  assert.ok(limited.notBefore >= start + 4000)
+  assert.equal(codexError({ message: 'HTTP 429\nRetry-After: Wed, 21 Oct 2037 07:28:00 GMT' }, sampleKey).notBefore, Date.UTC(2037, 9, 21, 7, 28))
+  assert.equal(disposition(codexError({ codexErrorInfo: 'contextWindowExceeded' }, sampleKey)), 'rotate')
+  const unauthorized = codexError({ message: 'stream disconnected (401): ' + sampleKey }, sampleKey)
+  assert.equal(disposition(unauthorized), 'stop')
+  assert.ok(!unauthorized.message.includes(sampleKey))
+  assert.equal(disposition(codexError({ message: 'HTTP 429 insufficient_quota' }, sampleKey)), 'stop')
+})
+
+test('Magpie 客户端遇到同名 Chat 后台时保留原对话，拒绝发送和继续', async t => {
+  const settings = { XUCHENG_MODEL: 'fixture/test-model', XUCHENG_MODEL_BASE_URL: 'http://127.0.0.1:12345/v1',
+    DEEPSEEK_API_KEY: '', XUCHENG_MODEL_API_KEY: '' }
+  const f = fixture(t, settings)
+  await f.run('start')
+  const env = { ...process.env, ...settings, XUCHENG_AGENT_HOME: f.home, XUCHENG_MODEL_TRANSPORT: 'magpie' }
+  const run = (...args) => execFileSync(process.execPath, [join(import.meta.dirname, '../src/cli.mjs'), ...args],
+    { env, stdio: 'pipe', windowsHide: true, timeout: 10000 })
+  assert.throws(() => run('submit', '新问题', '--executor', 'model', '--criteria', criteria), /Magpie 配置不同/)
+  assert.deepEqual(await f.run('list'), [])
+  const goal = await f.run('submit', '另一个后台的目标', '--executor', 'model', '--criteria', criteria)
+  await until('等待配置密钥', () => f.onDisk(goal.id).state === 'blocked')
+  const before = readFileSync(f.file)
+  assert.throws(() => run('message', goal.id, '继续提问'), /Magpie 配置不同/)
+  assert.throws(() => run('resume', goal.id), /Magpie 配置不同/)
+  assert.deepEqual(readFileSync(f.file), before)
+})
+
+test('原会话遵守 Retry-After，暂停跨后台重启且恢复不偷跑', async t => {
+  const f = await service(t, (res, call, n) => {
+    if (n === 1) reply(res, progress('working', '完成第一轮'))
+    else if (n === 2) problem(res, 429, 'rate_limit', '当前限流', '3')
+    else reply(res, progress('done', '交付摘要', '恢复后完成'))
+  })
+  const goal = await f.submit('限流后接续', '--retries', '1')
+  const retry = await f.state(goal.id, 'retry')
+  assert.equal(retry.failures, 1)
+  assert.equal(retry.checkpoints.length, 1)
+  assert.equal(retry.session.turns, 1)
+  assert.ok(retry.retryAt >= f.requests[1].at + 3000)
+  const held = await f.run('pause', goal.id)
+  await f.stop()
+  const restarted = await f.run('start')
+  assert.deepEqual(await f.run('status', goal.id), held)
+  const resumed = await f.run('resume', goal.id)
+  assert.equal(resumed.retryAt, retry.retryAt)
+  await f.state(goal.id, 'completed')
+  const done = await f.run('status', goal.id)
+  assert.equal(f.requests.length, 3)
+  assert.equal(f.requests[2].messages.length, 4)
+  assert.equal(new Set(f.requests.map(x => x.input.session.id)).size, 1)
+  assert.ok(f.requests[2].at >= retry.retryAt)
+  assert.deepEqual(done.checkpoints.map(step => step.pid), [f.pid, restarted.pid])
+  assert.equal(done.checkpoints[1].result.answer, '恢复后完成')
+  t.diagnostic('429 实际间隔 ' + (f.requests[2].at - f.requests[1].at) + ' ms；原会话 ' + retry.session.id + '；后台 PID ' + f.pid + ' → ' + restarted.pid)
+})
+
+test('限流等待和暂停时追问都沿用原截止时间与剩余重试次数', async t => {
+  const f = await service(t, (res, call, n) => {
+    if (n > 2) return reply(res, progress('done', '多余请求', '超过预算'))
+    problem(res, 429, 'rate_limit', '请求过于频繁', n === 1 ? '4' : '1')
+  })
+  const goal = await f.submit('暂停后追问', '--retries', '1')
+  const waiting = await f.state(goal.id, 'retry')
+  await f.run('message', goal.id, '先列出步骤')
+  await f.run('pause', goal.id)
+  const resumed = await f.run('message', goal.id, '再给一个例子')
+  assert.equal(resumed.retryAt, waiting.retryAt)
+  assert.equal(resumed.failures, waiting.failures)
+  const blocked = await f.state(goal.id, 'blocked')
+  assert.equal(f.requests.length, 2)
+  assert.ok(f.requests[1].at >= waiting.retryAt)
+  assert.equal(f.requests[1].input.session.id, waiting.session.id)
+  assert.deepEqual(f.requests[1].input.notes.map(note => note.text), ['先列出步骤', '再给一个例子'])
+  assert.equal(blocked.failures, 2)
+})
+
+test('按轮数与服务要求分别换会话，读取真实 Git 差异、用户补充与既有进度', async t => {
+  let repo, requireNewSession
+  const f = await service(t, (res, call, n) => {
+    if (n === 1) {
+      writeFileSync(join(repo, 'plan.md'), '第二轮要读取的现场\n')
+      reply(res, progress('working', '已整理第一段'))
+    } else if (n === 2) {
+      requireNewSession = () => problem(res, 400, 'context_length_exceeded', 'Start a new conversation')
+    } else reply(res, progress('done', '按补充完成', '可交付的清单'))
+  })
+  repo = join(f.home, 'project')
+  mkdirSync(repo)
+  const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true })
+  git('init', '--quiet')
+  git('config', '--local', 'core.autocrlf', 'false')
+  writeFileSync(join(repo, 'plan.md'), '既有计划\n')
+  git('add', 'plan.md')
+  const stagedBytes = git('show', ':plan.md')
+  const goal = await f.submit('组织清单', '--rounds', '1', '--workspace', repo, '--expect-text', '清单')
+  await until('新会话的第一条请求已到达模拟服务', () => requireNewSession)
+  writeFileSync(join(repo, '已有记录.txt'), '原有成果，保持原样\n')
+  await f.run('note', goal.id, '请沿用已有记录')
+  requireNewSession()
+  const done = await f.state(goal.id, 'completed')
+  assert.equal(f.requests.length, 3)
+  const [a, b, c] = f.requests.map(x => x.input)
+  assert.equal(new Set([a.session.id, b.session.id, c.session.id]).size, 3)
+  assert.deepEqual([a.session.number, b.session.number, c.session.number], [1, 2, 3])
+  assert.ok(f.requests.every(x => x.messages.length === 2 && x.input.goalId === goal.id))
+  assert.equal(c.title, goal.title)
+  assert.equal(c.criteria, criteria)
+  assert.equal(c.notes.at(-1).text, '请沿用已有记录')
+  assert.equal(c.lastProgress.summary, '已整理第一段')
+  assert.equal(c.recentProgress[0].summary, '已整理第一段')
+  assert.equal(c.next, '继续核对')
+  assert.equal(c.recentErrors.at(-1).code, 'context_length_exceeded')
+  assert.equal(c.lastRealTest, null)
+  assert.equal(c.workspace.path, repo)
+  assert.ok(c.workspace.files.some(x => x.path === '已有记录.txt' && x.status === '??'))
+  assert.notEqual(b.workspace.unstagedSha256, a.workspace.unstagedSha256)
+  assert.equal(c.workspace.stagedSha256, a.workspace.stagedSha256)
+  const patch = git('diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--binary', '--')
+  assert.equal(c.workspace.unstagedSha256, createHash('sha256').update(patch).digest('hex'))
+  assert.deepEqual(git('show', ':plan.md'), stagedBytes)
+  assert.equal(readFileSync(join(repo, '已有记录.txt'), 'utf8'), '原有成果，保持原样\n')
+  assert.equal(done.lastCheck.passed, true)
+  assert.deepEqual(done.checkpoints.map(x => x.sessionId), [a.session.id, c.session.id])
+  t.diagnostic('goal=' + goal.id + ' sessions=' + [a, b, c].map(x => x.session.number) + '；交接核对到 ' + c.workspace.changedCount + ' 个变更路径')
+})
+
+test('零次、有限和持续重试，鉴权与账户配额，文本成果验收', async t => {
+  const counts = new Map()
+  const f = await service(t, (res, { input }) => {
+    const n = (counts.get(input.title) || 0) + 1
+    counts.set(input.title, n)
+    switch (input.title) {
+      case '零次': case '有限':
+        return problem(res, 503, 'unavailable', 'temporarily unavailable')
+      case '鉴权':
+        return problem(res, 401, 'auth', 'token ' + sampleKey)
+      case '账户配额':
+        return problem(res, 429, 'insufficient_quota', 'account quota exhausted')
+      case '持续':
+        if (n <= 2) return problem(res, 503, 'unavailable', 'busy')
+        break
+      case '等待中暂停':
+        if (n === 1) return problem(res, 429, 'rate_limit', 'busy', '2')
+        break
+      case '文本验收':
+        if (n === 1) return reply(res, progress('done', '自报完成', '缺少指定字样'))
+        assert.equal(input.lastTextCheck.passed, false)
+        break
+      case '错误格式':
+        if (n === 1) return reply(res, { invalid: true })
+        assert.equal(input.session.number, 2)
+        break
+    }
+    reply(res, progress('done', '交付', '验收样本通过'))
+  })
+  const pending = await f.submit('等待中暂停', '--retries', 'forever')
+  const waiting = await f.state(pending.id, 'retry')
+  const paused = await f.run('pause', pending.id)
+  for (const [title, budget, expected] of [['零次', '0', 1], ['有限', '1', 2], ['鉴权', 'forever', 1], ['账户配额', 'forever', 1]]) {
+    const goal = await f.submit(title, '--retries', budget)
+    const blocked = await f.state(goal.id, 'blocked')
+    assert.equal(blocked.session.turns, 0)
+    assert.equal(counts.get(title), expected)
+    assert.equal(blocked.errors.length, expected)
+  }
+  assert.ok(!readFileSync(f.file, 'utf8').includes(sampleKey))
+  assert.ok(!readFileSync(join(f.home, 'daemon.log'), 'utf8').includes(sampleKey))
+  const continuous = await f.submit('持续', '--retries', 'forever')
+  assert.equal((await f.state(continuous.id, 'completed')).retries, null)
+  assert.equal(counts.get('持续'), 3)
+  assert.ok(Date.now() > waiting.retryAt)
+  assert.equal(counts.get('等待中暂停'), 1)
+  assert.deepEqual(await f.run('status', pending.id), paused)
+  await f.run('resume', pending.id)
+  assert.equal((await f.state(pending.id, 'completed')).session.id, waiting.session.id)
+  assert.equal(counts.get('等待中暂停'), 2)
+  const literal = await f.submit('文本验收', '--expect-text', '样本通过')
+  const verified = await f.state(literal.id, 'completed')
+  assert.equal(counts.get('文本验收'), 2)
+  assert.equal(verified.checkpoints.length, 2)
+  assert.equal(verified.lastCheck.passed, true)
+  assert.equal(verified.errors[0].code, 'INVALID_PROGRESS')
+  const invalid = await f.submit('错误格式', '--rounds', '1')
+  assert.equal((await f.state(invalid.id, 'completed')).session.number, 2)
+})
+
+test('模型请求发出后强杀，重启核对未知结果，迟到的响应不能覆盖暂停', async t => {
+  let heldResponse
+  const f = await service(t, (res, call, n) => {
+    if (n < 3) heldResponse = res
+    else reply(res, progress('done', '接续完成', '已核对两次中断'))
+  })
+  const goal = await f.submit('核对请求')
+  await until('首次请求已发出', () => f.requests.length === 1)
+  const attempt = f.onDisk(goal.id).inFlight.id
+  process.kill(f.pid, 'SIGKILL')
+  await waitForExit(f.pid)
+  await f.run('start')
+  const blocked = await f.run('status', goal.id)
+  assert.equal(blocked.state, 'blocked')
+  assert.equal(blocked.inFlight.id, attempt)
+  assert.equal(blocked.errors.at(-1).code, 'UNKNOWN_OUTCOME')
+  await assert.rejects(f.run('resume', goal.id), { code: 1, stderr: /核对/ })
+  assert.equal(f.requests.length, 1)
+  await f.run('resume', goal.id, '--checked', '已查收，无可交付结果，可以重试')
+  await until('第二次请求已发出', () => f.requests.length === 2)
+  const paused = await f.run('pause', goal.id)
+  reply(heldResponse, progress('done', '迟到的结果', '不得入库'))
+  await sleep(100)
+  assert.deepEqual(await f.run('status', goal.id), paused)
+  await f.run('resume', goal.id, '--checked', '已核对取消的请求，可以继续')
+  const done = await f.state(goal.id, 'completed')
+  assert.equal(f.requests.length, 3)
+  assert.equal(done.checkpoints.length, 1)
+  assert.equal(done.errors.filter(e => e.action === 'reconciled').length, 2)
+  assert.equal(f.requests[2].input.recentErrors.at(-1).message, '已核对取消的请求，可以继续')
+  assert.equal(new Set(f.requests.map(x => x.input.session.id)).size, 3)
+})
+
+test('请求期间收到用户补充必须再核对，人工继续也遵守会话轮数上限', async t => {
+  let release
+  const f = await service(t, (res, call, n) => {
+    if (n === 1) release = () => reply(res, progress('done', '旧版成果', '未收到补充'))
+    else if (n === 2) reply(res, progress('blocked', '需用户确认格式'))
+    else reply(res, progress('done', '用户已确认', '交付新成果'))
+  })
+  const goal = await f.submit('补充与接续', '--rounds', '1')
+  await until('第一轮等待返回', () => release)
+  await f.run('note', goal.id, '追加一条验收要求')
+  release()
+  const waiting = await f.state(goal.id, 'blocked')
+  assert.equal(waiting.checkpoints.length, 2)
+  assert.equal(f.requests[1].input.notes[0].text, '追加一条验收要求')
+  await f.run('note', goal.id, '格式已核对')
+  await f.run('resume', goal.id)
+  const result = await f.state(goal.id, 'completed')
+  assert.deepEqual(f.requests.map(x => x.input.session.number), [1, 2, 3])
+  assert.equal(f.requests[2].input.notes.at(-1).text, '格式已核对')
+  assert.equal(result.checkpoints.at(-1).result.answer, '交付新成果')
+})
+
+test('对话追问原子唤醒，重启保留旧回复，进行中消息不会丢失或并发重放', async t => {
+  let release
+  const f = await service(t, (res, call, n) => {
+    if (n === 2) release = () => reply(res, progress('done', '第二轮', '补充前的回答'))
+    else reply(res, progress('done', '已回答', n === 1 ? '第一条回答' : '已结合两条追问'))
+  })
+  const goal = await f.submit('原始问题')
+  const first = await f.state(goal.id, 'completed')
+  await f.stop(); await f.run('start')
+  await assert.rejects(f.run('message', goal.id, '  '), { code: 1, stderr: /消息/ })
+  assert.deepEqual(await f.run('status', goal.id), first)
+  await f.run('message', goal.id, '请进一步解释')
+  await until('第二轮请求', () => release)
+  assert.equal(f.requests[1].input.lastProgress.answer, '第一条回答')
+  assert.equal(f.requests[1].input.notes[0].text, '请进一步解释')
+  await f.run('message', goal.id, '再给一个例子')
+  assert.equal(f.requests.length, 2)
+  release()
+  const done = await f.state(goal.id, 'completed')
+  assert.equal(f.requests.length, 3)
+  assert.deepEqual(done.notes.map(n => n.text), ['请进一步解释', '再给一个例子'])
+  assert.deepEqual(f.requests[2].input.notes, done.notes)
+  assert.deepEqual(done.checkpoints.map(s => s.result.answer), ['第一条回答', '补充前的回答', '已结合两条追问'])
+  const demo = await f.run('submit', '演示', '--criteria', '检查', '--step-ms', '10')
+  await assert.rejects(f.run('message', demo.id, '不能追问'), { code: 1, stderr: /演示/ })
+})
+
+test('模型重复报告相同进展时耗用重试预算，只保留一条有效检查点', async t => {
+  const f = await service(t, (res, call, n) => {
+    if (n > 3) return reply(res, progress('blocked', '测试端点已收到多余请求'))
+    reply(res, progress('working', '相同的累计进展'))
+  })
+  const goal = await f.submit('识别停滞', '--retries', '1')
+  const blocked = await f.state(goal.id, 'blocked')
+  assert.equal(f.requests.length, 3)
+  assert.equal(blocked.checkpoints.length, 1)
+  assert.deepEqual(blocked.errors.map(e => e.code), ['NO_PROGRESS', 'NO_PROGRESS'])
+  assert.equal(blocked.session.turns, 3)
+})
+
+test('兼容旧版演示目标，无密钥与错误预算保留可恢复状态', async t => {
+  const f = fixture(t, { XUCHENG_MODEL_API_KEY: '', DEEPSEEK_API_KEY: '', XUCHENG_MODEL_BASE_URL: 'http://127.0.0.1:1' })
+  const old = {
+    id: 'legacy-m1', title: '既有目标', criteria: '保留原检查点', executor: 'demo', createdAt: '2026-12-10T00:00:00Z',
+    stepMs: 1000, state: 'paused', checkpoints: [{ number: 1, at: '2026-12-10T00:00:01Z', pid: 123, kind: 'capture', result: { title: '既有目标', criteria: '保留原检查点' } }]
+  }
+  writeFileSync(f.file, JSON.stringify({ schema: 1, goals: [old] }))
+  await f.run('start')
+  await assert.rejects(f.run('submit', '无效', '--criteria', criteria, '--executor', 'model', '--retries', 'abc'), { code: 1 })
+  await assert.rejects(f.run('submit', '无效', '--criteria', criteria, '--rounds', '3'), { code: 1 })
+  const goal = await f.run('submit', '无密钥', '--criteria', criteria, '--executor', 'model')
+  await until('无密钥阻止请求', () => f.onDisk(goal.id).state === 'blocked')
+  const blocked = await f.run('status', goal.id)
+  assert.match(blocked.errors.at(-1).message, /密钥/)
+  assert.equal(blocked.rounds, 100)
+  assert.equal(blocked.inFlight, null)
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 2)
+  assert.deepEqual(await f.run('status', old.id), old)
+  await f.stop()
+  await f.run('start')
+  assert.deepEqual(await f.run('status', old.id), old)
+})
+
+test('Retry-After 支持 HTTP 日期；停止类与明确会话错误优先于限流', () => {
+  const now = Date.UTC(2026, 11, 12, 8)
+  assert.equal(retryAfterAt(new Date(now + 7000).toUTCString(), now), now + 7000)
+  assert.equal(retryAfterAt('0.25', now), now + 250)
+  assert.equal(retryAfterAt('invalid', now), 0)
+  assert.equal(disposition({ status: 429, message: 'Please start a new conversation' }), 'rotate')
+  assert.equal(disposition({ status: 429, type: 'insufficient_quota', message: 'new session' }), 'stop')
+  assert.equal(disposition({ status: 501 }), 'stop')
+  assert.equal(disposition({ code: 'TRANSPORT' }), 'retry')
+})

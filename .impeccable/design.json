@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-12T08:00:00.000Z",
+  "title": "Design System: 续程 Agent",
+  "extensions": {
+    "shadows": [{ "name": "dialog", "value": "0 20px 64px #00000040", "purpose": "创建、设置和核对表单的层次" }],
+    "breakpoints": [{ "name": "compact", "value": "1080px" }, { "name": "narrow", "value": "900px" }, { "name": "stack", "value": "680px" }]
+  },
+  "components": [],
+  "narrative": {
+    "overview": "以对话输入、连续追问与完整回复为主，保留蓝青侧栏，文件审查与验收在同一对话中切换。",
+    "rules": [{ "name": "状态可核对", "body": "状态同时使用中文文字；等待审查与已完成分开呈现。", "section": "components" }],
+    "dos": ["保持原生键盘操作和可见焦点", "长路径与正文适应窄窗口"],
+    "donts": ["不要把模拟模型结果写成线上质量证明", "不要由关闭窗口停止后台"]
+  }
+}
