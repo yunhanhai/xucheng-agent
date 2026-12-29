@@ -5,7 +5,7 @@ import { git, regularPath, validPath } from './code-workspace.mjs'
 export const reviewInstructions = '你正在新会话里做独立的只读代码复核。依据首问、用户补充、验收要求、实际代码与命令报告自行判断。' +
   'quality.changes 是相对起点的 Git 差异。references 是可能受影响的调用、导出和测试位置。' +
   '有 plan 时逐项核对 tasks.description 和当前修订，execution 是后台采集的编辑路径与命令结果，报告 ID 对应实际执行。' +
-  '先检查实现、调用方、缺失的测试和已有测试是否被削弱。truncated 或 referencesTruncated 表示预览不全，请按需补查。每次 working 都要用 search 或 readFiles。' +
+  '先检查实现、调用方、缺失的测试和已有测试是否被削弱。truncated 或 referencesTruncated 表示预览不全，请按需补查。每次 working 都要用 search、readFiles 或 readChecks。' +
   '禁止编辑、运行命令或重新规划。主动构造有区分力的边界输入，独立推导期望，按代码核对实际行为。' +
   '考虑空值、临界值、顺序、重复、整数中间结果溢出、失败恢复和兼容性中与需求有关的情形。复审需重新检验 quality.issue。' +
   'quality.failedTest 是退回修复后实际失败的验收记录。核对其输出、原反例、相关测试和重新验收结果。若 missingFiles 非空，请查证缺失用例有无等效覆盖。缺少失败记录时说明验证范围。' +
@@ -59,8 +59,8 @@ export function readVerdict(raw, progress, changedFiles, goal, handoff) {
   if (data.edits?.length || data.runTest || data.runCommand != null || data.tasks != null) {
     throw new Error('独立复核只允许读取和检索。发现问题请用 revise 交给修复会话。')
   }
-  if (progress.status === 'working' && !data.readFiles?.length && data.search == null) {
-    throw new Error('复核期间请用 readFiles 或 search 补查代码，确认结论后提交复核报告。')
+  if (progress.status === 'working' && !data.readFiles?.length && !data.readChecks?.length && data.search == null) {
+    throw new Error('复核期间请用 readFiles、readChecks 或 search 补查证据，确认结论后提交复核报告。')
   }
   if (progress.status !== 'done') return
   const { verdict, paths, scenario, expected, actual, impact } = data.review || {}

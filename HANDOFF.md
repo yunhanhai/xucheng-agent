@@ -4,6 +4,9 @@
 
 ## 当前已完成
 
+- **0.3.5 模型主动读取历史命令报告。** 后续子任务、主会话和独立复核可用 `working` 与 `readChecks` 请求每轮最多 4 份不同报告，下一轮在 `code.checks` 收到真实输出、结果和诊断或逐份错误。`src/check-history.mjs` 复用 CLI 校验并绑定早期自动验收的检查点结果，`src/code-files.mjs` 读取报告，`src/context.mjs` 在小预算下分配正文空间、保留尾部及省略标记。`src/model-run.mjs`、`src/daemon.mjs` 和 `src/goals.mjs` 管理换段、中断恢复、重复进度与格式 8。兼容格式 1 至 7，角色切换清理待取请求。[使用说明](README.md)
+- 桌面 `web/conversation.js` 在执行详情显示该轮收到的历史报告及读取错误，沿用按 ID 打开全文和内联预览。`src/daemon.mjs` 只投影有界摘要与省略状态。新增回归覆盖伪改结果、小预算、跨段、暂停重启、坏报告恢复、角色切换、原文复核及窄屏入口。
+
 - **GitHub 与 Gitee 均为公开仓库（2026-12-30）。** GitHub 已从私有改为公开，Gitee 已创建同名公开仓库并同步源码。默认分支均为 `main`，匿名接口核对两边均可读取，实际远端提交与本地一致。本机新增 `gitee` remote，GitHub 的 `origin` 继续用于主工作树。项目源码和许可公开，运行目录通过现有 Git 忽略规则管理。[GitHub](https://github.com/yunhanhai/xucheng-agent) · [Gitee](https://gitee.com/yunhanhai/xucheng-agent)
 
 - **0.3.4 完整任务要求与执行记录交接。** 参考用户指定的 Pirten Orchestrator 公开设计。`src/plan.mjs` 按任务 ID、修订和完成时点派生执行记录，后续子任务、汇总与独立复核都收到完整要求。`src/context.mjs` 小预算时精简作者成果，保留任务要求、实际报告与已读源码。沿用格式 1 至 7 的存档，从已有检查点重建信息。[使用说明](README.md)
@@ -84,6 +87,33 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.5 跨段读取历史报告（2026-12-30）
+
+**复现与专项验收**
+
+- 修改前 `history-before.log` 的 3 项专项有 2 项失败，早期验收的伪改结果被接受，1536 token 预算中的历史报告未压缩。18 轮两任务流程在第 14 轮缺少 `code.checks`，原版端到端复现失败。[首次专项](artifacts/history-before.log) · [首次两任务流程](artifacts/history-review-before.log)
+- `node --test --test-concurrency=1 test/check-history.test.mjs test/context.test.mjs` **18/18 通过**。读取历史自动验收绑定检查点中的结果，模型视图剔除磁盘 `workspaceHash`。两份长报告在小预算内保留失败与成功尾部、原文和诊断，损坏报告错误保留。[专项通过](artifacts/history-core.log)
+- `node --test --test-concurrency=1 --test-name-pattern='两项代码任务跨多段|历史报告|复核拒绝' test/quality-review.test.mjs` **6/6 通过**。18 轮两任务流程核对模型、磁盘与 CLI 的历史报告。7 类无效参数在写文件和命令前阻断。坏 JSON、跨目标和缺失逐份隔离，修复报告后相同请求可推进。待取请求跨轮数上限、暂停及重启保留，`resume --checked` 后新段继续复核，格式 8 保存历史输入。报告读取后仍须实读变更原文才能通过大差异复核。[专项通过](artifacts/history-review-after.log)
+
+**本机持续编码演练**
+
+- `. .\scripts\project-env.ps1` 后运行 `node scratch/history-case.mjs`。目标 `569587f4-d9de-497f-8e56-326563e4c604` 完成 19 轮、20 次实际请求、12 段，每段上限 2 轮。第二项编码和独立复核各主动读取首任务的失败验收与成功构建报告，三次送达内容均与磁盘及 CLI 一致。第 19 次请求等答时暂停并停后台，核对工作树和四份报告后重启，以 `resume --checked` 恢复，第 20 次请求重新收到两份报告，完成独立复核。历史读取保持最近命令和验收正确，`finish` 后五份报告退出码为 1、0、0、0、0。独立验算 12 组、36 项通过，原项目干净。模型与复核答复由本机模拟，CLI、后台、Git、Node 命令及报告实际执行。[源码演练](artifacts/history-case-dev.json) · [日志](artifacts/history-case-dev.log)
+
+**桌面与交付验证**
+
+- `npm.cmd run test:desktop` 源码版完整 Electron 回归通过，54 次本机模拟请求。任务证据场景按 ID 打开早期失败与成功报告，逐份显示读取错误，独立复核跨 2 轮上限接续。刷新、390px 窄屏和重开后详情保留，摘要含报告信息。[源码桌面](artifacts/history-desktop-dev.log)
+- `npm.cmd test` **123/123 通过**，包含历史报告、旧数据、轮数守护、独立复核、文件和工具命令回归。本轮新增测试先复现再验证，产品代码只增加历史报告读取与对应持久化、上下文和桌面展示。[完整回归](artifacts/history-full.log)
+- `npm.cmd run dist:win` 生成 Windows 0.3.5 便携目录、Windows ZIP、源码 ZIP 及 SHA-256。解压后逐文件比对 **2,057 个文件一致**。`node scripts/check-desktop.mjs '<解压目录>\Xucheng Agent.exe'` 完整回归通过，54 次模拟请求，覆盖最终新增的历史报告内联输出与错误链接。[打包](artifacts/history-build.log) · [解压比对](artifacts/history-copy.json) · [包版桌面](artifacts/history-desktop-win.log)
+- `node scratch/history-case.mjs '<解压目录>'` 使用包内 Node 和 CLI，再做 19 轮、20 次请求、12 段的持续编码演练。目标 `2297eb02-3b86-4348-bfc4-c2185d5c751e` 完成，两次主动读取与三次报告送达均与原件一致，暂停重启后继续复核。独立验算 12 组、36 项通过，五份报告退出码为 1、0、0、0、0。[包版演练](artifacts/history-case-win.json) · [日志](artifacts/history-case-win.log)
+- `node scratch/history-view.mjs` 及附加解压目录的包版回看均通过。19 条回复逐字匹配，12 段含仅有暂停错误的一段，两项完整要求和第 14、19 个检查点的历史报告正确展示。按 ID 读取、内联及全文、宽屏与 390px、重开详情、关窗重连均通过。存档与五份报告字节一致，两边新增模型请求为 0，各有六张截图。[源码回看](artifacts/history-view-dev.json) · [包版回看](artifacts/history-view-win.json) · [包版历史读取](artifacts/history-views/win-history-review.png) · [390px](artifacts/history-views/win-history-narrow.png)
+- 包内 `GoalStore` 只读加载八个历史与当前示例目录、十个目标，格式 3、5、6、7、8 的目标及任务派生结果与原记录一致。`& .\scratch\check-history-start.ps1` 实际打开 [19 轮交接演练](artifacts/Open-History-0.3.5.cmd)，核对便携窗口、模型、包内后台、19 轮与 12 段。关闭窗口后重连成功，存档一致，本次后台已停止。[兼容验证](artifacts/history-legacy.json) · [启动验证](artifacts/history-launch.json)
+- `& .\artifacts\verify-0.3.5.ps1 -SyncDocs` 同步最终交接及依赖版本说明到便携目录和两个 ZIP，重新计算校验值，再按源文件与发行清单核对。最终执行结果记录在 `artifacts/history-release.json`。Windows 便携包为未签名预览版。
+- 核对解压副本与便携目录 2,057 个文件、运行进程、Git 工作树和可执行路径引用后，标记 `scratch/portable-check-0.3.5_可删除+2026-12-30`。本轮仅标记该普通校验副本，原编码工程、工作树、模型尝试和存档保留。回看入口使用 `artifacts/Xucheng-Agent-0.3.5-win-x64` 便携目录。[清理标记核对](artifacts/history-cleanup.json)
+
+**真实模型验证状态**
+
+- 北京时间 2026-12-30 02:47 重新核对指定供应商、地址和完整模型 ID。Magpie 列表有 38 个模型，指定 `xingchiapi/gpt-6.3-astra` 未列出，供应商 `xingchiapi-测试` 与 `api.xingchiapi.com` 配置匹配。仍通过正常 CLI、Magpie 适配器和官方 Codex 实际派发，首次及两次自动重试均返回 **HTTP 502**，错误为向 `https://api.xingchiapi.com/v1/responses` 发送请求时 `EOF`。三份原生 rollout 已创建，后台保存 3 次请求、0 次答复，目标 `b599b6c9-8658-4a85-8f75-0cff8d5e630b` 处于 `coding / blocked`，没有编辑、检查点或命令报告。原项目干净，独立验算仍有八组偏差。已停止本次后台并保留现场。真实模型的编码、历史读取和独立复核仍待指定服务恢复后验证。[真实尝试](artifacts/history-real.json) · [日志](artifacts/history-real.log) · [指定模型列表核对](artifacts/history-provider-final.json)
 
 ### 0.3.4 参考 Pirten Orchestrator 改善任务交接（2026-12-30）
 
@@ -807,7 +837,7 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 
 ## 下一步可直接执行
 
-0.3.4 接手时核对 `git status -sb`、版本、当前提交及本节实际验证。完整任务要求和命令记录由已有检查点派生，可用 `node scratch/orchestrator-case.mjs` 重做本机编码演练。真实模型测试仍限指定的 Magpie 测试线路，恢复后从新版桌面创建多任务目标，核对第二项完成后第一项约定和报告的传递、主会话汇总与独立复核，并与实际代码及验算对照。
+0.3.5 接手时核对 `git status -sb`、版本、当前提交、GitHub 与 Gitee 的 `main` 和本节实际验证。可用 `node scratch/history-case.mjs` 重做本机编码演练，包版附加便携目录。`node scratch/history-view.mjs` 回看已保存的报告，`artifacts/Open-History-0.3.5.cmd` 打开包版演练。最终文件及 SHA 可用 `& .\artifacts\verify-0.3.5.ps1` 复查。真实模型测试仍限指定 Magpie 线路，当前明确阻塞为上游 502／EOF。服务恢复后用 `node scratch/history-real.mjs` 在隔离工程重新做真实调用，核对原生轮次、按 ID 读取、跨段继续、局部修改及复核，结果与独立验算对照。原有模拟和真实现场继续保留。
 
 0.3.3 的真实复核实测须等指定供应商重新列出模型。恢复时先检查唯一模型及网关范围。在 `scratch/` 另建隔离工程，沿用 `scratch/engineering-032` 的起点、锁文件、验算器。通过新版桌面新建编程对话，选择项目、`npm test`、按锁安装、构建、每段 2 轮并启用独立复核。先观察模型能否自主发现大整数边界和受影响调用方，逐条核对 Magpie 请求及原生线程回执。检查退回后是否补测、局部修复、复审并复验。将结果与独立验算器对照。原有对话使用原设置，保留样例和记录。
 

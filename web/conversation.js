@@ -184,6 +184,13 @@ function assistant(g, step, index, check) {
     details.push(`Codex 线程（${mode}） ${native.threadId}`, `原生轮次 ${native.turnId}`)
     if (native.rebuildReason) details.push(native.rebuildReason)
   }
+  const history = (step.input.code?.checks || []).map(report => {
+    const status = report.reason === 'cancelled' ? '已中断' : report.passed ? '通过' : `未通过${report.exitCode == null ? '' : ' · 退出码 ' + report.exitCode}`
+    const purpose = report.purpose === 'tool' ? '工具命令' : report.purpose === 'finish' ? '完成前复验' : '验收'
+    const label = report.error ? `历史报告 ${report.id.slice(0, 8)} · 读取失败 · ${report.error}`
+      : `读取历史报告 ${report.id.slice(0, 8)} · ${purpose} · ${commandLabel(report.argv || g.testCmd)} · ${status}${report.outputTruncated ? '（本轮输出有省略）' : ''}`
+    return operation('file-text', label, 'checks', 'history-report', report.id)
+  }).join('')
   return `<article class="assistant-message" aria-label="续程 Agent" ${progress ? 'data-progress' : ''}>
     <div class="byline"><img src="icon.png" alt="">续程${timestamp(at)}${round}</div>
     ${actions.length ? `<div class="operations">${actions.join('')}</div>` : ''}
@@ -191,7 +198,7 @@ function assistant(g, step, index, check) {
     ${text === step.review?.impact ? '' : `<div class="reply">${markdown.render(text)}</div>`}
     ${result.status === 'blocked' && result.next ? `<p class="prose">${esc(result.next)}</p>` : ''}
     <div class="message-controls"><button type="button" data-action="copy" data-step="${index}" aria-label="复制回复" title="复制回复">${icon('copy')}</button>
-    ${details.length ? `<details data-detail="${index}"><summary>执行详情</summary><p class="prose">${esc(details.join('\n'))}</p></details>` : ''}</div>
+    ${details.length || history ? `<details data-detail="${index}"><summary>执行详情</summary>${details.length ? `<p class="prose">${esc(details.join('\n'))}</p>` : ''}${history ? `<div class="operations">${history}</div>` : ''}</details>` : ''}</div>
   </article>`
 }
 

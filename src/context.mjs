@@ -71,11 +71,16 @@ export function fitContext(messages, limit, taskSummaries = []) {
   }
 
   // Keep report IDs, outcomes and source locations ahead of long command transcripts.
-  const reports = [input.lastCommand, input.lastRealTest].filter(Boolean)
+  const requested = (input.code?.checks || []).filter(report => report.output)
+  const recent = [input.lastCommand, input.lastRealTest].filter(Boolean)
     .sort((a, b) => Date.parse(b.finishedAt) - Date.parse(a.finishedAt))
-  if (input.quality?.failedTest) reports.push(input.quality.failedTest)
+  if (input.quality?.failedTest) recent.push(input.quality.failedTest)
+  const reports = [...requested, ...recent]
   const outputs = reports.map(report => report.output)
+  const truncation = requested.map(report => report.outputTruncated)
   for (const report of reports) if (report.output) report.output = ''
+  // Reserve the marker before restoring requested transcripts within the remaining budget.
+  for (const report of requested) report.outputTruncated = true
   tokens = measure()
   const changes = input.quality?.changes
   // Keep locations and the beginning of the patch. The reviewer can request individual files.
@@ -96,7 +101,7 @@ export function fitContext(messages, limit, taskSummaries = []) {
       tokens = measure()
     }
   }
-  for (const report of reports.toReversed()) {
+  for (const report of recent.toReversed()) {
     while (tokens > limit && report.diagnostics?.length > 1) {
       report.diagnostics.length = Math.floor(report.diagnostics.length / 2)
       tokens = measure()
@@ -108,12 +113,18 @@ export function fitContext(messages, limit, taskSummaries = []) {
   }
   for (const [index, report] of reports.entries()) {
     if (!outputs[index]) continue
-    const remaining = (limit - tokens) * 3
+    // Share space between the requested reports, then fill with the latest command outputs.
+    const share = index < requested.length ? requested.length - index : 1
+    const remaining = Math.floor((limit - tokens) * 3 / share)
     report.output = outputs[index]
     // Measure escaped text exactly as sent, including newlines and quotes in command output.
     while (Buffer.byteLength(JSON.stringify(report.output)) - 2 > remaining) {
       const keep = Math.floor(report.output.length / 2)
       report.output = keep > 1 ? '…' + report.output.slice(-keep).toWellFormed() : ''
+    }
+    if (index < requested.length && report.output === outputs[index]) {
+      if (truncation[index] === undefined) delete report.outputTruncated
+      else report.outputTruncated = truncation[index]
     }
     tokens = measure()
   }

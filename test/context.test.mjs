@@ -127,6 +127,69 @@ test('复审交接在小预算下压缩差异和引用，区分已通过报告�
   assert.deepEqual(messages, [system, handoff(input)])
 })
 
+test('历史报告小预算优先保留请求的失败与成功尾部，标明省略并保留源码和报告依据', () => {
+  const diagnostic = { path: 'src/checkout.ts', line: 5, column: 9, severity: 'error', code: 'TS2322', message: '应使用整数' }
+  const checks = [
+    { id: '7c7a2ab2-69fd-4f59-8749-6fd0acbff651', purpose: 'tool', argv: ['npm', 'run', 'build'],
+      passed: false, exitCode: 2, reason: null, diagnostics: [diagnostic],
+      output: '编译过程🧪\n'.repeat(1600) + 'TS2322 expected number at src/checkout.ts:5:9' },
+    { id: 'a7a8afaf-f9b9-4b69-8175-f8a6c2e35e16', purpose: 'model', argv: ['node', 'shipping.test.mjs'],
+      passed: true, exitCode: 0, reason: null,
+      output: '用例输出🧪 "结果"\n'.repeat(1600) + 'shipping boundary passed: 800 cents' }
+  ]
+  const input = {
+    title: '核对早期构建和边界报告', criteria: '按实际输出检查修复', notes: [{ text: '保留结算接口' }],
+    code: { files: ['src/checkout.ts', 'shipping.test.mjs'], totalFiles: 2,
+      contents: [{ path: 'src/checkout.ts', sha256: 'f'.repeat(64), text: 'export const total = grams => 100 + shippingCents(grams)\n' }], checks },
+    lastRealTest: { id: 'b155cf3b-54f3-4729-9f12-47776ee041d4', purpose: 'model', argv: ['node', 'check.mjs'],
+      passed: true, exitCode: 0, reason: null, output: '最新整体验收\n'.repeat(3000), finishedAt: '2026-12-30T00:00:00Z' }
+  }
+  const messages = [system, handoff(input)]
+  const before = structuredClone(messages)
+  const packed = fitContext(messages, 1536)
+  const sent = JSON.parse(packed.messages.at(-1).content)
+  assert.ok(packed.tokens <= 1536)
+  assert.equal(packed.tokens, estimateTokens(packed.messages))
+  for (const key of ['title', 'criteria', 'notes']) assert.deepEqual(sent[key], input[key])
+  assert.deepEqual(sent.code.contents, input.code.contents)
+  assert.equal(sent.code.checks.length, checks.length)
+  for (const [index, expected] of checks.entries()) {
+    const actual = sent.code.checks[index]
+    for (const key of ['id', 'purpose', 'argv', 'passed', 'exitCode', 'reason', 'diagnostics']) assert.deepEqual(actual[key], expected[key])
+    assert.equal(actual.outputTruncated, true)
+    assert.ok(actual.output.length < expected.output.length && actual.output.isWellFormed())
+  }
+  assert.ok(sent.code.checks[0].output.endsWith('TS2322 expected number at src/checkout.ts:5:9'))
+  assert.ok(sent.code.checks[1].output.endsWith('shipping boundary passed: 800 cents'))
+  assert.equal(sent.lastRealTest.id, input.lastRealTest.id)
+  assert.equal(sent.lastRealTest.passed, true)
+  assert.ok(sent.lastRealTest.output.length < input.lastRealTest.output.length)
+  assert.deepEqual(messages, before)
+})
+
+test('损坏历史报告的读取错误在压缩后可查，其他验收信息与原始消息保留', () => {
+  const error = { id: 'edc1e87f-e9aa-4dbe-b16b-a19f554e4532', error: '命令报告 JSON 已损坏，请核对文件。' }
+  const input = {
+    title: '核对损坏的旧报告', notes: [{ text: '继续核对当前实现' }],
+    code: { contents: [{ path: 'cart.mjs', sha256: 'c'.repeat(64), text: 'export const total = (price, count) => price * count\n' }], checks: [error] },
+    lastRealTest: { id: '6338b161-ea9a-450b-b117-c6d6b6eb7379', purpose: 'model', argv: ['node', 'check.mjs'],
+      passed: true, exitCode: 0, reason: null, output: '当前用例通过\n'.repeat(2000), finishedAt: '2026-12-30T00:00:00Z' }
+  }
+  const messages = [system, handoff(input)]
+  const before = structuredClone(messages)
+  const packed = fitContext(messages, 768)
+  const sent = JSON.parse(packed.messages.at(-1).content)
+  assert.ok(packed.tokens <= 768)
+  assert.equal(packed.tokens, estimateTokens(packed.messages))
+  assert.deepEqual(sent.code.checks, [error])
+  assert.deepEqual(sent.code.contents, input.code.contents)
+  assert.deepEqual(sent.notes, input.notes)
+  assert.equal(sent.lastRealTest.id, input.lastRealTest.id)
+  assert.equal(sent.lastRealTest.passed, true)
+  assert.equal(sent.lastRealTest.exitCode, 0)
+  assert.deepEqual(messages, before)
+})
+
 test('子任务交接小预算先精简作者成果，保留完整任务约定、源码和真实报告位置', () => {
   const build = { id: 'e5c2b3fd-74ce-4ec3-a341-9d9252bea201', step: 4, passed: false, exitCode: 2,
     reason: null, purpose: 'tool', argv: ['npm', 'run', 'build'] }

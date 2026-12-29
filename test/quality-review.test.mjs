@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { digest } from '../src/code-workspace.mjs'
+import { GoalStore } from '../src/goals.mjs'
 import { acknowledgeUnknown } from '../src/model-run.mjs'
 import { progress, reply, service } from './model-support.mjs'
 import { until, waitForExit } from './support.mjs'
@@ -165,7 +167,7 @@ test('规划目标的首次复核退回修复子任务，再汇总和复核通�
   assert.equal(readFileSync(join(f.repo, 'shipping.mjs'), 'utf8'), fixed)
 })
 
-test('两项代码任务跨多段后保留各自验收与完整要求，汇总和独立复核可核对早期命令', async t => {
+test('两项代码任务跨多段后保留完整要求，独立复核跨段读取早期失败验收和成功工具报告', async t => {
   const assignments = [
     { title: '共享运费', description: '新增 shippingCents，首重与开始续重按约定收费。保留结算接口，检查 1500 克与 1001 克。' },
     { title: '边界回归', description: '通过结算入口新增 1001 克回归断言，保留原测试，并检查共享运费在调用方的使用。' }
@@ -180,16 +182,19 @@ test('两项代码任务跨多段后保留各自验收与完整要求，汇总�
     { search: { query: 'total', path: 'check.mjs' } },
     { readFiles: ['check.mjs'] }
   ]
-  let firstTest, firstTool, secondTest
+  let firstTest, firstTool, secondTest, candidateTest
   const f = await project(t, (res, { input, messages }, number) => {
     if (number === 1) return reply(res, { ...progress('done', '安排实现和回归', 'AUTHOR_PLANNING'), tasks: assignments })
     if (number === 2) return reply(res, { ...progress('working', '实现共享运费'), runTest: true, readFiles: ['shipping.mjs'],
-      edits: [{ path: 'shipping.mjs', beforeSha256: null, text: fixed }] })
+      edits: [{ path: 'shipping.mjs', beforeSha256: null, text: source }] })
     if (number === 3) {
       firstTest = input.lastRealTest
-      assert.equal(firstTest.passed, true)
-      assert.equal(input.code.contents[0].text, fixed)
-      return reply(res, { ...progress('working', '单独检查开始续重边界'), runCommand: tool, readFiles: ['shipping.mjs'] })
+      assert.equal(firstTest.exitCode, 1)
+      assert.equal(firstTest.passed, false)
+      assert.match(firstTest.output, /700 !== 900/)
+      assert.equal(input.code.contents[0].text, source)
+      return reply(res, { ...progress('working', '修正并单独检查开始续重边界'),
+        edits: repair.edits, runCommand: tool, readFiles: ['shipping.mjs'] })
     }
     if (number === 4) {
       firstTool = input.lastCommand
@@ -204,7 +209,7 @@ test('两项代码任务跨多段后保留各自验收与完整要求，汇总�
     assert.equal(first.revision, 0)
     assert.deepEqual(first.execution.editedFiles, ['shipping.mjs'])
     assert.deepEqual(first.execution.checks.map(check => check.id), [firstTest.id, firstTool.id])
-    assert.deepEqual(first.execution.checks.map(check => [check.purpose, check.exitCode]), [['model', 0], ['tool', 0]])
+    assert.deepEqual(first.execution.checks.map(check => [check.purpose, check.exitCode]), [['model', 1], ['tool', 0]])
     if (number === 5) {
       assert.equal(input.plan.task.title, assignments[1].title)
       assert.equal(first.result, 'AUTHOR_FIRST_ANSWER')
@@ -219,7 +224,8 @@ test('两项代码任务跨多段后保留各自验收与完整要求，汇总�
       assert.notEqual(secondTest.id, firstTest.id)
       assert.equal(input.code.contents[0].text, boundary.text)
     }
-    if (number <= 13) return reply(res, { ...progress('working', '核对回归关联的第 ' + (number - 6) + ' 项'), ...readings[number - 7] })
+    if (number <= 13) return reply(res, { ...progress('working', '核对回归关联的第 ' + (number - 6) + ' 项'),
+      ...readings[number - 7], ...(number === 13 && { readChecks: [firstTest.id, firstTool.id] }) })
     if (number === 14) return reply(res, { ...progress('done', '第二项已完成', 'AUTHOR_SECOND_ANSWER'), evidence: 'AUTHOR_SECOND_EVIDENCE' })
     const second = input.plan.tasks[1]
     assert.deepEqual(second.execution.editedFiles, [boundary.path])
@@ -232,6 +238,7 @@ test('两项代码任务跨多段后保留各自验收与完整要求，汇总�
       assert.equal(second.result, 'AUTHOR_SECOND_ANSWER')
       assert.equal(second.evidence, 'AUTHOR_SECOND_EVIDENCE')
       assert.equal(input.lastRealTest.id, secondTest.id)
+      assert.ok(!Object.hasOwn(input.code, 'checks'))
       return reply(res, progress('done', '汇总实现与测试', 'AUTHOR_SUMMARY_ANSWER'))
     }
     assert.equal(input.quality.stage, 'reviewing')
@@ -244,17 +251,41 @@ test('两项代码任务跨多段后保留各自验收与完整要求，汇总�
       assert.deepEqual(input.recentProgress, [])
       assert.equal(input.lastRealTest.passed, true)
       assert.notEqual(input.lastRealTest.id, secondTest.id)
+      candidateTest = input.lastRealTest
+      assert.ok(!Object.hasOwn(input.code, 'checks'))
       return reply(res, { ...progress('working', '独立核对结算边界与原测试'),
-        readFiles: ['shipping.mjs', 'checkout.mjs', 'boundary.mjs', 'check.mjs'] })
+        readFiles: ['shipping.mjs', 'checkout.mjs', 'boundary.mjs', 'check.mjs'],
+        readChecks: [firstTest.id, firstTool.id] })
     }
-    assert.equal(number, 17)
-    assert.equal(input.code.contents.find(file => file.path === 'shipping.mjs').text, fixed)
-    assert.equal(input.code.contents.find(file => file.path === boundary.path).text, boundary.text)
+    assert.deepEqual(input.lastRealTest, candidateTest)
+    assert.deepEqual(input.lastCommand, firstTool)
+    if (number === 17) {
+      assert.equal(input.code.contents.find(file => file.path === 'shipping.mjs').text, fixed)
+      assert.equal(input.code.contents.find(file => file.path === boundary.path).text, boundary.text)
+      return reply(res, { ...progress('working', '重新核对两份历史命令报告'), readChecks: [firstTest.id, firstTool.id] })
+    }
+    assert.equal(number, 18)
     reply(res, review({ ...passed, expected: '运费 800 分，结算 900 分', actual: '共享函数向上取整，结算边界断言及原验收均通过。',
       paths: ['shipping.mjs', 'checkout.mjs', boundary.path] }))
-  })
+  }, [
+    "import assert from 'node:assert/strict'",
+    "assert.equal(total(1001), 900)"
+  ])
   const goal = await f.submit('实现并独立复核结算边界', '--plan', '--rounds', '2', '--allow-command', JSON.stringify(tool))
-  for (let number = 1; number <= 17; number++) await f.request(number)
+  for (let number = 1; number <= 18; number++) {
+    const { input } = await f.request(number)
+    if (![14, 17, 18].includes(number)) continue
+    assert.ok(Array.isArray(input.code.checks), '第 ' + number + ' 轮应收到历史报告')
+    assert.deepEqual(input.code.checks.map(check => check.id), [firstTest.id, firstTool.id])
+    for (const [index, expected] of [firstTest, firstTool].entries()) {
+      const actual = input.code.checks[index]
+      assert.equal(actual.output, expected.output)
+      assert.deepEqual(actual.argv, expected.argv)
+      assert.equal(actual.exitCode, expected.exitCode)
+      assert.equal(actual.purpose, expected.purpose)
+      assert.equal(actual.passed, expected.passed)
+    }
+  }
   const result = await f.state(goal.id, 'review')
   assert.equal(result.quality.stage, 'passed')
   assert.equal(result.plan.stage, 'done')
@@ -262,20 +293,170 @@ test('两项代码任务跨多段后保留各自验收与完整要求，汇总�
   const secondRequests = f.requests.slice(4, 14)
   assert.equal(new Set(secondRequests.map(request => request.input.session.id)).size, 5)
   assert.deepEqual(secondRequests.map(request => request.input.guard.round), [1, 2, 1, 2, 1, 2, 1, 2, 1, 2])
+  assert.deepEqual(f.requests.slice(15).map(request => request.input.guard.round), [1, 2, 1])
+  assert.notEqual(f.requests[17].input.session.id, f.requests[16].input.session.id)
   assert.deepEqual(result.checkpoints.filter(step => step.check).map(step => step.check.id),
-    [firstTest.id, firstTool.id, secondTest.id, f.requests[15].input.lastRealTest.id])
+    [firstTest.id, firstTool.id, secondTest.id, candidateTest.id])
+  assert.deepEqual(result.lastRealTest, candidateTest)
+  assert.deepEqual(result.lastCommand, firstTool)
+  assert.equal((await f.run('checks', goal.id)).checks.length, 4)
   assert.equal(readFileSync(join(goal.workspace, boundary.path), 'utf8'), boundary.text)
   assert.equal(existsSync(join(f.repo, 'shipping.mjs')), false)
   const finished = await f.run('finish', goal.id)
   assert.equal(finished.state, 'completed')
   const reports = (await f.run('checks', goal.id)).checks.toReversed()
   assert.deepEqual(reports.map(check => [check.purpose, check.exitCode]),
-    [['model', 0], ['tool', 0], ['model', 0], ['model', 0], ['finish', 0]])
+    [['model', 1], ['tool', 0], ['model', 0], ['model', 0], ['finish', 0]])
   for (const expected of [firstTest, firstTool, secondTest]) {
     const saved = await f.run('check', goal.id, expected.id)
     assert.equal(saved.output, expected.output)
     assert.deepEqual(saved.argv, expected.argv)
+    assert.equal(saved.exitCode, expected.exitCode)
+    assert.equal(saved.purpose, expected.purpose)
+    if (expected === secondTest) continue
+    for (const request of [f.requests[13], f.requests[16], f.requests[17]]) {
+      const received = request.input.code.checks.find(check => check.id === expected.id)
+      assert.equal(received.output, saved.output)
+      assert.deepEqual(received.argv, saved.argv)
+      assert.equal(received.exitCode, saved.exitCode)
+      assert.equal(received.purpose, saved.purpose)
+    }
   }
+})
+
+test('历史报告参数在写文件和运行命令前校验，拒绝无效或重复 ID、超额和非 working 请求', async t => {
+  const ids = Array.from({ length: 5 }, () => randomUUID())
+  const attempts = {
+    '报告列表不是数组': { readChecks: ids[0] },
+    '报告 ID 不是 UUID': { readChecks: ['../goals'] },
+    '报告 ID 不是字符串': { readChecks: [7] },
+    '报告 ID 重复': { readChecks: [ids[0], ids[0]] },
+    '超过四份报告': { readChecks: ids },
+    '完成时读取报告': { status: 'done', readChecks: [ids[0]] },
+    '阻断时读取报告': { status: 'blocked', readChecks: [ids[0]] }
+  }
+  const tool = ['node', '-e', "require('node:fs').writeFileSync('extra.txt','unexpected')"]
+  const f = await project(t, (res, { input }) => {
+    const attempt = attempts[input.title]
+    const status = attempt.status ?? 'working'
+    reply(res, { ...progress(status, '写入前核对历史报告', '核对参数后交付'), ...attempt,
+      edits: deliver(fixed).edits, ...(status === 'working' && { runCommand: tool }) })
+  })
+  for (const title of Object.keys(attempts)) {
+    const previous = f.requests.length
+    const goal = await f.submit(title, '--allow-command', JSON.stringify(tool), '--retries', '0')
+    const blocked = await f.state(goal.id, 'blocked')
+    assert.equal(blocked.errors.at(-1).code, 'INVALID_PROGRESS', title)
+    assert.deepEqual(blocked.checkpoints, [], title)
+    assert.equal(f.requests.length, previous + 1, title)
+    assert.equal(existsSync(join(goal.workspace, 'shipping.mjs')), false, title)
+    assert.equal(existsSync(join(goal.workspace, 'extra.txt')), false, title)
+    assert.equal(blocked.lastRealTest, null, title)
+    assert.ok(!blocked.lastCommand, title)
+    assert.deepEqual((await f.run('checks', goal.id)).checks, [], title)
+  }
+})
+
+test('历史报告逐项返回坏 JSON、跨目标和缺失错误，修复报告后同一读取请求可以继续', async t => {
+  let pending, repairing, reading, originalTest
+  const f = await project(t, (res, { input }, number) => {
+    if (input.title === '另一目标的报告') {
+      return reply(res, input.quality.stage === 'coding' ? deliver(fixed) : review(passed))
+    }
+    if (number === 3) return reply(res, deliver(fixed))
+    if (number === 4) { originalTest = input.lastRealTest; pending = res; return }
+    if (number === 5) { repairing = res; return }
+    if (number === 6) return reply(res, reading)
+    assert.equal(number, 7)
+    reply(res, review(passed))
+  })
+  const other = await f.submit('另一目标的报告')
+  const otherResult = await f.state(other.id, 'review')
+  const otherId = otherResult.lastRealTest.id
+  const goal = await f.submit('检查损坏的历史报告', '--rounds', '10', '--retries', '0')
+  await f.request(4)
+  const file = join(goal.runtime, 'checks', originalTest.id + '.json')
+  const bytes = readFileSync(file)
+  writeFileSync(file, '{ incomplete')
+  writeFileSync(join(goal.runtime, 'checks', otherId + '.json'),
+    readFileSync(join(other.runtime, 'checks', otherId + '.json')))
+  const missingId = randomUUID()
+  reading = { ...progress('working', '继续核对同一批历史报告'), readFiles: ['shipping.mjs'],
+    readChecks: [originalTest.id, otherId, missingId] }
+  reply(pending, reading)
+  const { input: broken } = await f.request(5)
+  assert.deepEqual(broken.code.checks.map(check => check.id), reading.readChecks)
+  for (const [index, pattern] of [/JSON.*损坏/, /不匹配/, /不存在/].entries()) {
+    assert.deepEqual(Object.keys(broken.code.checks[index]).sort(), ['error', 'id'])
+    assert.match(broken.code.checks[index].error, pattern)
+    await assert.rejects(f.run('check', goal.id, reading.readChecks[index]), { code: 1, stderr: pattern })
+  }
+  assert.deepEqual(f.onDisk(goal.id).lastRealTest, originalTest)
+  writeFileSync(file, bytes)
+  reply(repairing, reading)
+  const { input: repaired } = await f.request(6)
+  const report = repaired.code.checks[0]
+  assert.equal(report.id, originalTest.id)
+  assert.equal(report.output, originalTest.output)
+  assert.deepEqual(report.argv, originalTest.argv)
+  assert.equal(report.exitCode, 0)
+  assert.equal(report.purpose, 'model')
+  assert.equal(report.workspaceHash, undefined)
+  await f.request(7)
+  const result = await f.state(goal.id, 'review')
+  assert.equal(result.quality.stage, 'passed')
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(result.lastRealTest, originalTest)
+  assert.ok(!result.lastCommand)
+  assert.equal(result.checkpoints.filter(step => step.check).length, 1)
+  assert.equal(f.requests.length, 7)
+  assert.equal(readFileSync(join(goal.workspace, 'shipping.mjs'), 'utf8'), fixed)
+  assert.equal((await f.run('check', goal.id, originalTest.id)).output, report.output)
+})
+
+test('历史报告待取请求跨轮数上限、暂停和重启保留，核对后新会话继续独立复核并保存格式 8', async t => {
+  let pending, originalTest
+  const f = await project(t, (res, { input }, number) => {
+    if (number === 1) return reply(res, deliver(fixed))
+    if (number === 2) {
+      originalTest = input.lastRealTest
+      return reply(res, { ...progress('working', '核对源码和历史验收'), readFiles: ['shipping.mjs'],
+        readChecks: [originalTest.id] })
+    }
+    if (number === 3) { pending = res; return }
+    assert.equal(number, 4)
+    reply(res, review(passed))
+  })
+  const goal = await f.submit('重启后继续读取报告', '--rounds', '1')
+  const { input: interrupted } = await f.request(3)
+  assert.deepEqual(interrupted.code.checks.map(check => check.id), [originalTest.id])
+  assert.equal(interrupted.code.contents[0].text, fixed)
+  const paused = await f.run('pause', goal.id)
+  reply(pending, review(issue))
+  assert.ok(paused.inFlight.dispatchedAt)
+  assert.deepEqual(paused.readChecks, [originalTest.id])
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 8)
+  await f.stop()
+  const saved = new GoalStore(f.home).get(goal.id)
+  assert.deepEqual(saved.readChecks, [originalTest.id])
+  assert.equal(saved.state, 'paused')
+  await f.run('start')
+  await assert.rejects(f.run('resume', goal.id), { code: 1, stderr: /核对/ })
+  await f.run('resume', goal.id, '--checked', '已核对旧请求停止，继续读取原报告和当前源码。')
+  const { input: resumed } = await f.request(4)
+  assert.notEqual(resumed.session.id, paused.session.id)
+  assert.equal(resumed.guard.round, 1)
+  assert.deepEqual(resumed.code.checks, interrupted.code.checks)
+  assert.equal(resumed.code.contents[0].text, fixed)
+  assert.deepEqual(resumed.lastRealTest, originalTest)
+  const result = await f.state(goal.id, 'review')
+  assert.equal(result.quality.stage, 'passed')
+  assert.deepEqual(result.checkpoints.filter(step => step.review).map(step => step.review), [passed])
+  assert.deepEqual(result.lastRealTest, originalTest)
+  assert.equal((await f.run('checks', goal.id)).checks.length, 1)
+  assert.equal(result.readChecks?.length ?? 0, 0)
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 8)
+  assert.deepEqual(new GoalStore(f.home).get(goal.id).checkpoints.at(-1).input.code.checks, resumed.code.checks)
 })
 
 test('复核拒绝写文件、运行已授权命令、重跑验收和缺少依据的通过结论', async t => {
@@ -285,6 +466,7 @@ test('复核拒绝写文件、运行已授权命令、重跑验收和缺少依�
     '越权工具': { ...progress('working', '运行命令'), runCommand: tool },
     '越权验收': { ...progress('working', '再次验收'), runTest: true },
     '只有断言': progress('done', '复核完成', '通过'),
+    '结论夹带待读报告': { ...review(passed), readChecks: [randomUUID()] },
     '缺少依据': { ...review(passed), evidence: '  ' },
     '声称查阅未提供的文件': review({ ...passed, paths: ['shipping.mjs', 'ghost.mjs'] }),
     '只汇报进展未查阅': progress('working', '准备检查更多边界'),
@@ -310,7 +492,7 @@ test('复核拒绝写文件、运行已授权命令、重跑验收和缺少依�
   }
 })
 
-test('大差异仅有路径时拒绝直接通过，跨段补读后可引用本次复核拿到的源码', async t => {
+test('大差异仅有路径时历史报告仍需补查变更原文，跨段读取后可独立复核通过', async t => {
   const f = await project(t, (res, { input }, n) => {
     if (n === 1) {
       const result = deliver(fixed)
@@ -319,25 +501,31 @@ test('大差异仅有路径时拒绝直接通过，跨段补读后可引用本�
     }
     assert.equal(input.quality.changes.truncated, true)
     assert.doesNotMatch(input.quality.changes.diff, /Math\.ceil/)
-    if (n === 2) return reply(res, review(passed))
-    if (n === 3) {
+    if (n === 2) return reply(res, { ...progress('working', '先核对历史验收报告'), readChecks: [input.lastRealTest.id] })
+    if (n === 3) return reply(res, review(passed))
+    if (n === 4) {
       assert.match(input.recentErrors.at(-1).message, /变更原文/)
       return reply(res, { ...progress('working', '补读运费实现'), readFiles: ['shipping.mjs'] })
     }
-    if (n === 4) {
+    if (n === 5) {
       assert.equal(input.code.contents[0].text, fixed)
       return reply(res, { ...progress('working', '交叉检查调用点'), readFiles: ['checkout.mjs'] })
     }
-    assert.equal(n, 5)
+    assert.equal(n, 6)
     assert.equal(input.code.contents[0].path, 'checkout.mjs')
     reply(res, review({ ...passed, paths: ['shipping.mjs', 'checkout.mjs'] }))
   })
   const goal = await f.submit('检查大差异', '--rounds', '1')
-  for (let n = 1; n <= 5; n++) await f.request(n)
+  for (let n = 1; n <= 6; n++) {
+    const { input } = await f.request(n)
+    if (n !== 3) continue
+    assert.deepEqual(input.code.checks.map(check => check.id), [input.lastRealTest.id])
+    assert.deepEqual(input.code.contents, [])
+  }
   const result = await f.state(goal.id, 'review')
   assert.equal(result.errors.length, 1)
   assert.equal(result.errors[0].session.turns, 1)
-  assert.equal(result.session.number, 5)
+  assert.equal(result.session.number, 6)
   assert.equal(result.quality.stage, 'passed')
 })
 

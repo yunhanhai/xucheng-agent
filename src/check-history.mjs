@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { isCompilerDiagnostic, maxDiagnostics } from './compiler-diagnostics.mjs'
 
-const reportId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export const reportId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const maxSize = 512 * 1024
 
 class ReportError extends Error {}
@@ -50,7 +50,7 @@ function parseCheck(bytes, goal, id, expected) {
       check.passed !== (check.exitCode === 0 && check.reason === null) ||
       expected?.passed != null && (check.passed !== expected.passed || check.exitCode !== expected.exitCode || check.reason !== expected.reason) ||
       tool !== (check.purpose === 'tool') || !legacy && (check.id !== id || !['model', 'finish', 'tool'].includes(check.purpose)) ||
-      expected && (check.workerPid !== expected.workerPid || !legacy && check.purpose !== expected.purpose)) {
+      expected && (Object.hasOwn(expected, 'workerPid') && check.workerPid !== expected.workerPid || !legacy && check.purpose !== expected.purpose)) {
     throw new ReportError('命令报告与目标、执行记录或结果不匹配。')
   }
   return { ...check, id, purpose: check.purpose ?? 'legacy' }
@@ -71,7 +71,8 @@ function expectedCheck(goal, id) {
     const prior = goal.checkpoints.find(step => step.input.lastRealTest?.id === id)
     if (prior) return prior.input.lastRealTest
   }
-  return goal.errors?.find(error => error.attemptId === id && error.purpose === 'tool')
+  return goal.errors?.find(error => error.attemptId === id && error.purpose === 'tool') ||
+    check && { ...check, purpose: check.purpose || 'model' }
 }
 
 export async function readCheck(goal, id, expected = expectedCheck(goal, id)) {

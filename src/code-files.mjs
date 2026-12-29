@@ -1,6 +1,7 @@
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { digest, git, regularPath, validPath } from './code-workspace.mjs'
+import { readCheck, reportId } from './check-history.mjs'
 
 const maxFile = 128 * 1024
 const maxSource = 2 * 1024 * 1024
@@ -133,13 +134,22 @@ export async function codeContext(goal, { tolerateReadErrors = false } = {}) {
       contents.push({ path, sha256: null, text: null, error: error.message })
     }
   }
+  const checks = []
+  for (const id of goal.readChecks || []) {
+    try {
+      const report = await readCheck(goal, id)
+      delete report.workspaceHash
+      checks.push(report)
+    } catch (error) { checks.push({ id, error: error.message }) }
+  }
+  const history = checks.length ? { checks } : {}
   // Repository instructions are part of the code task's context.
   if (files.includes('AGENTS.md') && !requested.includes('AGENTS.md')) contents.push(await fileValue(goal.workspace, 'AGENTS.md'))
-  if (files.length <= 1000) return { files, totalFiles: files.length, contents }
+  if (files.length <= 1000) return { files, totalFiles: files.length, contents, ...history }
   const roots = ['AGENTS.md', 'package.json', 'README.md'].filter(name => files.includes(name))
   const important = files.filter(name => !name.includes('/') || /\/(AGENTS\.md|package\.json)$/.test(name))
   const preview = [...new Set([...roots, ...important.slice(0, 200), ...files.slice(0, 200)])].slice(0, 200)
-  return { files: preview, totalFiles: files.length, contents }
+  return { files: preview, totalFiles: files.length, contents, ...history }
 }
 
 function checkEdit(edit) {
@@ -162,6 +172,12 @@ function checkEdit(edit) {
 export function codeActions(raw) {
   const data = JSON.parse(raw)
   const reads = data.readFiles ?? []
+  const checks = data.readChecks ?? []
+  if (!Array.isArray(checks) || checks.length > 4 ||
+      checks.some(id => typeof id !== 'string' || !reportId.test(id)) ||
+      new Set(checks.map(id => id.toLowerCase())).size !== checks.length || checks.length && data.status !== 'working') {
+    throw new Error('请用 working 和 readChecks 读取最多 4 份不同的命令报告，ID 须为报告 UUID。')
+  }
   const edits = data.edits ?? []
   const search = data.search
   if (search != null) {
@@ -183,7 +199,8 @@ export function codeActions(raw) {
     paths.push(key)
   }
   if (data.status === 'done' && reads.length) throw new Error('请先读取所需文件，再报告完成。')
-  return { reads, edits, search, runTest: data.status === 'working' && data.runTest === true, runCommand: data.runCommand }
+  return { reads, edits, search, ...(checks.length && { checks: checks.map(id => id.toLowerCase()) }),
+    runTest: data.status === 'working' && data.runTest === true, runCommand: data.runCommand }
 }
 
 function replaceFragments(source, edit) {

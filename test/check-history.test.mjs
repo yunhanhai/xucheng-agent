@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { progress, reply, service } from './model-support.mjs'
 import { GoalStore } from '../src/goals.mjs'
+import { codeContext } from '../src/code-files.mjs'
 
 async function historyFixture(t) {
   const f = await service(t, res => reply(res, progress('done', '准备完成', '运行真实验收')))
@@ -49,6 +50,40 @@ test('验收历史兼容旧报告，隔离损坏报告，拒绝越界与跨目�
   await f.stop(); await f.run('start')
   assert.deepEqual((await f.run('checks', goal.id)).checks, mixed)
   assert.equal((await f.run('check', goal.id, history[0].id)).output, legacy.output)
+})
+
+test('早期验收报告拒收伪改结果，模型读取剔除磁盘伪造的工作树摘要', async t => {
+  const { f: client, submit } = await historyFixture(t)
+  const goal = await submit('读取早期验收报告')
+  const first = await client.state(goal.id, 'review')
+  const reportId = first.lastRealTest.id
+  const reportPath = join(goal.runtime, 'checks', reportId + '.json')
+  const reportBytes = readFileSync(reportPath)
+  const report = JSON.parse(reportBytes)
+  await client.run('message', goal.id, '再次检查原程序，再核对此前报告。')
+  const latest = await client.state(goal.id, 'review')
+  assert.notEqual(latest.lastRealTest.id, reportId)
+
+  try {
+    writeFileSync(reportPath, JSON.stringify({ ...report, passed: false, exitCode: 9 }))
+    await assert.rejects(client.run('check', goal.id, reportId), { code: 1, stderr: /不匹配/ })
+    writeFileSync(reportPath, reportBytes)
+    assert.equal((await client.run('check', goal.id, reportId)).output, report.output)
+
+    const forgedHash = 'a'.repeat(64)
+    writeFileSync(reportPath, JSON.stringify({ ...report, workspaceHash: forgedHash }))
+    assert.equal((await client.run('check', goal.id, reportId)).workspaceHash, forgedHash)
+    const context = await codeContext({ ...latest, readChecks: [reportId] })
+    assert.ok(Array.isArray(context.checks))
+    assert.equal(context.checks.length, 1)
+    assert.equal(context.checks[0].id, reportId)
+    assert.equal(context.checks[0].output, report.output)
+    assert.equal(context.checks[0].passed, true)
+    assert.equal(context.checks[0].workspaceHash, undefined)
+    assert.deepEqual(client.onDisk(goal.id).lastRealTest, latest.lastRealTest)
+  } finally {
+    writeFileSync(reportPath, reportBytes)
+  }
 })
 
 test('中断复验拒收与现场不符的报告，旧版报告修复后仍须人工核对', async t => {
