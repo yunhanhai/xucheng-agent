@@ -115,7 +115,13 @@ export async function snapshot(goal, selected) {
       if (selected || files.length) throw new Error('所选文件已变化，请重新预览。')
     }
     for (const name of selection) await regularPath(goal.workspace, name)
-    const patch = await git(goal.workspace, [...args, '--binary', '--full-index', goal.base, '--', ...selection], { env })
+    const diff = [...args, '--binary', '--full-index', goal.base, '--']
+    const patch = await git(goal.workspace, [...diff, ...(selected || [])], { env })
+    if (selected && goal.quality) {
+      // Bind the selected patch and the full approved revision to one immutable temporary index.
+      const full = files.length === selected.length ? patch : await git(goal.workspace, diff, { env })
+      return { files: selection, patch, hash: digest(patch), workspaceHash: digest(full) }
+    }
     return { files: selection, patch, hash: digest(patch) }
   } finally {
     if (dirname(temp) !== parent) throw new Error('临时索引目录越界。')

@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { modelConfig } from './chat-completions.mjs'
-import { acknowledgeUnknown, defaultContext, modelFields, replan, rotate } from './model-run.mjs'
+import { acknowledgeUnknown, defaultContext, modelFields, replan, restartCoding, rotate } from './model-run.mjs'
 import { activeTask } from './plan.mjs'
 import { prepareCodeGoal } from './code-workspace.mjs'
 import { recoverCheck } from './check-history.mjs'
@@ -50,13 +50,30 @@ function limits(input, previous = {}) {
 
 // Invalidate only a pending model response. A write or check already underway must finish recording its outcome.
 function reconsider(goal) {
-  if (!goal.plan) return
-  if (goal.inFlight?.phase || goal.inFlight && goal.state !== 'running') {
-    goal.plan.needsReplan = true
+  const restart = ['reviewing', 'repairing', 'passed'].includes(goal.quality?.stage)
+  if (!restart && !goal.plan) return
+  if (goal.inFlight && (goal.inFlight.phase || goal.state !== 'running')) {
+    if (goal.plan) goal.plan.needsReplan = true
     return
   }
+  if (goal.quality && goal.inFlight?.dispatchedAt) {
+    const { id, threadId } = goal.inFlight
+    goal.errors.push({ at: new Date().toISOString(), action: 'superseded', session: goal.session,
+      sessionId: goal.session.id, attemptId: id, threadId, task: activeTask(goal.plan),
+      message: '收到新要求，已停止等待上一条请求，按新要求继续。' })
+  }
   goal.inFlight = null
-  if (goal.plan.stage !== 'planning') replan(goal)
+  if (restart) restartCoding(goal)
+  else if (goal.plan.stage !== 'planning') replan(goal)
+}
+
+function resetRetries(goal) {
+  goal.failures = 0
+  if (goal.plan) delete goal.plan.failedChecks
+  if (goal.quality) {
+    delete goal.quality.rejections
+    delete goal.quality.failedChecks
+  }
 }
 
 function findGoal(goals, id) {
@@ -74,7 +91,7 @@ function loadGoals(file) {
     throw error
   }
   const data = JSON.parse(text)
-  if (![1, 2, 3, 4, 5, 6].includes(data?.schema) || !Array.isArray(data.goals)) {
+  if (![1, 2, 3, 4, 5, 6, 7].includes(data?.schema) || !Array.isArray(data.goals)) {
     throw new Error('无法识别 goals.json 的数据格式。')
   }
   return data.goals
@@ -111,6 +128,7 @@ export class GoalStore {
     return this.goals.map(goal => ({
       id: goal.id, title: goal.title, state: goal.state, completedSteps: goal.checkpoints.length,
       ...(goal.plan && { stage: goal.plan.stage }),
+      ...(goal.quality && { quality: { stage: goal.quality.stage } }),
       ...(goal.executor === 'code' && { project: goal.project, base: goal.base }),
       needsAttention: Boolean(goal.archiveTx)
     }))
@@ -125,7 +143,8 @@ export class GoalStore {
     }
 
     // Snapshot replacement adapted from Xucheng Desk (MIT, see LICENSES/xucheng-desk.txt).
-    const schema = goals.some(goal => goal.toolCommands || goal.readFiles?.some(item => typeof item !== 'string')) ? 6 :
+    const schema = goals.some(goal => goal.quality) ? 7 :
+      goals.some(goal => goal.toolCommands || goal.readFiles?.some(item => typeof item !== 'string')) ? 6 :
       goals.some(goal => goal.plan || goal.contextTokens && goal.contextTokens !== defaultContext) ? 5 :
       goals.some(goal => goal.archive || goal.archiveTx || goal.archiveHistory) ? 4 :
       goals.some(goal => goal.executor === 'code') ? 3 : goals.some(goal => goal.executor === 'model') ? 2 : 1
@@ -139,6 +158,9 @@ export class GoalStore {
     const criteria = requiredText(input.criteria, 8000, '验收条件')
     const executor = input.executor === undefined ? 'demo' : input.executor
     const id = randomUUID()
+    if (input.qualityReview !== undefined && (typeof input.qualityReview !== 'boolean' || executor !== 'code')) {
+      throw new CommandError('独立质量复核仅适用于代码目标，请使用 --executor code --quality-review。')
+    }
     if (executor !== 'code' && [input.project, input.testCmd, input.testTimeoutMs, input.toolCommands].some(value => value !== undefined)) {
       throw new CommandError('项目和验收命令需要 --executor code。')
     }
@@ -165,6 +187,10 @@ export class GoalStore {
           }
           const testTimeoutMs = integer(input.testTimeoutMs ?? 120000, 100, 2147483647, '验收超时毫秒')
           if (input.toolCommands !== undefined) fields.toolCommands = toolCommands(input.toolCommands)
+          if (input.qualityReview) {
+            fields.quality = { stage: 'coding' }
+            fields.session.qualityStage = 'coding'
+          }
           fields = { ...fields, ...await prepareCodeGoal(input.project, this.home, id), testCmd: input.testCmd, testTimeoutMs, readFiles: [], lastRealTest: null }
         }
       } catch (error) { throw new CommandError(error.message) }
@@ -232,7 +258,7 @@ export class GoalStore {
     if (current.executor === 'demo' || ['completed', 'archived'].includes(current.state) || current.archiveTx) throw new CommandError('只可补充未完成的模型目标。')
     return this.change(id, goal => {
       goal.notes.push({ at: new Date().toISOString(), text: value })
-      if (goal.plan && goal.state !== 'review') reconsider(goal)
+      if (goal.state !== 'review') reconsider(goal)
     })
   }
 
@@ -250,7 +276,7 @@ export class GoalStore {
       goal.notes.push({ at: new Date().toISOString(), text: value })
       reconsider(goal)
       // Resuming a paused retry by message shares the same budget as resume.
-      if (goal.state === 'blocked') goal.failures = 0
+      if (goal.state === 'blocked') resetRetries(goal)
       if (!active) goal.state = 'queued'
     })
   }
@@ -266,7 +292,7 @@ export class GoalStore {
       goal.state = 'blocked'
       goal.errors.push({
         at: new Date().toISOString(), sessionId: goal.session.id, attemptId: goal.inFlight.id,
-        ...(goal.plan && { session: goal.session, task: activeTask(goal.plan) }),
+        ...((goal.plan || goal.quality) && { session: goal.session, task: activeTask(goal.plan) }),
         action: 'interrupted', code: 'UNKNOWN_OUTCOME', message: goal.inFlight.purpose === 'tool' ?
           '后台中断时工具命令结果尚未确认，请先核对现场。' : goal.inFlight.phase === 'check' ?
             '后台中断时验收结果尚未确认，请先核对现场。' : '后台中断时请求结果未知，请先核对现场。'
@@ -307,12 +333,15 @@ export class GoalStore {
         }
         acknowledgeUnknown(goal, note)
       }
-      if (current.state === 'blocked') {
-        goal.failures = 0
-        if (goal.plan) delete goal.plan.failedChecks
-      }
+      if (current.state === 'blocked') resetRetries(goal)
       goal.state = pause ? 'paused' : 'queued'
-      if (!pause && (goal.plan?.stage === 'done' || goal.plan?.needsReplan)) replan(goal)
+      if (pause) return
+      const decision = goal.quality?.stage === 'reviewing' ? goal.checkpoints[goal.quality.candidateStep - 1] :
+        goal.quality?.stage === 'repairing' && goal.checkpoints.findLast(step => step.review)
+      const changed = decision && !isDeepStrictEqual(goal.notes, decision.input.notes)
+      if (goal.quality?.stage === 'passed' || changed) restartCoding(goal)
+      else if (goal.plan?.stage === 'done' || goal.plan?.needsReplan) replan(goal)
+      else if (current.inFlight) rotate(goal, '用户已核对中断的请求')
     })
   }
 

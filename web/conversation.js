@@ -123,6 +123,30 @@ function checkLine(g, check) {
   return operation('square-terminal', `${purpose}${commandLabel(check.argv || g.testCmd)} · ${status}`, 'checks', check.passed ? 'success' : 'failed', check.id)
 }
 
+function qualityReport(step, index) {
+  const { review, input } = step
+  if (!review) return ''
+  const passed = review.verdict === 'pass'
+  const { changes, failedTest } = input.quality
+  const references = changes.references.map(hit => `${hit.symbol} · ${hit.path}:${hit.line}`)
+  const scope = references.length ? `<details data-detail="refs-${index}"><summary>可能受影响的位置（${references.length}）</summary>
+    <p class="prose">${esc(references.join('\n'))}</p></details>` : ''
+  const limited = changes.truncated || changes.referencesTruncated
+  const report = input.lastRealTest
+  const failure = failedTest ? `<button type="button" data-action="tab" data-tab="checks" data-check="${esc(failedTest.id)}">修复时的失败记录 · 退出码 ${esc(failedTest.exitCode)}${icon('chevron-right')}</button>` : ''
+  const missing = failedTest?.missingFiles?.length ? `<p class="prose missing-files">失败时新增的文件已不在当前差异中，需核对替代用例。${esc(failedTest.missingFiles.join('、'))}</p>` : ''
+  return `<section class="quality-report" data-verdict="${passed ? 'pass' : 'revise'}" aria-label="独立复核报告">
+    <div class="row between"><h3>${icon(passed ? 'circle-check' : 'rotate-ccw')}${passed ? '独立复核通过' : '发现反例，交回修复'}</h3>
+      <div class="row">${failure}<button type="button" data-action="tab" data-tab="checks" data-check="${esc(report.id)}">查看验收报告${icon('chevron-right')}</button></div></div>
+    <dl><dt>边界场景</dt><dd class="prose">${esc(review.scenario)}</dd>
+      <dt>预期</dt><dd class="prose">${esc(review.expected)}</dd>
+      <dt>实际或推断</dt><dd class="prose">${esc(review.actual)}</dd>
+      <dt>影响范围</dt><dd class="prose">${esc(review.impact)}</dd>
+      <dt>相关文件</dt><dd class="prose">${esc(review.paths.join('、') || '工作树无文件变更')}</dd></dl>
+    ${missing}${scope}${limited ? '<p class="muted">本轮差异或引用仅包含部分内容。</p>' : ''}
+  </section>`
+}
+
 function assistant(g, step, index, check) {
   const { result, at, native, search } = step
   const guard = step.input.guard
@@ -155,7 +179,8 @@ function assistant(g, step, index, check) {
   return `<article class="assistant-message" aria-label="续程 Agent" ${progress ? 'data-progress' : ''}>
     <div class="byline"><img src="icon.png" alt="">续程${timestamp(at)}${round}</div>
     ${actions.length ? `<div class="operations">${actions.join('')}</div>` : ''}
-    <div class="reply">${markdown.render(text)}</div>
+    ${qualityReport(step, index)}
+    ${text === step.review?.impact ? '' : `<div class="reply">${markdown.render(text)}</div>`}
     ${result.status === 'blocked' && result.next ? `<p class="prose">${esc(result.next)}</p>` : ''}
     <div class="message-controls"><button type="button" data-action="copy" data-step="${index}" aria-label="复制回复" title="复制回复">${icon('copy')}</button>
     ${details.length ? `<details data-detail="${index}"><summary>执行详情</summary><p class="prose">${esc(details.join('\n'))}</p></details>` : ''}</div>
@@ -189,7 +214,7 @@ export function conversationParts(g) {
     // Older CODE_INTERRUPTED records precede the reconciliation for the same attempt.
     const sessionId = error.sessionId || (error.code === 'CODE_INTERRUPTED' && (errors[i + 1]?.sessionId || g.inFlight?.sessionId))
     events.push({ key: `error:${i}`, at: error.at, sessionId, error,
-      render: () => `<div class="event${error.action === 'reconciled' ? ' reconciled' : ''}">${timestamp(error.at)}<span>${esc(text)}</span></div>` })
+      render: () => `<div class="event${['reconciled', 'superseded'].includes(error.action) ? ' reconciled' : ''}">${timestamp(error.at)}<span>${esc(text)}</span></div>` })
   }
   for (const report of reports.values()) {
     const sessionId = report.id && (report.id === g.inFlight?.id ? g.inFlight.sessionId :
@@ -201,7 +226,8 @@ export function conversationParts(g) {
   else if (g.state === 'queued') activity = '等待执行'
   else if (g.state === 'running') activity = g.executor === 'demo' ? '正在执行演示' :
     g.inFlight?.phase === 'check' ? '正在运行 ' + commandLabel(g.inFlight.argv || g.testCmd) :
-    g.inFlight?.phase === 'editing' ? '正在编辑文件' : g.inFlight ? '正在等待模型回复' : '正在准备上下文'
+    g.inFlight?.phase === 'editing' ? '正在编辑文件' : g.quality?.stage === 'reviewing' ? '正在复核边界场景与调用方' :
+    g.inFlight ? '正在等待模型回复' : '正在准备上下文'
   events.sort((a, b) => a.at.localeCompare(b.at))
   const parts = new Map()
   function partFor(id) {
@@ -241,7 +267,14 @@ export function conversationParts(g) {
       const taskId = section.session?.taskId
       section.task = tasks.get(taskId) || section.task
       section.scope = taskId || 'main'
-      section.title = taskId ? section.task?.title || '子任务' : section.session?.stage === 'summarizing' ? '主会话汇总' : '主会话规划'
+      if (section.session?.qualityStage === 'reviewing') section.title = '独立复核'
+      else section.title = taskId ? section.task?.title || '子任务' : section.session?.stage === 'summarizing' ? '主会话汇总' : '主会话规划'
+    }
+  } else {
+    for (const section of parts.values()) {
+      section.title = '会话 ' + (section.session?.number || section.number)
+      if (section.session?.qualityStage === 'reviewing') section.title += ' · 复核'
+      if (section.session?.qualityStage === 'repairing') section.title += ' · 修复'
     }
   }
   current.events.push(...pending)
@@ -256,10 +289,9 @@ export function sessionDirectory(goalId, parts) {
   const links = parts.map(part => {
     const latest = part === parts.at(-1)
     const at = part.events[0]?.at
-    const label = '会话 ' + (part.session?.number || part.number)
     return `<li><button type="button" class="session-link" data-action="jump-session" data-id="${esc(goalId)}"
       data-session="${esc(part.id)}" ${latest ? 'data-latest' : ''} title="${esc(part.summary)}">
-      <span>${esc(label)}${latest ? '<small>最新</small>' : at ? timestamp(at) : ''}</span>
+      <span>${esc(part.title)}${latest ? '<small>最新</small>' : at ? timestamp(at) : ''}</span>
       <span class="session-excerpt">${esc(part.summary)}</span></button></li>`
   })
   return `<div class="session-directory">
@@ -320,6 +352,7 @@ function showProgress(section, goalId, sessionId, initial) {
 }
 
 const reasons = {
+  '验收通过，进入独立复核': '验收通过', '独立复核发现问题，交回修复': '根据反例修复',
   '目标开始': '对话开始', '已达到每会话轮数上限': '上一段达到轮数上限',
   '已达到上下文上限': '上下文接力', '开始子任务': '子会话', '子任务已完成，返回主会话': '汇总',
   '服务要求更换会话': '服务要求切换', '用户已核对中断的请求': '中断核对后继续'
@@ -375,7 +408,7 @@ export function conversation(log, g, parts) {
       button.setAttribute('aria-expanded', String(open))
       const number = part.session?.number || part.number
       const title = button.querySelector('.session-title')
-      title.textContent = part.title || '会话 ' + number
+      title.textContent = part.title
       title.title = title.textContent
       if (g.plan) {
         section.dataset.stage = part.session?.stage || 'planning'

@@ -57,9 +57,29 @@ export function fitContext(messages, limit, taskSummaries = []) {
   // Keep report IDs, outcomes and source locations ahead of long command transcripts.
   const reports = [input.lastCommand, input.lastRealTest].filter(Boolean)
     .sort((a, b) => Date.parse(b.finishedAt) - Date.parse(a.finishedAt))
+  if (input.quality?.failedTest) reports.push(input.quality.failedTest)
   const outputs = reports.map(report => report.output)
   for (const report of reports) if (report.output) report.output = ''
   tokens = measure()
+  const changes = input.quality?.changes
+  // Keep locations and the beginning of the patch. The reviewer can request individual files.
+  if (changes && tokens > limit) {
+    while (tokens > limit && changes.references.length > 1) {
+      changes.referencesTruncated = true
+      changes.references.length = Math.floor(changes.references.length / 2)
+      tokens = measure()
+    }
+    while (tokens > limit && changes.diff.length) {
+      changes.truncated = true
+      changes.diff = changes.diff.slice(0, Math.floor(changes.diff.length / 2)).toWellFormed()
+      tokens = measure()
+    }
+    while (tokens > limit && changes.files.length > 1) {
+      changes.truncated = true
+      changes.files.length = Math.floor(changes.files.length / 2)
+      tokens = measure()
+    }
+  }
   for (const report of reports.toReversed()) {
     while (tokens > limit && report.diagnostics?.length > 1) {
       report.diagnostics.length = Math.floor(report.diagnostics.length / 2)

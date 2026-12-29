@@ -39,6 +39,8 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   writeFileSync(join(repo, 'cart.mjs'), original)
   writeFileSync(join(repo, 'cart.test.mjs'), testSource)
   const toolTask = '检查购物车中的类型错误，记录出错位置'
+  const qualityTask = '补上运费计算。首重 1000 克收 600 分，超出后每开始 500 克加收 200 分。'
+  const qualityRequests = []
   const typeCommand = ['node', '类型 检查.mjs']
   writeFileSync(join(repo, typeCommand[1]), "console.error('cart.mjs(1,14): error TS2322: 应提供数字类型')\nprocess.exitCode = 2\n")
   const question = '怎么排查购物车的金额计算？'
@@ -92,6 +94,11 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
       for await (const chunk of req) body += chunk
       const data = JSON.parse(body), input = JSON.parse(data.messages.at(-1).content)
       requests.push(input)
+      // Hold each reply until the window has rendered the matching review or repair phase.
+      if (input.title === qualityTask) {
+        qualityRequests.push({ res, input })
+        return
+      }
       if (input.title === toolTask) {
         assert.deepEqual(input.testCmd, ['node', 'verify.mjs'])
         assert.deepEqual(input.code.toolCommands, [
@@ -218,6 +225,9 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   }
   async function fill(values) {
     await evaluate(`(()=>{for(const [key,value] of Object.entries(${JSON.stringify(values)})){const el=document.querySelector('#form').elements[key];el.value=value;el.dispatchEvent(new Event('change',{bubbles:true}))}return true})()`)
+  }
+  async function skipQualityReview() {
+    await evaluate("document.querySelector('[name=qualityReview]:checked')?.click();true")
   }
   async function compose(text) {
     await evaluate(`(()=>{const input=document.getElementById('prompt');input.focus();input.value=${JSON.stringify(text)};input.dispatchEvent(new Event('input'));return true})()`)
@@ -595,6 +605,7 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   async function setProject(project, test) {
     await click('options')
     await fill({ project, ...(test && { test }) })
+    if (project) await skipQualityReview()
     await submit()
     await until('应用新项目路径', () => evaluate(`document.getElementById('project').title===${JSON.stringify(project || '选择 Git 项目')}`))
   }
@@ -717,13 +728,16 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   await click('new')
   await until('新对话未沿用上个项目的命令', () => evaluate("!document.querySelector('#context').textContent && document.getElementById('project').textContent.includes('选择项目')"))
   await click('options'); await fill({ project: repo, rounds: '1' })
+  await skipQualityReview()
   await capture('session-options')
   await submit()
   await click('options')
   await fill({ project: bulkRepo })
   assert.equal(await evaluate("document.getElementById('form').elements.rounds.value"), '100')
+  assert.equal(await evaluate("document.getElementById('form').elements.qualityReview.checked"), true)
   await fill({ project: repo })
   assert.equal(await evaluate("document.getElementById('form').elements.rounds.value"), '1')
+  assert.equal(await evaluate("document.getElementById('form').elements.qualityReview.checked"), false)
   await click('cancel')
   await until('只指定项目的默认检查', () => evaluate("document.getElementById('context').textContent.includes('差异格式检查')"))
   assert.deepEqual(await composerState(), ['', '差异格式检查'])
@@ -731,6 +745,7 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   await until('差异格式检查单独显示', () => evaluate("document.querySelector('.operation.success')?.textContent.includes('差异格式检查 · 通过')"))
   const quick = (await f.run('list')).find(item => item.title === quickTask)
   const result = f.onDisk(quick.id)
+  assert.ok(!result.quality)
   assert.deepEqual(result.lastRealTest.argv, ['git', 'diff', '--check', 'HEAD'])
   assert.equal(result.lastRealTest.exitCode, 0)
   assert.equal(readFileSync(join(result.workspace, 'cart.mjs'), 'utf8'), '// Cart utilities\n' + original)
@@ -1109,6 +1124,8 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
 
   await click('create')
   await fill({ title: '让代码目标完成一次交付', criteria: '生成接力记录，通过真实命令并逐文件审查', project: repo, test: '["node","check.mjs"]' })
+  assert.equal(await evaluate("document.getElementById('form').elements.qualityReview.checked"), true)
+  await skipQualityReview()
   await submit()
   const codeItem = (await f.run('list')).find(item => item.title === '让代码目标完成一次交付')
   const code = await f.run('status', codeItem.id)
@@ -1262,6 +1279,7 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
 
   await click('create')
   await fill({ title: '核对中断的完成前复验', criteria: '保留可信结果，核对后再验收', project: repo, test: '["node","verify.mjs"]' })
+  await skipQualityReview()
   await submit()
   const target = (await f.run('list')).find(item => item.title === '核对中断的完成前复验')
   const verified = await until('复验目标已通过首次验收', () => {
@@ -1552,6 +1570,7 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     assert.deepEqual(JSON.parse(await evaluate("document.getElementById('form').elements.test.value")), ['npm', 'test'])
     await click('cancel')
     await openDraft()
+    await skipQualityReview()
     await evaluate("document.querySelector('#tool-options summary').click();true")
     await togglePresets()
     await fill({ test: 'node verify.mjs', rounds: '1', toolCommands: JSON.stringify(typeCommand) })
@@ -1599,9 +1618,124 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     t.diagnostic('工具命令输出模拟编译错误，跨段收到诊断。独立验收成功，后续草稿无额外权限，撤回后仍可查看工具报告和错误行列')
   }
 
+  async function checkQualityReview() {
+    const project = join(f.home, '运费核算')
+    const path = 'src/shipping/standard-warehouse-shipping-cost-in-cents.mjs'
+    const source = 'export function shippingCents(grams) { return 600 + Math.floor(Math.max(0, grams - 1000) / 500) * 200 }\n'
+    const issue = { verdict: 'revise', scenario: '一个包裹重 1001 克', expected: '800 分', actual: '600 分',
+      impact: '结算入口 checkout.mjs 会少收首段续重的 200 分。', paths: [path] }
+    const passed = { ...issue, verdict: 'pass', actual: '800 分', impact: '结算金额已计入首段续重。' }
+    const review = finding => ({ ...progress('done', '复核续重边界', finding.impact), review: finding,
+      evidence: '核对了共享计价函数、结算入口和订单测试。' })
+    mkdirSync(project)
+    writeFileSync(join(project, 'checkout.mjs'), `import { shippingCents } from './${path}'\nexport const total = grams => 100 + shippingCents(grams)\n`)
+    writeFileSync(join(project, 'check.mjs'), [
+      "import { existsSync } from 'node:fs'",
+      "import { total } from './checkout.mjs'",
+      'if (total(1500) !== 900) process.exit(1)',
+      "if (existsSync('boundary.mjs')) await import('./boundary.mjs')",
+      "console.log('订单运费验收通过')", ''
+    ].join('\n'))
+    commitProject(project)
+
+    await click('new')
+    await until('新对话可设置交付前复核', draftReady)
+    await click('options')
+    await fill({ project, test: 'node check.mjs', rounds: '1' })
+    assert.ok(await evaluate("document.querySelector('[name=qualityReview]:checked')?.checkVisibility()"))
+    await capture('quality-options')
+    await submit()
+    await compose(qualityTask); await enter()
+    const coding = await until('新代码对话进入实现阶段', () => qualityRequests[0])
+    assert.equal(coding.input.quality.stage, 'coding')
+    reply(coding.res, { ...progress('done', '新增共享运费函数', '已接入订单结算。'),
+      edits: [{ path, beforeSha256: null, text: source }] })
+
+    const first = await until('初验通过后开始独立复核', () => qualityRequests[1])
+    assert.equal(first.input.quality.stage, 'reviewing')
+    assert.equal(first.input.lastRealTest.passed, true)
+    assert.equal(first.input.lastProgress, null)
+    assert.deepEqual(first.input.recentProgress, [])
+    const changes = first.input.quality.changes
+    assert.deepEqual(changes.files, [path])
+    assert.match(changes.diff, /Math\.floor/)
+    assert.ok(changes.references.some(hit => hit.path === 'checkout.mjs' && hit.line === 2))
+    await until('等待独立复核时尚不可确认完成', () => evaluate(
+      "document.body.innerText.includes('独立复核中') && !document.querySelector('[data-action=finish]')"))
+    reply(first.res, review(issue))
+    const repair = await until('反例交回修复', () => qualityRequests[2])
+    assert.equal(repair.input.quality.stage, 'repairing')
+    assert.deepEqual(repair.input.quality.issue, issue)
+    await until('修复时保留反例报告', () => evaluate(
+      "document.body.innerText.includes('修复中') && !!main.querySelector('.quality-report[data-verdict=revise]')"))
+    const report = await evaluate(`(() => {
+      const el = main.querySelector('.quality-report[data-verdict=revise]')
+      el.scrollIntoView({block:'center'})
+      return { visible: el.innerText, full: el.textContent }
+    })()`)
+    for (const text of [issue.scenario, issue.expected, issue.actual]) assert.ok(report.visible.includes(text), report.visible)
+    assert.ok(report.full.includes(path))
+    await capture('quality-revise')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 830, deviceScaleFactor: 1, mobile: false })
+    assert.ok(await evaluate(`(() => {
+      const el = main.querySelector('.quality-report[data-verdict=revise]')
+      el.scrollIntoView({block:'center'})
+      return el.scrollWidth <= el.clientWidth && main.scrollWidth <= main.clientWidth && document.documentElement.scrollWidth <= innerWidth
+    })()`))
+    await capture('quality-narrow')
+    await cdp('Emulation.clearDeviceMetricsOverride')
+
+    reply(repair.res, { ...progress('working', '新增 1001 克边界用例，先复现少收运费'), runTest: true, readFiles: [path],
+      edits: [{ path: 'boundary.mjs', beforeSha256: null,
+        text: "import assert from 'node:assert/strict'\nimport { total } from './checkout.mjs'\nassert.equal(total(1001), 900)\n" }] })
+    const failing = await until('补测复现少收 200 分', () => qualityRequests[3])
+    assert.equal(failing.input.lastRealTest.exitCode, 1)
+    assert.match(failing.input.lastRealTest.output, /700 !== 900/)
+    const file = failing.input.code.contents.find(item => item.path === path)
+    reply(failing.res, { ...progress('done', '修正续重取整', '已按每开始 500 克收费。'),
+      edits: [{ path, beforeSha256: file.sha256, replacements: [{ before: 'Math.floor', after: 'Math.ceil' }] }] })
+    const second = await until('修复后启动新一轮独立复核', () => qualityRequests[4])
+    assert.equal(second.input.quality.stage, 'reviewing')
+    assert.equal(second.input.lastRealTest.passed, true)
+    assert.equal(second.input.quality.failedTest.id, failing.input.lastRealTest.id)
+    assert.notEqual(second.input.lastRealTest.id, first.input.lastRealTest.id)
+    assert.match(second.input.quality.changes.diff, /Math\.ceil/)
+    reply(second.res, review(passed))
+    await until('复核通过后等待人工审查', () => evaluate(
+      "!!main.querySelector('.quality-report[data-verdict=pass]') && !!document.querySelector('.badge.review') && !!document.querySelector('[data-action=finish]:enabled')"))
+    assert.equal(new Set(qualityRequests.map(item => item.input.session.id)).size, 5)
+    assert.equal(await evaluate('main.querySelectorAll(".quality-report").length'), 2)
+    assert.deepEqual(await evaluate("[...main.querySelectorAll('.session-title')].map(title => title.textContent)"),
+      ['会话 1', '会话 2 · 复核', '会话 3 · 修复', '会话 4 · 修复', '会话 5 · 复核'])
+    const card = "main.querySelector('.quality-report[data-verdict=pass]')"
+    await evaluate(`${card}.querySelector('summary').click(); ${card}.scrollIntoView({block:'center'}); true`)
+    assert.match(await evaluate(`${card}.innerText`), /checkout.mjs:2/)
+    await capture('quality-pass')
+    const history = [[failing.input.lastRealTest.id, '700 !== 900'], [second.input.lastRealTest.id, '订单运费验收通过']]
+    for (const [checkId, expected] of history) {
+      await evaluate(`${card}.querySelector('[data-check="${checkId}"]').click(); true`)
+      await until('从复核结论查看对应验收输出', () => evaluate(
+        `document.querySelector('[data-check-detail]')?.dataset.checkDetail === '${checkId}' && document.getElementById('check-output').textContent.includes('${expected}')`))
+      await click('tab', '[data-tab="overview"]')
+    }
+    await click('finish')
+    const id = coding.input.goalId
+    await until('独立复核完成前复验', () => f.onDisk(id).state === 'completed' && evaluate("!document.getElementById('create').disabled"))
+    assert.equal(f.onDisk(id).lastRealTest.purpose, 'finish')
+    assert.deepEqual((await f.run('checks', id)).checks.map(check => check.exitCode), [0, 0, 1, 0])
+    assert.equal(existsSync(join(project, path)), false)
+    await closeWindow()
+    await launch()
+    await until('重开窗口可查看已完成的复核', () => evaluate(`main.dataset.goal === '${id}' && !!${card}`))
+    assert.deepEqual(await evaluate(`[...${card}.querySelectorAll('[data-check]')].map(link => link.dataset.check)`), history.map(([id]) => id))
+    assert.equal(qualityRequests.length, 5)
+    t.diagnostic('独立复核跨段查到运费反例，补测失败后修复、再验收、再审和完成前复验通过。重开保留失败和通过记录，长路径在窄屏可读')
+  }
+
   await checkPlan()
   await checkFeedback()
   await checkToolCommands()
+  await checkQualityReview()
 
   await click('settings')
   assert.equal(await evaluate("document.getElementById('form').elements.key.value"), '')

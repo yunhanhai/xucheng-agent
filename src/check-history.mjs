@@ -40,7 +40,7 @@ function parseCheck(bytes, goal, id, expected) {
   try { check = JSON.parse(bytes) } catch { throw new ReportError('命令报告 JSON 已损坏。') }
   const legacy = check?.id === undefined && check?.purpose === undefined
   const tool = expected?.purpose === 'tool'
-  if (!check || !Array.isArray(check.argv) || !isDeepStrictEqual(check.argv, tool ? expected.argv : goal.testCmd) || check.cwd !== goal.workspace ||
+  if (!check || legacy && goal.quality || !Array.isArray(check.argv) || !isDeepStrictEqual(check.argv, tool ? expected.argv : goal.testCmd) || check.cwd !== goal.workspace ||
       check.diagnostics !== undefined && (!Array.isArray(check.diagnostics) || check.diagnostics.length > maxDiagnostics || !check.diagnostics.every(isCompilerDiagnostic)) ||
       typeof check.startedAt !== 'string' || !Number.isFinite(Date.parse(check.startedAt)) ||
       typeof check.finishedAt !== 'string' || !Number.isFinite(Date.parse(check.finishedAt)) ||
@@ -65,6 +65,12 @@ function expectedCheck(goal, id) {
   // Bind a tool report to the actual launch, even after the user changes permissions.
   const check = goal.checkpoints?.find(step => step.check?.id === id)?.check
   if (check?.purpose === 'tool') return check
+  // The review links must reopen the same outcome that the reviewer received, including a failed test.
+  if (goal.quality) {
+    if (goal.lastRealTest?.id === id) return goal.lastRealTest
+    const prior = goal.checkpoints.find(step => step.input.lastRealTest?.id === id)
+    if (prior) return prior.input.lastRealTest
+  }
   return goal.errors?.find(error => error.attemptId === id && error.purpose === 'tool')
 }
 

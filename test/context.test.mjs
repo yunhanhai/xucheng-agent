@@ -97,6 +97,36 @@ test('大项目交接优先缩短文件目录，压缩搜索页后按实交位�
   assert.deepEqual(messages, [system, handoff(input)])
 })
 
+test('复审交接在小预算下压缩差异和引用，区分已通过报告与反例失败记录，保留需求和已读源码', () => {
+  const changes = {
+    files: ['ship.ts', 'regression.test.ts'], totalFiles: 2, diff: '+运费🧪'.repeat(1900), truncated: false,
+    references: Array.from({ length: 24 }, (_, n) => ({ symbol: 'shippingCents', path: 'checkout.ts', line: n + 1 })),
+    referencesTruncated: false
+  }
+  const input = {
+    notes: [{ text: '保留输入顺序' }], code: { contents: [{ path: 'ship.ts', text: 'return BigInt(a) * BigInt(b)' }] },
+    quality: { stage: 'reviewing', changes, issue: { scenario: '乘法溢出' },
+      failedTest: { id: 'red', exitCode: 1, output: '错误'.repeat(700), editedFiles: ['regression.test.ts'] } },
+    lastRealTest: { id: 'green', passed: true, output: '回归用例通过' }
+  }
+  const messages = [system, handoff(input)]
+  const result = fitContext(messages, 512)
+  const sent = JSON.parse(result.messages.at(-1).content)
+  assert.ok(result.tokens <= 512)
+  assert.equal(estimateTokens(result.messages), result.tokens)
+  assert.deepEqual(sent.notes, input.notes)
+  assert.deepEqual(sent.code.contents, input.code.contents)
+  assert.deepEqual(sent.quality.issue, input.quality.issue)
+  assert.deepEqual(sent.quality.changes.files, changes.files)
+  assert.equal(sent.quality.changes.truncated, true)
+  assert.equal(sent.quality.changes.referencesTruncated, true)
+  assert.ok(sent.quality.changes.diff.isWellFormed())
+  assert.equal(sent.quality.failedTest.id, 'red')
+  assert.deepEqual(sent.quality.failedTest.editedFiles, ['regression.test.ts'])
+  assert.deepEqual(sent.lastRealTest, input.lastRealTest)
+  assert.deepEqual(messages, [system, handoff(input)])
+})
+
 test('必要文件本身超出预算时等待人调整，避免无限换会话或截断后发送', () => {
   const messages = [system, handoff({ code: { contents: [{ path: 'calc.mjs', text: 'a'.repeat(3000) }] } })]
   assert.throws(() => fitContext(messages, 512), error => {

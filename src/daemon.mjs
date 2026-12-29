@@ -13,6 +13,8 @@ import { ensureWorktree, snapshot } from './code-workspace.mjs'
 import { codeActions, codeContext, searchCode, validateEdits, writeEdits } from './code-files.mjs'
 import { verifyCode } from './acceptance.mjs'
 import { CodeReview } from './code-review.mjs'
+import { qualityEvidence } from './quality-evidence.mjs'
+import { checkCandidate, hiddenEdits, readVerdict } from './quality-review.mjs'
 import { environmentChecks } from './diagnostics.mjs'
 import { listChecks, readCheck } from './check-history.mjs'
 import { isDeepStrictEqual } from 'node:util'
@@ -38,30 +40,34 @@ function authorizedCommand(goal, argv) {
 
 async function modelTurn(id, signal) {
   const saved = store.get(id)
-  let connection, workspace, code
+  const reviewing = saved.quality?.stage === 'reviewing'
+  let connection, workspace, code, changes, view
   try {
     connection = connectionFor(saved)
     if (saved.executor === 'code') {
       // snapshot also verifies the worktree and covers new files that git diff alone omits.
-      let hash
-      if (saved.lastRealTest?.workspaceHash || saved.lastCommand?.workspaceHash) hash = (await snapshot(saved)).hash
+      if (reviewing || saved.lastRealTest?.workspaceHash || saved.lastCommand?.workspaceHash) view = await snapshot(saved)
       else await ensureWorktree(saved)
+      if (reviewing) {
+        checkCandidate(saved, view.hash)
+        changes = await qualityEvidence(saved, view, signal)
+      }
       code = await codeContext(saved, { tolerateReadErrors: true })
       if (saved.search) code.search = saved.search
-      if (saved.lastRealTest?.workspaceHash) code.lastTestMatches = hash === saved.lastRealTest.workspaceHash
-      if (saved.lastCommand?.workspaceHash) code.lastCommandMatches = hash === saved.lastCommand.workspaceHash
+      if (saved.lastRealTest?.workspaceHash) code.lastTestMatches = view.hash === saved.lastRealTest.workspaceHash
+      if (saved.lastCommand?.workspaceHash) code.lastCommandMatches = view.hash === saved.lastCommand.workspaceHash
     }
     workspace = await inspectWorkspace(saved.workspace, signal)
   } catch (error) {
     signal.throwIfAborted()
-    store.change(id, goal => failTurn(goal, error))
+    if (saved.session.id === store.get(id).session.id) store.change(id, goal => failTurn(goal, error))
     return
   }
   signal.throwIfAborted()
   if (saved.session.id !== store.get(id).session.id) return
   let turn
   const active = store.change(id, goal => {
-    try { turn = beginTurn(goal, workspace, code) }
+    try { turn = beginTurn(goal, workspace, code, changes) }
     catch (error) {
       if (error.code !== 'CONTEXT_BUDGET') throw error
       failTurn(goal, error)
@@ -72,7 +78,7 @@ async function modelTurn(id, signal) {
   const current = () => store.get(id).inFlight?.id === active.inFlight.id
   const controller = new AbortController()
   worker.request = controller
-  let progress, actions, usage, tasks, native, command
+  let progress, actions, usage, tasks, native, command, verdict
   try {
     const request = connection.transport === 'magpie' ? magpieCompletion : chatCompletion
     const requestSignal = AbortSignal.any([signal, controller.signal])
@@ -97,7 +103,8 @@ async function modelTurn(id, signal) {
     usage = { tokens: measured ?? estimate, estimated: !measured, overhead: Math.max(0, (measured || 0) - estimate) }
     progress = readProgress(raw)
     try {
-      if (active.plan) tasks = readPlan(raw, active.plan.stage, progress.status)
+      if (reviewing) verdict = readVerdict(raw, progress, view.files, active, handoff)
+      else if (active.plan) tasks = readPlan(raw, active.plan.stage, progress.status)
       if (active.executor === 'code') {
         actions = codeActions(raw)
         if (actions.runCommand !== undefined) {
@@ -126,6 +133,19 @@ async function modelTurn(id, signal) {
     goal.session.turns++
     Object.assign(goal.session, usage)
   })
+  if (verdict) {
+    try {
+      const after = await snapshot(active)
+      signal.throwIfAborted()
+      if (!current()) return
+      checkCandidate(store.get(id), after.hash)
+    } catch (error) {
+      signal.throwIfAborted()
+      if (current()) store.change(id, goal => failTurn(goal, error))
+      return
+    }
+    return complete({ reads: [], review: verdict })
+  }
   let check, prepared
   try {
     prepared = await validateEdits(active, actions.edits)
@@ -145,6 +165,10 @@ async function modelTurn(id, signal) {
       store.change(id, goal => {
         goal.inFlight.phase = 'editing'
         goal.inFlight.edits = prepared.edits.map(edit => edit.path)
+        if (goal.quality?.stage === 'repairing' && !goal.quality.failedTest) {
+          const added = prepared.edits.filter(edit => edit.beforeSha256 === null).map(edit => edit.path)
+          if (added.length) goal.quality.addedFiles = [...new Set([...(goal.quality.addedFiles || []), ...added])]
+        }
         const patches = actions.edits.filter(edit => edit.replacements)
         if (patches.length) goal.inFlight.patches = patches.map(edit => ({ path: edit.path, count: edit.replacements.length }))
       })
@@ -152,7 +176,18 @@ async function modelTurn(id, signal) {
       run.changed = prepared.changed
       signal.throwIfAborted()
     }
-    const finalCheck = progress.status === 'done' && (!active.plan || active.plan.stage === 'summarizing')
+    const finalCheck = !reviewing && progress.status === 'done' && (!active.plan || active.plan.stage === 'summarizing')
+    let before
+    if (finalCheck && active.quality) {
+      before = await snapshot(active)
+      const hidden = await hiddenEdits(active, before, actions.edits.map(edit => edit.path), signal)
+      signal.throwIfAborted()
+      if (!current()) return
+      if (hidden.length) return complete({ ...run, error: '以下已编辑的文件被 Git 忽略，无法交付，请核对忽略规则：' + hidden.slice(0, 16).join('、'), errorCode: 'NO_PROGRESS' })
+      if (active.quality.rejectedHash === before.hash) {
+        return complete({ ...run, error: '文件与复核退回时一致，请根据反例修复或补充验证用例后再提交。', errorCode: 'NO_PROGRESS' })
+      }
+    }
     if (command || finalCheck || actions.runTest && (!active.plan || active.plan.stage === 'executing')) {
       const purpose = command ? 'tool' : 'model'
       store.change(id, goal => {
@@ -164,7 +199,20 @@ async function modelTurn(id, signal) {
         if (command) authorizedCommand(store.get(id), command)
         store.change(id, goal => { Object.assign(goal.inFlight, { workerPid, report }) })
       }, purpose, command)
-      if (!signal.aborted) check.workspaceHash = (await snapshot(active)).hash
+      if (!signal.aborted) {
+        const after = await snapshot(active)
+        if (before && before.hash !== after.hash) {
+          run.error = '验收期间工作树发生变化，请核对改动后重新验收。'
+          run.errorCode = 'WORKSPACE_CHANGED'
+        } else check.workspaceHash = after.hash
+        const quality = store.get(id).quality
+        if (quality?.stage === 'repairing' && purpose === 'model') {
+          if (!check.passed) run.addedFiles = quality.addedFiles?.filter(path => after.files.includes(path))
+          else if (before && quality.failedTest) {
+            run.missingFiles = quality.failedTest.addedFiles?.filter(path => !after.files.includes(path))
+          }
+        }
+      }
     }
   } catch (error) {
     if (!signal.aborted) {
@@ -173,7 +221,7 @@ async function modelTurn(id, signal) {
         goal.state = 'blocked'
         goal.errors.push({ at: new Date().toISOString(), code: 'CODE_INTERRUPTED', message: error.message,
           sessionId: goal.session.id, attemptId: goal.inFlight.id,
-          ...(goal.plan && { session: goal.session, task: activeTask(goal.plan) }) })
+          ...((goal.plan || goal.quality) && { session: goal.session, task: activeTask(goal.plan) }) })
       })
     }
     return
@@ -263,18 +311,29 @@ function desktopGoal(goal) {
         return `${file.path}:${file.startLine}–${file.endLine}`
       })
     const input = { session, guard, lastRealTest: report(lastRealTest), lastCommand: report(lastCommand), plan: plan && { task: plan.task } }
+    if (step.input.quality) {
+      const { stage, changes, failedTest } = step.input.quality
+      input.quality = { stage }
+      input.notesCount = step.input.notes.length
+      if (step.review && changes) {
+        if (failedTest) input.quality.failedTest = { id: failedTest.id, exitCode: failedTest.exitCode, missingFiles: failedTest.missingFiles }
+        const { totalFiles, truncated, references, referencesTruncated } = changes
+        input.quality.changes = { totalFiles, truncated, references, referencesTruncated }
+      }
+    }
     if (handoff) input.handoff = { ...handoff, summary: lastProgress?.summary, next,
       lastTestMatches: code?.lastTestMatches, lastCommandMatches: code?.lastCommandMatches }
     return { ...step, readFiles, input }
   })
   const { search, ...view } = goal
+  if (goal.quality) view.quality = { stage: goal.quality.stage }
   return { ...view, checkpoints, lastRealTest: report(goal.lastRealTest), lastCommand: report(goal.lastCommand) }
 }
 
 async function dispatch(input) {
   if (stopping) throw new CommandError('后台正在停止。')
   if (input?.command === 'magpie') {
-    if (!['submit', 'submit-guarded', 'submit-tools', 'resume', 'message'].includes(input.operation)) throw new CommandError('不支持的 Magpie 操作。')
+    if (!['submit', 'submit-guarded', 'submit-tools', 'submit-quality', 'resume', 'message'].includes(input.operation)) throw new CommandError('不支持的 Magpie 操作。')
     const target = input.operation.startsWith('submit') ? null : store.get(input.id)
     if (target?.executor !== 'demo') {
       if (input.model?.transport !== 'magpie' || !isDeepStrictEqual(input.model, modelConfig())) {
@@ -284,7 +343,7 @@ async function dispatch(input) {
     }
     input = { ...input, command: input.operation }
   }
-  if (['submit-guarded', 'submit-tools'].includes(input?.command)) input = { ...input, command: 'submit' }
+  if (['submit-guarded', 'submit-tools', 'submit-quality'].includes(input?.command)) input = { ...input, command: 'submit' }
   switch (input?.command) {
     case 'diagnostics':
       return { checks: await environmentChecks() }

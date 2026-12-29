@@ -13,7 +13,7 @@ const usage = `续程 Agent · Windows
        [--plan] [--rounds 100] [--context-tokens 244000] [--retries 5|forever] [--workspace Git根目录] [--expect-text "必须包含的文字"]
   node src/cli.mjs list
   node src/cli.mjs submit "代码目标" --executor code --project 路径 --criteria "验收条件" --test '["node","check.mjs"]' [--plan] [--rounds 100] [--context-tokens 244000]
-       [--allow-command '["npm","run","build"]' ...]
+       [--allow-command '["npm","run","build"]' ...] [--quality-review]
   node src/cli.mjs commands 目标ID --allow-command '["npm","run","build"]' [--allow-command ...] | --clear
   node src/cli.mjs guards 目标ID [--rounds 100] [--context-tokens 244000]
   node src/cli.mjs edit-task 目标ID 子任务ID [--title "名称"] [--description "要求"]
@@ -53,7 +53,7 @@ async function run([command, ...args]) {
     const { positionals, values } = parseArgs({
       args, allowPositionals: true, options: {
         criteria: { type: 'string' }, executor: { type: 'string' }, 'step-ms': { type: 'string' },
-        plan: { type: 'boolean' }, 'context-tokens': { type: 'string' },
+        plan: { type: 'boolean' }, 'quality-review': { type: 'boolean' }, 'context-tokens': { type: 'string' },
         rounds: { type: 'string' }, retries: { type: 'string' }, workspace: { type: 'string' }, 'expect-text': { type: 'string' },
         project: { type: 'string' }, test: { type: 'string' }, 'test-timeout-ms': { type: 'string' }, 'allow-command': allowCommand
       }
@@ -69,6 +69,7 @@ async function run([command, ...args]) {
       project: values.project === undefined ? undefined : resolve(values.project),
       testCmd: values.test === undefined ? undefined : JSON.parse(values.test),
       toolCommands: parseCommands(values),
+      qualityReview: values['quality-review'],
       testTimeoutMs: values['test-timeout-ms'] === undefined ? undefined : Number(values['test-timeout-ms'])
     })
   } else if (command === 'commands') {

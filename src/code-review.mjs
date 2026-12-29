@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { applyPatch, digest, expectedAfterPatch, fingerprints, git, regularPath, repository, snapshot, targetConflict } from './code-workspace.mjs'
 import { verifyCode } from './acceptance.mjs'
+import { requireApproval } from './quality-review.mjs'
 import { CodeArchive } from './code-archive.mjs'
 
 // The Windows project root is canonicalized when the goal is created.
@@ -63,6 +64,7 @@ export class CodeReview {
         const before = await snapshot(goal)
         this.signal.throwIfAborted()
         if (before.hash !== goal.lastRealTest?.workspaceHash) throw new Error('验收后的文件已变化，请 resume 后重新验收。')
+        requireApproval(goal, before.hash)
         const runId = randomUUID()
         this.store.change(goal.id, current => { current.inFlight = { id: runId, phase: 'check', at: new Date().toISOString() } })
         const check = await verifyCode(goal, runId, this.signal, (workerPid, report) => {
@@ -134,6 +136,7 @@ export class CodeReview {
   async apply(goal, input) {
     const view = await snapshot(goal, input.files)
     if (!input.files?.length || view.hash !== input.hash) throw new Error('差异已变化，请重新预览。')
+    requireApproval(goal, view.workspaceHash)
     const conflict = await this.applicationConflict(goal, view.files)
     if (conflict) throw new Error(conflict.message + ' ' + conflict.files.join('、'))
     await applyPatch(goal.project, view.patch, { check: true })

@@ -4,6 +4,10 @@
 
 ## 当前已完成
 
+- **0.3.3 交付前独立复核。** 桌面新代码对话和高级代码任务默认启用，可在创建时取消。CLI 用 `--quality-review` 开启，可搭配 `--plan`。同一模型在新会话中根据用户要求、代码、真实命令记录独立复核，按需只读检索。发现反例会转入修复，验收后再次复核。额外模型调用随实际检查和修复轮数增加。设置与原生线程规则见 [README](README.md)。
+- `src/quality-evidence.mjs` 提取有界的 Git 差异和跨文件候选引用，`src/quality-review.mjs` 检查引用、角色权限、工作树和报告。`src/model-run.mjs`、`src/plan.mjs`、`src/goals.mjs`、`src/daemon.mjs`、`src/context.mjs` 保存角色、反例、失败验收、追问和中断恢复。`src/cli.mjs`、`src/ipc.mjs` 用 `submit-quality` 防止旧后台忽略新选项。启用时使用格式 7，兼容格式 1 至 6。
+- `src/code-workspace.mjs`、`src/code-review.mjs` 使局部应用、确认完成和批准的完整差异对应，`src/check-history.mjs` 核对复核相关的实际报告。`web/app.js`、`web/plan.js`、`web/conversation.js`、`web/style.css` 展示会话阶段、反例、可能受影响的位置和按 ID 回看的验收链接。回归见 `test/quality-evidence.test.mjs`、`test/quality-review.test.mjs`、`test/context.test.mjs` 及 `scripts/check-desktop.mjs`。
+
 - **0.3.2 代码工具、跨文件修改与命令交接。** 在新对话的“会话设置”或“高级任务”选项目，展开“终端权限”允许按锁安装、构建和具体命令。已有代码对话可调整权限。CLI 提供可重复的 `--allow-command` 和 `commands`。授权固定程序与参数，直接编程和执行中的子任务每轮至多调用一条命令。CLI、桌面和后台共用接口，设置工具列表或保留按行读取请求时使用格式 6，兼容格式 1 至 5。[操作说明](README.md)
 - `src/daemon.mjs`、`src/goals.mjs`、`src/model-run.mjs`、`src/plan.mjs` 和 `src/context.mjs` 管理权限、答复计数和编程交接。已答复进入文件或命令阶段时持久计一轮，中断核对后沿用实际报告。工具失败可按重试预算继续修复。`src/acceptance.mjs`、`src/check-worker.mjs`、`src/check-history.mjs`、`src/compiler-diagnostics.mjs` 区分工具、自动验收和完成前复验，支持历史核对与编译定位。
 - `src/code-files.mjs` 和 `src/code-workspace.mjs` 提供按路径或内容分页搜索、按行读取和局部替换。`web/command-options.js`、`web/app.js`、`web/conversation.js` 和 `web/style.css` 展示授权、各段工具结果、补丁次数和编译位置。用 `test/code-files.test.mjs`、`test/tool-command.test.mjs`、`test/compiler-diagnostics.test.mjs`、`test/context.test.mjs` 和 `scripts/check-desktop.mjs` 回归。
@@ -75,6 +79,50 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.3 交付前复核和跨段反例修复（2026-12-29）
+
+从 `main` 的 `56f438a` 接续。Windows、Node.js 26.13.1、npm 11.20.0、Git 2.56.0.windows.4、Electron 44.9.3。以下命令先在项目根目录、同一 PowerShell 中执行 `. .\scripts\project-env.ps1`。示例、脚本、报告都在本机。便携版与源码包的生成和验收见本节末尾。
+
+**本轮实施**
+
+- 编程交付或规划汇总后首先运行用户设置的验收。通过才另起只读复核会话。起始输入含目标、补充要求、约定、工作树、验收和最近的工具报告，剔除实现者的答复、总结和子任务结论。复核期间仅允许检索和读取。每次 `working` 需提出读取或检索，`done` 需给出依据、场景、预期、实际或推断、影响及有效路径。有变更时至少一个引用的变更文件在本次复核收到的差异或原文里出现。按实际发出的输入校验，支持跨段补读。
+- `revise` 把反例交给新的修复会话，规划模式追加子任务。复审保留首次正常退出且退出码非零的验收 ID、输出摘要、当轮编辑和失败前新增的文件。新增后移除的文件会提示再次核对覆盖。报告可区分代码推断、失败记录和通过记录。后台拦截原样交回、将已编辑文件隐藏到忽略规则中、验收期间改变交付差异和使用过期结论。退回累计次数、连续交付失败各受重试设置约束。
+- 已开始的写入或命令先记录结果。直接复核和修复中更新要求会重新处理，旧决定失效。实际发出却被新要求替代的请求有对应的会话记录。中断核对沿用已保存的报告和编辑清单。`pass` 后进入 `review`，用户仍需审查、选择应用文件及确认完成。选择单个文件也核对完整工作树差异。`finish` 复验通过且差异一致才进入 `completed`。
+
+**自动换段和编码工具**
+
+- `node scratch/quality-100.mjs` 通过真实源码 CLI 提交 `--quality-review`，沿用默认每段 100 轮和 244,000 token。目标 `b4a5a643-bec7-4ec2-9ac2-31fcb5c367ee`。本机模拟 Chat Completions，后台与端点按轮核对到 104 次请求、104 次答复、3 段，分别为 100、2、2 轮。检索 142,763 字节的账单文件 99 页，核对 1,980 笔。第 100 轮准备交接，示例 `build.mjs` 实际报 `ledger.mjs:1:25 FEE001`，退出 2。第 101 轮由轮数触发新会话，携带此前小计、诊断、失败报告和首行，局部修正并重新构建成功。第 102 轮验收通过。第 103 轮开始独立复核，收到构建和验收记录，定位两个使用点。第 104 轮拿到结算公式和两个程序，复核后确认完成，四次命令退出码为 2、0、0、0。413,820 分加 120 分得 413,940 分。[报告](artifacts/quality-100.json) · [日志](artifacts/quality-100.log)
+- `node scratch/quality-guard.mjs` 在进程内用合成输入检验复核本身的 100 轮守护及提前触发上下文守护。复核第 101 轮收到第 100 轮要求读的文件，仍可核实第 2 轮读到的源码。删除对应证据即拒绝。另一次模拟上报 244,000 token 后换段，保留反例、失败记录、通过记录及用户补充。[守护专项](artifacts/quality-guard.json)
+- `node scratch/quality-native.mjs --final` 使用真实 Codex CLI 0.180.0、目标 `565f546d-4bb0-4fa1-a817-6edf084db0d4`。测试进程的模块钩子仅将 Magpie 账户分派替换为指向本机固定 Responses SSE 的 `codexTurn`。真实后台和客户端回执与请求逐一对照，9 个不同原生轮次、5 条原生线程，每段 2、2、1、2、2 轮。5 轮复核输入均避开实现者结论，复核换段仍能接续。真实 Node 验收先通过，再因补测出现 `700 !== 900`，修复后验收通过。重启后台恢复 `review` 后，`finish` 复验通过。[原生线程报告](artifacts/quality-native-final.json) · [日志](artifacts/quality-native-final.log)
+
+**上版真实模型代码的精度反例**
+
+`node scratch/quality-case.mjs` 使用上版留存的真实模型首版改动和隔离工程。模型答复与修复步骤由本机脚本模拟。脚本独立运行验算器，根据首个实际偏差构造反例和回归断言，再根据重新验算结果决定是否通过。Git、命令、编译、测试、局部补丁、后台、CLI 实际运行。源码动态演练目标 `133549af-e1a2-43d6-95c1-93b2cb249215`。每段 2 轮，12 轮分 6 段。[报告](artifacts/quality-case-dynamic.json) · [日志](artifacts/quality-case-dynamic.log)
+
+| 会话 | 实际结果 |
+| --- | --- |
+| 第 1、2 段，1 至 4 轮 | 离线按锁安装，用 TypeScript 5.9.3 实际复现 `TS2322`。修复构建和常规计费，原有 4 项和常规 12 组通过。 |
+| 第 3 段，5 至 6 轮 | 初验已经通过。复核输入定位 `src/checkout.ts:6`、`src/quote.ts:6`。独立遍历 6,106 组精度边界，511 组出错，同仓 3 种重排中 2 种出错。首例少收 200 分，退回修复。 |
+| 第 4 段，7 至 8 轮 | 交接反例，新增 `tests/precision.test.mjs`，`npm test` 实际退出 1。 |
+| 第 5 段，9 至 10 轮 | 新会话收到同一份失败报告和文件摘要。对 `src/shipping.ts` 做 6 处局部替换，用 BigInt 处理整数中间结果。构建和验收通过。 |
+| 第 6 段，11 至 12 轮 | 独立复审收到原反例、补测失败记录及新的通过报告，再次验算。6,106 组精度边界和 3 种重排偏差均为 0，11,571 组常规订单、46,285 项断言通过。示例运费修正为 4,000,000,000,000,400 分。完成前复验通过。 |
+
+`node scratch/quality-view.mjs` 用开发版回看，核对 5 份交接，复审卡可按 ID 分别打开失败与通过记录。检查 16 幅截图和窄屏溢出，关闭客户端后后台仍可读，目标存档与 8 份报告逐字节一致。[回看记录](artifacts/quality-view-dev.json)
+
+**回归与交付**
+
+- 先复现交接压缩时超过预算、读文件重置交付次数、用户新要求与旧反例冲突、补测和运行分开时丢失新增用例路径。修复后 `npm.cmd test` 113/113 通过，0 跳过。进一步核对历史报告与当轮退出码，`node --test --test-concurrency=1 --test-name-pattern='初验漏过|先于检查点|暂停复核后|复核途中新增|验收历史兼容|中断复验拒收|暂停期间缺失' test/quality-review.test.mjs test/check-history.test.mjs` 7/7 通过。54 个 JS 模块通过 `node --check`。[压缩复现](artifacts/quality-context-before.log) · [边界复现](artifacts/quality-bounds-before.log) · [完整回归](artifacts/quality-full.log) · [报告与恢复](artifacts/quality-evidence-final.log)
+- `npm.cmd run test:desktop` 真实开发版 Electron 桌面通过，44 次本机模拟请求。检查默认开关、按目录选择、复核两次、修复、反例、跨文件引用、开关窗口、分别打开失败和成功输出及窄屏显示。[开发版回归](artifacts/quality-desktop-final.log)
+- `npm.cmd run dist:win` 后解压到 `scratch/portable-check-0.3.3`，逐文件核对 2,057 个文件，EXE 版本为 0.3.3。以下 `<解压目录>` 指该目录下的 `Xucheng-Agent-0.3.3-win-x64`。`node scripts/check-desktop.mjs '<解压目录>\Xucheng Agent.exe'` 完整桌面回归通过，44 次本机模拟请求，含按 ID 打开首次失败与当前通过记录、重开窗口和窄屏。通过 `ui-design-toolkit` 记录本机交互及验证结果一次。[打包记录](artifacts/quality-build.log) · [解压时逐文件比对](artifacts/quality-copy.json) · [便携版回归](artifacts/quality-win-desktop.log)
+- `node scratch/quality-case.mjs '<解压目录>'` 在包内运行时和 CLI 重跑上述精度反例，目标 `5a05356d-4933-49c7-8fda-a1369e2ffbe7` 进入 `completed`。两端核对 12 次模型请求，6 段各 2 轮。8 份命令退出码依次为 0、1、0、0、1、0、0、0。复审前和完成后两次独立验算均重现上述修复结果，原仓库干净。`node scratch/quality-view.mjs '<解压目录>'` 用解压版 Electron 重开该目标，检查 12 轮、5 次交接及 8 份报告。[完整报告](artifacts/quality-case-win.json) · [执行日志](artifacts/quality-case-win.log) · [窗口回看](artifacts/quality-view-win.json) · [反例](artifacts/quality-views/win-revise.png) · [接力修复](artifacts/quality-views/win-repair.png) · [复审](artifacts/quality-views/win-pass.png) · [失败输出](artifacts/quality-views/win-red.png) · [修复通过](artifacts/quality-views/win-green.png)
+- `node scratch/quality-100-view.mjs '<解压目录>'` 用解压版核对源码版产生的 104 轮和 4 份命令历史。两组回看均在关闭客户端后重连后台，存档及报告逐字节一致。另用新版包内 `GoalStore` 只读加载、查询和列举 0.2.8 至 0.3.2 的五个历史样例目录，格式 3、5、6 的七个目标和检查点保留原来的执行设置。[104 轮窗口回看](artifacts/quality-100-view.json) · [第 100 轮交接](artifacts/quality-views/win-100.png) · [独立复核](artifacts/quality-views/win-100-review.png) · [旧版读取](artifacts/quality-legacy.json)
+- 本机 [104 轮回看](artifacts/Open-100-0.3.3.cmd) 与 [12 轮反例修复回看](artifacts/Open-Quality-0.3.3.cmd) 依赖当前 `artifacts` 和 `scratch` 示例目录，用于查看历史，配套模拟服务均已结束。`& .\scratch\check-quality-start.ps1 -Example 100`、`& .\scratch\check-quality-start.ps1 -Example Quality` 均实际打开对应 0.3.3 窗口，关窗后台仍可连接，存档摘要一致，验证结束后各自停止。[100 轮入口](artifacts/quality-launch-100.json) · [精度入口](artifacts/quality-launch-Quality.json)
+- Windows 便携预览版未签名。便携目录和两份 ZIP 随最终 `HANDOFF.md` 同步后，`& .\artifacts\verify-0.3.3.ps1` 可核对便携版 2,057 个文件、其中工作区的 52 个文件，以及源码包 79 个文件、版本、许可和 SHA-256。解压测试时和同步文档后的校验值分别保存在两份报告中。已核对进程、活动引用、Git 和文件摘要，仅对该次解压测试副本标记 `scratch/portable-check-0.3.3_可删除+2026-12-29`。演练工作树、存档和报告用于复查。[同步前](artifacts/quality-release-before.json) · [交付校验](artifacts/quality-release.json) · [SHA-256](artifacts/Xucheng-Agent-0.3.3-win-x64-SHA256SUMS.txt)
+
+**真实模型与待验证范围**
+
+2026-12-29 北京时间 17:56 再次核对，Magpie 正常运行，指定的“xingchiapi-测试”与 `api.xingchiapi.com` 匹配。当前该供应商暴露模型数为 0，`xingchiapi/gpt-6.3-astra` 仍未列出。本轮真实上游模型调用 0 次。自动换段、诊断、工具和验收链路已在以上场景验证。在线模型自主发现反例、同一模型独立复核的实际漏检率、真实服务连续 100 轮和自然触发 244k 上下文仍待测试。引用检索仅提供候选位置，复杂跨语言项目待验证。[供应商核对](artifacts/quality-provider-final.json)
 
 ### 0.3.2 编程工具与跨段重构（2026-12-29）
 
@@ -716,6 +764,8 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 项目环境脚本将临时目录、npm 缓存和默认数据目录分别指向 `scratch\tmp`、`scratch\npm-cache` 和 `data\`。M1 的进程与磁盘测试使用两步演示执行器，M2 的模拟服务覆盖跨会话与限流，M3 已运行真实代码验收命令。线上模型质量、机器并发能力和与 Hermes 的同条件对比仍待后续验证。
 
 ## 下一步可直接执行
+
+0.3.3 的真实复核实测须等指定供应商重新列出模型。恢复时先检查唯一模型及网关范围。在 `scratch/` 另建隔离工程，沿用 `scratch/engineering-032` 的起点、锁文件、验算器。通过新版桌面新建编程对话，选择项目、`npm test`、按锁安装、构建、每段 2 轮并启用独立复核。先观察模型能否自主发现大整数边界和受影响调用方，逐条核对 Magpie 请求及原生线程回执。检查退回后是否补测、局部修复、复审并复验。将结果与独立验算器对照。原有对话使用原设置，保留样例和记录。
 
 接手时核对 `git status -sb`、`git log -2 --oneline` 和远端 `main`。真实模型测试仅限上文指定的 Magpie 测试服务。先核对 `xingchiapi-测试`、`api.xingchiapi.com` 和 `xingchiapi/gpt-6.3-astra` 是否已恢复。恢复后打开 [原对话](artifacts/Open-Shipping-0.3.2.cmd) 点“继续执行”即可接续已有的精度追问。亦可在项目环境下对原样例运行 `node scratch/engineering-follow.mjs '.\artifacts\Xucheng-Agent-0.3.2-win-x64\Xucheng Agent.exe' --resume`。核对先失败、再局部修复、构建与验收，运行 `node scratch/engineering-audit.mjs <工作树>` 和 `node scratch/precision-audit.mjs <工作树>`，再做桌面复验。保留已有对话、测试现场、归档副本和验收报告。
 

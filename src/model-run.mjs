@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { disposition, retryTime } from './model-policy.mjs'
 import { estimateTokens, fitContext } from './context.mjs'
 import { activeTask, advancePlan, planBrief, planInstructions, repairPlan, restartPlan } from './plan.mjs'
+import { repairInstructions, reviewInstructions } from './quality-review.mjs'
 
 export const defaultContext = 244000
 
@@ -28,12 +29,16 @@ const editing = '修改用 edits 数组（最多16项）。先读后改，每项
 
 function instructions(goal) {
   let prompt = system
-  if (goal.executor === 'code') {
+  if (goal.quality?.stage === 'reviewing') {
+    prompt = codeSystem + reviewInstructions
+  } else if (goal.executor === 'code') {
     prompt = codeSystem
     if (!goal.plan || goal.plan.stage === 'executing') prompt += editing
+    if (goal.quality?.stage === 'repairing' && (!goal.plan || goal.plan.stage === 'executing')) prompt += repairInstructions
+    if (goal.quality) prompt += '实现时主动根据项目约定检查极值、异常输入、兼容性和跨文件影响，尽量补充能捕获回归的测试。自动验收通过后将独立复核。'
     if (!goal.plan) prompt += '完成修改时返回 done，后台运行 testCmd，真实失败会出现在 lastRealTest，继续修正直到通过。'
   }
-  if (goal.plan) prompt += planInstructions(goal.plan.stage, goal.executor === 'code')
+  if (goal.plan && goal.quality?.stage !== 'reviewing') prompt += planInstructions(goal.plan.stage, goal.executor === 'code')
   return prompt + 'title 是首问，notes 是后续要求。按最新要求逐项核对验收。guard.prepare 为真时，在本轮 summary 写清累计结果、决定和约束，evidence 只列实测依据，next 写首个未完操作。' +
     '接到 handoff 时按最新现场和实际报告续做，避免重放已完成的操作。任务完成即可交付。用用户的语言回答，代码用 Markdown 代码块。'
 }
@@ -60,6 +65,7 @@ export function modelFields(config, workspace, rounds, retries, expectText, cont
 export function rotate(goal, reason) {
   const { id, number, turns, requests } = goal.session
   goal.session = session(number + 1, reason, goal.plan)
+  if (goal.quality) goal.session.qualityStage = goal.quality.stage
   goal.session.previous = { id, number, turns, requests, rounds: goal.rounds }
 }
 
@@ -72,18 +78,33 @@ function changeRole(goal, reason) {
 }
 
 export function replan(goal) {
+  if (goal.quality) goal.quality = { stage: 'coding' }
   restartPlan(goal)
   changeRole(goal, '按新要求重新规划')
 }
 
-export function beginTurn(goal, workspace, code) {
+export function restartCoding(goal) {
+  const prior = goal.session
+  if (goal.plan) replan(goal)
+  else {
+    goal.quality = { stage: 'coding' }
+    changeRole(goal, '核对最新要求和文件')
+  }
+  // A role can be waiting to start when the user changes the brief. Keep the last real handoff.
+  if (!prior.requests && !prior.turns && prior.previous && !goal.errors.some(error => error.sessionId === prior.id)) {
+    goal.session.number = prior.number
+    goal.session.previous = prior.previous
+  }
+}
+
+export function beginTurn(goal, workspace, code, changes) {
   goal.contextTokens ??= defaultContext
   const limit = goal.contextTokens
   if (goal.session.turns >= goal.rounds) rotate(goal, '已达到每会话轮数上限')
   else if (goal.session.tokens >= limit) rotate(goal, '已达到上下文上限')
   // Pack the current handoff first. Replaying an oversized original instead of the sent summary
   // would force a new session on every subsequent turn of the child task.
-  let turn = turnMessages(goal, workspace, code)
+  let turn = turnMessages(goal, workspace, code, changes)
   const history = []
   for (const step of goal.checkpoints) {
     if (step.sessionId !== goal.session.id) continue
@@ -93,7 +114,7 @@ export function beginTurn(goal, workspace, code) {
   const tokens = turn.tokens + estimateTokens(history)
   if (history.length && tokens + (goal.session.overhead || 0) > limit) {
     rotate(goal, '已达到上下文上限')
-    turn = turnMessages(goal, workspace, code)
+    turn = turnMessages(goal, workspace, code, changes)
   } else if (history.length) {
     turn.messages.splice(1, 0, ...history)
     turn.tokens = tokens
@@ -115,6 +136,8 @@ function guardFor(goal) {
 }
 
 function nextStep(goal, last) {
+  if (goal.quality?.stage === 'reviewing') return last?.result.next || '核对代码差异和调用点，构造边界输入，独立检查验收是否充分。'
+  if (last?.review?.verdict === 'revise' && goal.quality?.stage === 'repairing') return '先复现复核发现的反例，再修复并重新验收。'
   const task = activeTask(goal.plan)
   if (task && (last?.input.plan?.task?.id !== task.id || last.input.plan.task.revision !== task.revision)) {
     return '按当前分工执行「' + task.title + '」，核对最新要求与已有成果。'
@@ -125,17 +148,21 @@ function nextStep(goal, last) {
     return '先核对失败命令的诊断、输出和当前文件，再修正问题。'
   }
   if (last?.check && !last.check.passed && last.check.id === goal.lastRealTest?.id) {
-    return '上次验收失败，先核对 lastRealTest 和当前文件，再修正未通过的部分。'
+    return '上次验收失败，先核对验收报告和当前文件，再修正未通过的部分。'
   }
   return last?.result.next || '按验收条件推进目标'
 }
 
-function turnMessages(goal, workspace, code = null) {
-  const last = goal.checkpoints.at(-1)
+function turnMessages(goal, workspace, code, changes) {
+  const quality = goal.quality
+  const reviewing = quality?.stage === 'reviewing'
+  // Carry the reviewer's own progress across segments without replaying the author's conclusions.
+  const recent = goal.checkpoints.slice(reviewing ? Math.max(goal.checkpoints.length - 8, quality.candidateStep) : -8)
+  const last = recent.at(-1)
   const { previous, ...current } = goal.session
   const freshSession = previous && last?.sessionId !== current.id
-  const recent = goal.checkpoints.slice(-8)
-  const editedFiles = [...new Set(recent.flatMap(step => step.editedFiles || []))].slice(-16)
+  const editedFiles = reviewing ? changes.files.slice(0, 16) : [...new Set(recent.flatMap(step => step.editedFiles || []))].slice(-16)
+  const errors = reviewing ? goal.errors.slice(quality.errorStart) : goal.errors
   const handoff = {
     goalId: goal.id, title: goal.title, criteria: goal.criteria, notes: goal.notes,
     session: current, guard: guardFor(goal), completedTurns: goal.checkpoints.length,
@@ -145,30 +172,42 @@ function turnMessages(goal, workspace, code = null) {
       ...(check?.purpose === 'tool' && { command: check.argv, exitCode: check.exitCode, passed: check.passed })
     })),
     lastProgress: last?.result ?? null, next: nextStep(goal, last),
-    recentErrors: goal.errors.filter(error => error.code !== 'CONTEXT_BUDGET').slice(-8), workspace, expectText: goal.expectText,
+    recentErrors: errors.filter(error => error.code !== 'CONTEXT_BUDGET').slice(-8), workspace, expectText: goal.expectText,
     lastTextCheck: goal.lastCheck, lastRealTest: goal.lastRealTest ?? null,
     ...(goal.lastCommand && { lastCommand: goal.lastCommand }),
+    ...(quality && { quality: { stage: quality.stage, issue: quality.issue, failedTest: quality.failedTest, changes } }),
     ...(goal.plan && { plan: planBrief(goal) }),
-    ...(goal.executor === 'code' && { code: { ...code, toolCommands: goal.toolCommands || [] }, testCmd: goal.testCmd })
+    ...(goal.executor === 'code' && { code: { ...code, toolCommands: reviewing ? [] : goal.toolCommands || [] }, testCmd: goal.testCmd })
   }
   const fresh = [{ role: 'system', content: instructions(goal) }, { role: 'user', content: JSON.stringify(handoff) }]
-  const summaries = goal.plan?.tasks.map(task => task.completedStep && goal.checkpoints[task.completedStep - 1].result.summary)
+  const summaries = reviewing ? [] : goal.plan?.tasks.map(task => task.completedStep && goal.checkpoints[task.completedStep - 1].result.summary)
   const { messages, tokens } = fitContext(fresh, goal.contextTokens, summaries)
   return { messages, tokens, handoff: messages === fresh ? handoff : JSON.parse(messages.at(-1).content) }
 }
 
+// Recovery may have a finished worker report even when the model checkpoint was interrupted.
+function rememberFailedTest(goal, check, addedFiles = goal.quality?.addedFiles) {
+  const { quality, inFlight } = goal
+  if (quality?.stage !== 'repairing' || quality.failedTest || inFlight.reportError ||
+      check?.purpose !== 'model' || check.id !== inFlight.id || check.reason !== null || !check.exitCode) return
+  quality.failedTest = { id: check.id, exitCode: check.exitCode, editedFiles: inFlight.edits || [],
+    addedFiles: addedFiles || [], output: check.output.slice(-1500).toWellFormed() }
+  delete quality.addedFiles
+}
+
 export function acknowledgeUnknown(goal, note) {
   const { purpose, argv, workerPid, native, phase, sessionId, answered } = goal.inFlight
+  if (phase === 'check') rememberFailedTest(goal, goal.lastRealTest)
   // Older versions saved the action before counting the model reply. A manual finish has no sessionId.
   if (!answered && phase && sessionId === goal.session.id) goal.session.turns++
   goal.errors.push({
     ...(native && { native }),
-    ...(goal.plan && { session: goal.session, task: activeTask(goal.plan) }),
+    ...(goal.inFlight.edits?.length && { editedFiles: goal.inFlight.edits }),
+    ...((goal.plan || goal.quality) && { session: goal.session, task: activeTask(goal.plan) }),
     ...(purpose === 'tool' && { purpose, argv, workerPid }),
     at: new Date().toISOString(), sessionId: goal.session.id, action: 'reconciled',
     attemptId: goal.inFlight.id, message: note
   })
-  if (!goal.plan?.needsReplan && goal.plan?.stage !== 'done') rotate(goal, '用户已核对中断的请求')
   goal.inFlight = null
 }
 
@@ -201,7 +240,10 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
       if (purpose === 'tool') {
         Object.assign(step.check, { purpose, argv, workerPid })
         goal.lastCommand = codeRun.check
-      } else goal.lastRealTest = codeRun.check
+      } else {
+        goal.lastRealTest = codeRun.check
+        rememberFailedTest(goal, codeRun.check, codeRun.addedFiles)
+      }
     }
     goal.readFiles = codeRun.reads
     if (codeRun.search) {
@@ -212,24 +254,45 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
     } else delete goal.search
   }
   const revised = input.plan?.task && activeTask(goal.plan)?.revision !== input.plan.task.revision
-  if (goal.plan && (newNotes || revised)) {
+  if (newNotes && goal.quality?.stage === 'repairing') {
+    restartCoding(goal)
+  } else if (goal.plan && (newNotes || revised)) {
     // A file write already in progress must be recorded before adopting a new brief.
     if (newNotes && goal.plan.stage !== 'planning') replan(goal)
     else if (revised) rotate(goal, '子任务已调整')
   } else if (codeRun?.error || codeRun?.check && !codeRun.check.passed) {
     const message = codeRun.error || (codeRun.check.purpose === 'tool' ? '工具命令失败，请核对命令输出和编译位置。' : '真实命令验收失败，请根据退出码和输出修正。')
-    if (goal.plan?.stage === 'summarizing' && codeRun.check && !codeRun.check.passed) {
-      // Count consecutive failed deliveries even when a repair itself spans multiple successful turns.
-      goal.failures = goal.plan.failedChecks || 0
-      goal.plan.failedChecks = goal.failures + 1
-      failTurn(goal, Object.assign(new Error(message), { code: 'INVALID_PROGRESS' }))
-      repairPlan(goal)
-      changeRole(goal, '验收失败，交给子任务修复')
+    const code = codeRun.errorCode || 'INVALID_PROGRESS'
+    // A successful read between two failed deliveries must not reset the delivery budget.
+    const delivery = goal.plan?.stage === 'summarizing' ? goal.plan : !goal.plan && result.status === 'done' && goal.quality
+    if (delivery && (codeRun.check || code === 'NO_PROGRESS')) {
+      goal.failures = delivery.failedChecks || 0
+      delivery.failedChecks = goal.failures + 1
+      failTurn(goal, Object.assign(new Error(message), { code }))
+      if (goal.plan) {
+        repairPlan(goal, goal.quality?.issue)
+        changeRole(goal, '验收失败，交给子任务修复')
+      }
       return
     }
-    return failTurn(goal, Object.assign(new Error(message), { code: 'INVALID_PROGRESS' }))
+    return failTurn(goal, Object.assign(new Error(message), { code }))
   } else if (repeated) return stalled()
-  else if (result.status === 'done' && goal.plan && goal.plan.stage !== 'summarizing') {
+  else if (codeRun?.review) {
+    const decision = codeRun.review
+    goal.checkpoints.at(-1).review = decision
+    if (decision.verdict === 'revise') {
+      const rejections = (goal.quality.rejections || 0) + 1
+      const exhausted = goal.retries !== null && rejections > goal.retries
+      if (exhausted) failTurn(goal, Object.assign(new Error('独立复核已用完修复次数，请核对反例后继续。'), { code: 'REVIEW_LIMIT' }))
+      goal.quality = { stage: 'repairing', issue: decision, rejections, rejectedHash: goal.lastRealTest.workspaceHash }
+      if (goal.plan) repairPlan(goal, decision)
+      changeRole(goal, '独立复核发现问题，交回修复')
+      if (exhausted) return
+    } else {
+      goal.quality = { stage: 'passed' }
+      goal.state = 'review'
+    }
+  } else if (result.status === 'done' && goal.plan && goal.plan.stage !== 'summarizing') {
     const reason = advancePlan(goal, tasks)
     changeRole(goal, reason)
   } else if (result.status === 'done' && goal.executor === 'model') {
@@ -239,6 +302,13 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
       return failTurn(goal, Object.assign(new Error('文本验收失败：成果缺少指定的预期文本。'), { code: 'INVALID_PROGRESS' }))
     }
     if (!newNotes) goal.state = 'completed'
+  } else if (result.status === 'done' && !newNotes && goal.quality) {
+    if (goal.plan) delete goal.plan.failedChecks
+    delete goal.quality.failedChecks
+    delete goal.quality.addedFiles
+    if (codeRun.missingFiles?.length) goal.quality.failedTest.missingFiles = codeRun.missingFiles
+    Object.assign(goal.quality, { stage: 'reviewing', candidateStep: goal.checkpoints.length, errorStart: goal.errors.length })
+    changeRole(goal, '验收通过，进入独立复核')
   } else if (result.status === 'done' && !newNotes) goal.state = 'review'
   else if (result.status === 'blocked' && !newNotes) goal.state = 'blocked'
   if (goal.plan && ['review', 'completed'].includes(goal.state)) advancePlan(goal)
@@ -263,6 +333,7 @@ export function failTurn(goal, error, usage) {
   goal.failures++
   goal.retryAt = error.notBefore || 0
   if (action === 'rotate') rotate(goal, '服务要求更换会话')
+  if (goal.quality?.stage === 'reviewing' && error.code === 'STALE_REVIEW') restartCoding(goal)
   if (action === 'stop' || (goal.retries !== null && goal.failures > goal.retries)) {
     goal.state = 'blocked'
     return

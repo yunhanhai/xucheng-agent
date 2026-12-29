@@ -29,6 +29,9 @@ export function activeTask(plan) {
 // This is the shared brief. The raw message history stays inside each role's current session.
 export function planBrief(goal) {
   const { stage, cycle, tasks, previous } = goal.plan
+  if (goal.quality?.stage === 'reviewing') {
+    return { stage, cycle, tasks: tasks.map(({ title, revision, description }) => ({ title, ...(revision && { revision, description }) })) }
+  }
   if (stage === 'planning') return { stage, cycle, previous }
   const task = activeTask(goal.plan)
   const planningStep = goal.checkpoints.findLast(step => step.input.plan?.stage === 'planning' && step.result.status === 'done')
@@ -85,8 +88,10 @@ export function advancePlan(goal, tasks) {
   return '子任务已完成，返回主会话'
 }
 
-export function repairPlan(goal) {
-  const task = newTask('修复验收失败', '核对最近的实际验收结果 lastRealTest，修复尚未通过的部分，保留已有成果和测试。')
+export function repairPlan(goal, issue) {
+  const task = issue
+    ? newTask('修复复核发现的问题', '复现并修复反例，补上回归测试，检查相关调用。' + issue.scenario)
+    : newTask('修复验收失败', '核对最近的实际验收结果 lastRealTest，修复尚未通过的部分，保留已有成果和测试。')
   task.state = 'running'
   goal.plan.tasks.push(task)
   goal.plan.stage = 'executing'

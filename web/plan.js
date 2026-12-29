@@ -91,7 +91,8 @@ function branch(g, key, parts) {
   const links = parts.map(part => {
     const latest = part.id === g.session.id
     const number = part.session?.number || part.number
-    const step = part.session?.stage === 'summarizing' ? '汇总' : part.session?.stage === 'planning' ? '规划' : ''
+    const step = part.session?.qualityStage === 'reviewing' ? '复核' :
+      part.session?.stage === 'summarizing' ? '汇总' : part.session?.stage === 'planning' ? '规划' : ''
     return `<li><button type="button" class="session-link" data-action="jump-session" data-id="${esc(g.id)}"
       data-scope="${esc(key)}" data-session="${esc(part.id)}" title="${esc(part.summary)}" ${latest ? 'data-latest' : ''}>
       <span>第 ${number} 段 ${step}${latest ? '<small>最新</small>' : ''}</span><span class="branch-summary">${esc(part.summary)}</span></button></li>`
@@ -167,8 +168,9 @@ export function renderPlan(g, parts, scope) {
   edit.hidden = !canEdit(g, active) || scope !== 'all' && scope !== active.id
   edit.dataset.task = active?.id || ''
   const stages = { planning: '主会话规划', executing: active?.title, summarizing: '主会话汇总', done: '主会话汇总' }
-  const live = g.plan.needsReplan ? '等待重新规划' : stages[g.plan.stage]
-  const title = scope === 'main' ? '主会话 · 规划与汇总' : selected ? selected.title : live
+  const live = g.quality?.stage === 'reviewing' ? '独立复核' : g.plan.needsReplan ? '等待重新规划' : stages[g.plan.stage]
+  const mainLabel = g.quality ? '主会话 · 规划、汇总与复核' : '主会话 · 规划与汇总'
+  const title = scope === 'main' ? mainLabel : selected ? selected.title : live
   const heading = document.getElementById('scope-title')
   heading.innerHTML = `${icon(scope === 'all' ? 'workflow' : 'message-square')}<strong>${esc(title)}</strong>`
   heading.title = title

@@ -1,7 +1,7 @@
 {
   "name": "xucheng-agent",
   "productName": "续程 Agent",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "description": "支持独立后台和跨会话续跑的个人代码 Agent",
   "license": "MIT",
@@ -13,7 +13,7 @@
   "scripts": {
     "start": "electron .",
     "setup:desktop": "node scripts/setup-desktop.mjs",
-    "test": "node --test --test-concurrency=1 test/daemon.test.mjs test/model.test.mjs test/code.test.mjs test/code-files.test.mjs test/tool-command.test.mjs test/compiler-diagnostics.test.mjs test/archive.test.mjs test/check-history.test.mjs test/diagnostics.test.mjs test/context.test.mjs test/plan.test.mjs test/feedback.test.mjs test/native-turn.test.mjs",
+    "test": "node --test --test-concurrency=1 test/daemon.test.mjs test/model.test.mjs test/code.test.mjs test/code-files.test.mjs test/tool-command.test.mjs test/compiler-diagnostics.test.mjs test/quality-evidence.test.mjs test/quality-review.test.mjs test/archive.test.mjs test/check-history.test.mjs test/diagnostics.test.mjs test/context.test.mjs test/plan.test.mjs test/feedback.test.mjs test/native-turn.test.mjs",
     "test:desktop": "node scripts/check-desktop.mjs",
     "dist:win": "node scripts/package-win.mjs"
   },
