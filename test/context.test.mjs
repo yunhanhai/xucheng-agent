@@ -72,6 +72,31 @@ test('搜索结果过长时逐步精简命中片段，给必要文件和上次�
   }
 })
 
+test('大项目交接优先缩短文件目录，压缩搜索页后按实交位置续取，保留最新命令的错误位置', () => {
+  const matches = Array.from({ length: 20 }, (_, i) => ({ path: `src/warehouse/price-${i}.ts`, line: i + 1, text: '价格'.repeat(90) }))
+  const diagnostic = { path: 'src/cart.ts', line: 42, column: 4, severity: 'error', code: 'TS2322', message: '需要整数' }
+  const input = {
+    code: { files: Array.from({ length: 200 }, (_, i) => `docs/仓库-${i}.md`), totalFiles: 50000,
+      search: { query: '价格', offset: 40, nextOffset: 60, matches, truncated: true } },
+    lastRealTest: { id: 'test', passed: true, output: '确认通过'.repeat(1000) },
+    lastCommand: { id: 'build', passed: false, diagnostics: [diagnostic], output: '编译详情'.repeat(1000) + 'TS2322' }
+  }
+  const messages = [system, handoff(input)]
+  const result = fitContext(messages, 320)
+  const sent = JSON.parse(result.messages.at(-1).content)
+  assert.ok(result.tokens <= 320)
+  assert.equal(estimateTokens(result.messages), result.tokens)
+  assert.equal(sent.code.totalFiles, 50000)
+  assert.ok(sent.code.files.length < 200)
+  const page = sent.code.search
+  assert.ok(page.matches.length > 0 && page.matches.length < 20)
+  assert.equal(page.nextOffset, 40 + page.matches.length)
+  assert.deepEqual(sent.lastCommand.diagnostics, [diagnostic])
+  assert.ok(sent.lastCommand.output.endsWith('TS2322'))
+  assert.equal(sent.lastRealTest.id, 'test')
+  assert.deepEqual(messages, [system, handoff(input)])
+})
+
 test('必要文件本身超出预算时等待人调整，避免无限换会话或截断后发送', () => {
   const messages = [system, handoff({ code: { contents: [{ path: 'calc.mjs', text: 'a'.repeat(3000) }] } })]
   assert.throws(() => fitContext(messages, 512), error => {

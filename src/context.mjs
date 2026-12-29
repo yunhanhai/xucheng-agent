@@ -21,8 +21,17 @@ export function fitContext(messages, limit, taskSummaries = []) {
     input.recentErrors = input.recentErrors.filter((error, index, errors) =>
       error.action === 'interrupted' || error.action === 'reconciled' || index === errors.length - 1)
   }
-  current.content = JSON.stringify(input)
-  tokens = estimateTokens(fresh)
+  const measure = () => {
+    current.content = JSON.stringify(input)
+    return estimateTokens(fresh)
+  }
+  tokens = measure()
+  // The index can be rediscovered by name. Keep requested source and exact matches first.
+  const files = input.code?.files
+  while (tokens > limit && files?.length) {
+    files.length = Math.floor(files.length / 2)
+    tokens = measure()
+  }
   if (tokens <= limit) return { messages: fresh, tokens }
 
   // Search hits are discovery aids. Keep file locations ahead of snippets and retain the precise report.
@@ -30,12 +39,13 @@ export function fitContext(messages, limit, taskSummaries = []) {
   if (search?.matches?.length) {
     search.truncated = true
     for (const hit of search.matches) delete hit.text
-    do {
-      current.content = JSON.stringify(input)
-      tokens = estimateTokens(fresh)
-      if (tokens <= limit) return { messages: fresh, tokens }
+    tokens = measure()
+    while (tokens > limit && search.matches.length > 1) {
       search.matches.length = Math.floor(search.matches.length / 2)
-    } while (search.matches.length)
+      search.nextOffset = (search.offset ?? 0) + search.matches.length
+      tokens = measure()
+    }
+    if (tokens <= limit) return { messages: fresh, tokens }
   }
 
   // Retain the latest reply if possible. Its cumulative summary and next action always carry over.
@@ -44,12 +54,18 @@ export function fitContext(messages, limit, taskSummaries = []) {
     delete input.lastProgress.evidence
   }
 
-  // Keep the report ID and outcome. If space permits, include the diagnostic tail.
-  const report = input.lastRealTest
-  const output = report?.output
-  if (output) report.output = ''
-  current.content = JSON.stringify(input)
-  tokens = estimateTokens(fresh)
+  // Keep report IDs, outcomes and source locations ahead of long command transcripts.
+  const reports = [input.lastCommand, input.lastRealTest].filter(Boolean)
+    .sort((a, b) => Date.parse(b.finishedAt) - Date.parse(a.finishedAt))
+  const outputs = reports.map(report => report.output)
+  for (const report of reports) if (report.output) report.output = ''
+  tokens = measure()
+  for (const report of reports.toReversed()) {
+    while (tokens > limit && report.diagnostics?.length > 1) {
+      report.diagnostics.length = Math.floor(report.diagnostics.length / 2)
+      tokens = measure()
+    }
+  }
   // Prefer full results from the most recent tasks. Never shorten the current assignment or user edits.
   for (const [index, summary] of taskSummaries.entries()) {
     if (tokens <= limit) break
@@ -58,23 +74,22 @@ export function fitContext(messages, limit, taskSummaries = []) {
     if (Buffer.byteLength(JSON.stringify(summary)) + 1 >= Buffer.byteLength(JSON.stringify(task.result))) continue
     delete task.result
     task.summary = summary
-    current.content = JSON.stringify(input)
-    tokens = estimateTokens(fresh)
+    tokens = measure()
   }
   if (tokens > limit) {
     const message = `本轮必要输入估算为 ${tokens} 个 token，超过当前预算 ${limit}。请提高上下文上限后继续。`
     throw Object.assign(new Error(message), { code: 'CONTEXT_BUDGET' })
   }
-  if (output) {
+  for (const [index, report] of reports.entries()) {
+    if (!outputs[index]) continue
     const remaining = (limit - tokens) * 3
-    report.output = output
+    report.output = outputs[index]
     // Measure escaped text exactly as sent, including newlines and quotes in command output.
     while (Buffer.byteLength(JSON.stringify(report.output)) - 2 > remaining) {
       const keep = Math.floor(report.output.length / 2)
       report.output = keep > 1 ? '…' + report.output.slice(-keep).toWellFormed() : ''
     }
-    current.content = JSON.stringify(input)
-    tokens = estimateTokens(fresh)
+    tokens = measure()
   }
   return { messages: fresh, tokens }
 }

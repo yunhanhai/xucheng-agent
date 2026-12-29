@@ -15,12 +15,16 @@ const system = '你是续程 Agent 的文本执行器。每轮推进用户目标
 const codeSystem = '你是续程 Agent 的代码执行器，在目标专属 Git 工作树里推进用户目标。' +
   '遵守工作区 AGENTS.md，先核对已有文件、改动与实际测试记录，按事实更新累计进展。' +
   '只输出 JSON，含 status（working/done/blocked）、summary、next、evidence；done 还需 answer 说明改动。' +
-  '工具放在 JSON 顶层。code.files 列出前 1000 个项目文件。用 working 和 search 字符串按原文查找，下一轮 code.search 给出匹配路径、行号和片段。' +
-  '读取用 working 和 readFiles 字符串数组（最多16项），下一轮 code.contents 给出 UTF-8 文本和 SHA-256。需要连用时直接请求下一步工具。'
-const editing = '修改用 edits 数组（最多16项），每项含 path、beforeSha256、text。先读后改，摘要必须匹配；新增文件摘要为 null，删除文件 text 为 null。' +
-  '文件上限128KiB。不要覆盖用户中途编辑。先读取子目录的 AGENTS.md 再修改其中代码。' +
-  '要在交付前测试，返回 "status":"working","runTest":true。后台在本轮编辑后运行预设 testCmd，下轮 lastRealTest 返回退出码和输出。' +
-  'code.lastTestMatches 为 false 时文件已经变化。只能按已收到的报告陈述测试结果，差异格式检查不验证代码行为。'
+  '工具放在 JSON 顶层。code.files 是项目文件预览，totalFiles 是总数。用 working 和 search 字符串按原文搜索，或 search:{query,path?,offset?,mode?}。' +
+  'path 可限定目录或文件，mode 为 files 时查找路径名。下轮 code.search 给出命中，翻页用 nextOffset 作为 offset。修改公共接口前查找引用和测试。' +
+  '用 working 和 readFiles 数组读取，最多16项。每项为路径字符串，或 {path,startLine,endLine}（1起含末行，最多400行）。' +
+  '下轮 code.contents 返回 UTF-8 文本和整文件 sha256。有 error 时按提示重新读取。单次整读或片段上限128KiB，搜索、分段和局部替换支持2MiB文件。'
+const editing = '修改用 edits 数组（最多16项）。先读后改，每项含 path、beforeSha256。局部补丁用 replacements:[{before,after}]，' +
+  '每文件1到32处，before 必须是原文件内非空、唯一且互不重叠的原文。跨文件修改可一次提交。整写用 text（最多128KiB），新增文件摘要为 null，删除文件 text 为 null。' +
+  '遵守子目录 AGENTS.md，保留用户编辑。仅当 code.toolCommands 有可用命令时，用 working 和 runCommand 逐项照抄一个完整参数数组；' +
+  '或用 working 和 runTest:true 运行预设 testCmd。每轮至多一条，在编辑后执行。下轮 lastCommand 为工具报告，lastRealTest 为独立的验收报告。' +
+  '根据退出码、输出和 diagnostics 的文件行列定位问题，读取相关代码再修复。code.lastCommandMatches 或 code.lastTestMatches 为 false 表示对应报告之后文件已变。' +
+  '只能按已收到的报告陈述测试结果，差异格式检查不验证代码行为。'
 
 function instructions(goal) {
   let prompt = system
@@ -117,6 +121,9 @@ function nextStep(goal, last) {
   }
   if (goal.plan?.stage === 'summarizing' && last?.input.plan?.stage !== 'summarizing') return '汇总各项成果并核对整体验收条件。'
   if (last && goal.notes.length > (last.input.notes?.length ?? 0) && last.result.status !== 'working') return '按新增要求继续，保留已完成的工作。'
+  if (last?.check?.purpose === 'tool' && !last.check.passed) {
+    return '先核对失败命令的诊断、输出和当前文件，再修正问题。'
+  }
   if (last?.check && !last.check.passed && last.check.id === goal.lastRealTest?.id) {
     return '上次验收失败，先核对 lastRealTest 和当前文件，再修正未通过的部分。'
   }
@@ -133,14 +140,16 @@ function turnMessages(goal, workspace, code = null) {
     goalId: goal.id, title: goal.title, criteria: goal.criteria, notes: goal.notes,
     session: current, guard: guardFor(goal), completedTurns: goal.checkpoints.length,
     ...(freshSession && { handoff: { ...previous, editedFiles, noteCount: goal.notes.length } }),
-    recentProgress: recent.map(({ number, result }) => ({
-      number, summary: result.summary.slice(0, 1000), evidence: result.evidence.slice(0, 500)
+    recentProgress: recent.map(({ number, result, check }) => ({
+      number, summary: result.summary.slice(0, 1000), evidence: result.evidence.slice(0, 500),
+      ...(check?.purpose === 'tool' && { command: check.argv, exitCode: check.exitCode, passed: check.passed })
     })),
     lastProgress: last?.result ?? null, next: nextStep(goal, last),
     recentErrors: goal.errors.filter(error => error.code !== 'CONTEXT_BUDGET').slice(-8), workspace, expectText: goal.expectText,
     lastTextCheck: goal.lastCheck, lastRealTest: goal.lastRealTest ?? null,
+    ...(goal.lastCommand && { lastCommand: goal.lastCommand }),
     ...(goal.plan && { plan: planBrief(goal) }),
-    ...(goal.executor === 'code' && { code, testCmd: goal.testCmd })
+    ...(goal.executor === 'code' && { code: { ...code, toolCommands: goal.toolCommands || [] }, testCmd: goal.testCmd })
   }
   const fresh = [{ role: 'system', content: instructions(goal) }, { role: 'user', content: JSON.stringify(handoff) }]
   const summaries = goal.plan?.tasks.map(task => task.completedStep && goal.checkpoints[task.completedStep - 1].result.summary)
@@ -149,8 +158,13 @@ function turnMessages(goal, workspace, code = null) {
 }
 
 export function acknowledgeUnknown(goal, note) {
+  const { purpose, argv, workerPid, native, phase, sessionId, answered } = goal.inFlight
+  // Older versions saved the action before counting the model reply. A manual finish has no sessionId.
+  if (!answered && phase && sessionId === goal.session.id) goal.session.turns++
   goal.errors.push({
+    ...(native && { native }),
     ...(goal.plan && { session: goal.session, task: activeTask(goal.plan) }),
+    ...(purpose === 'tool' && { purpose, argv, workerPid }),
     at: new Date().toISOString(), sessionId: goal.session.id, action: 'reconciled',
     attemptId: goal.inFlight.id, message: note
   })
@@ -161,9 +175,10 @@ export function acknowledgeUnknown(goal, note) {
 export function completeTurn(goal, result, input, codeRun, { usage, tasks, native }) {
   const last = goal.checkpoints.at(-1)
   const newNotes = goal.notes.length !== input.notes.length
-  goal.session.turns++
-  const repeated = !codeRun?.changed && !codeRun?.readChanged && !newNotes && result.status === 'working' &&
+  if (!goal.inFlight.answered) goal.session.turns++
+  const repeated = !codeRun?.error && !codeRun?.changed && !codeRun?.readChanged && !newNotes && result.status === 'working' &&
     isDeepStrictEqual(last?.result, result) && last.check?.passed === codeRun?.check?.passed &&
+    isDeepStrictEqual(last.check?.argv, codeRun?.check?.purpose === 'tool' ? codeRun.check.argv : undefined) &&
     last.input.plan?.stage === input.plan?.stage && last.input.plan?.task?.id === input.plan?.task?.id &&
     last.input.plan?.task?.revision === input.plan?.task?.revision &&
     isDeepStrictEqual(last.input.workspace, input.workspace) && last.input.notes.length === input.notes.length
@@ -178,19 +193,23 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
   })
   if (goal.executor === 'code') {
     const step = goal.checkpoints.at(-1)
-    if (!codeRun.error && goal.inFlight.edits?.length) step.editedFiles = goal.inFlight.edits
+    if (goal.inFlight.edits?.length) step.editedFiles = goal.inFlight.edits
+    if (goal.inFlight.patches) step.patches = goal.inFlight.patches
     if (codeRun.check) {
-      const { id, passed, reason, exitCode } = codeRun.check
+      const { id, passed, reason, exitCode, purpose, argv, workerPid } = codeRun.check
       step.check = { id, passed, reason, exitCode }
+      if (purpose === 'tool') {
+        Object.assign(step.check, { purpose, argv, workerPid })
+        goal.lastCommand = codeRun.check
+      } else goal.lastRealTest = codeRun.check
     }
     goal.readFiles = codeRun.reads
     if (codeRun.search) {
       goal.search = codeRun.search
-      const { query, matches, truncated, skipped } = codeRun.search
-      step.search = { query, count: matches.length, truncated, skipped,
-        locations: matches.map(match => `${match.path}:${match.line}`) }
+      const { query, matches, truncated, skipped, mode, path, offset } = codeRun.search
+      step.search = { query, mode, path, offset, count: matches.length, truncated, skipped,
+        locations: matches.map(hit => hit.line ? `${hit.path}:${hit.line}` : hit.path) }
     } else delete goal.search
-    if (codeRun.check) goal.lastRealTest = codeRun.check
   }
   const revised = input.plan?.task && activeTask(goal.plan)?.revision !== input.plan.task.revision
   if (goal.plan && (newNotes || revised)) {
@@ -198,7 +217,7 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
     if (newNotes && goal.plan.stage !== 'planning') replan(goal)
     else if (revised) rotate(goal, '子任务已调整')
   } else if (codeRun?.error || codeRun?.check && !codeRun.check.passed) {
-    const message = codeRun.error || '真实命令验收失败，请根据退出码和输出修正。'
+    const message = codeRun.error || (codeRun.check.purpose === 'tool' ? '工具命令失败，请核对命令输出和编译位置。' : '真实命令验收失败，请根据退出码和输出修正。')
     if (goal.plan?.stage === 'summarizing' && codeRun.check && !codeRun.check.passed) {
       // Count consecutive failed deliveries even when a repair itself spans multiple successful turns.
       goal.failures = goal.plan.failedChecks || 0

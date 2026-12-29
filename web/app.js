@@ -1,7 +1,8 @@
-import { closePreview, commandLabel, conversation, conversationParts, defaultTest, diffLines, duplicateNumbers, esc,
+import { closePreview, commandLabel, compilerLocations, conversation, conversationParts, defaultTest, diffLines, duplicateNumbers, esc,
   expandProgress, expandSession, icon, preview, projectLabels, readDiff, sessionDirectory } from './conversation.js'
 import { closeFind, moveFind, openFind, updateFind } from './find.js'
 import { openFeedback, updateFeedback } from './feedback.js'
+import { allowedCommands, parseCommand, toolOptions } from './command-options.js'
 import { defaultTokens, guardFields, guardText, hidePlan, renderPlan, toggleBranch, togglePlan } from './plan.js'
 
 const api = window.agent
@@ -20,6 +21,8 @@ const goal = () => state?.goal
 const drafts = new Map(), projectSettings = new Map()
 let project = '', modelName = '', draftId, sending = false, lastPage = '', navigation = 0
 const optionsFor = folder => projectSettings.get(folder) || { testCmd: defaultTest, rounds: 100, contextTokens: defaultTokens }
+const commandError = error => /未知后台命令|不支持的 Magpie 操作/.test(error.message)
+  ? '当前后台版本较早。请在设置中停止并用新版重启后台。' : error.message
 let planned = false, scope = 'all'
 const projectNames = g => projectLabels([...state.goals.map(item => item.project), g?.project, project])
 const prompt = $('prompt'), main = $('main'), latest = $('latest'), pageRoot = $('page-root')
@@ -299,12 +302,14 @@ function render(force = false) {
   else if (g.reviewTx) attention = `<section class="attention"><h2>上次文件操作需要核对</h2><p class="prose">${esc(g.reviewTx.batch.files.join('、'))}</p><p>核对原项目文件后，后台会与操作前后的记录比较。未知改动会阻止确认。</p><div class="actions">${button('reconcile', '核对文件状态', disabled)}</div></section>`
   else if (g.inFlight?.phase === 'check' && !running(g)) {
     const issue = g.inFlight.reportError ? `<p class="error-text" role="alert">上次读取时：${esc(g.inFlight.reportError)}</p>` : ''
-    attention = `<section class="attention"><h2>验收中断，结果待核对</h2>${issue}<p>请核对工作目录和验收记录，确认原进程已退出后再继续。</p><p class="path">本次验收 ID：${esc(g.inFlight.id)}</p></section>`
+    const label = g.inFlight.purpose === 'tool' ? '工具命令' : '验收'
+    attention = `<section class="attention"><h2>${label}中断，结果待核对</h2>${issue}<p>请核对工作目录和命令报告，确认原进程已退出后再继续。</p><p class="path">本次${label} ID：${esc(g.inFlight.id)}</p></section>`
   }
   else if (g.inFlight && !running(g)) attention = `<section class="attention"><h2>执行中断，结果尚未确认</h2><p>先核对工作目录与最近的验收记录。旧进程退出后，填写核对说明再继续。</p><p class="path">执行阶段：${esc(g.inFlight.phase || '模型请求')}</p></section>`
   else if (g.state === 'blocked') attention = `<section class="attention"><h2>需要处理后继续</h2><p class="prose">${esc(g.errors?.at(-1)?.message || g.checkpoints.at(-1)?.result.next || '请核对最新进度并补充说明。')}</p></section>`
   const mode = (key, label, symbol) => button('tab', label, `data-tab="${key}" aria-current="${tab === key}"`, symbol)
-  $('tools').innerHTML = g.executor === 'code' ? `<nav class="tabs" aria-label="对话视图">${mode('overview', '对话', 'message-square')}${mode('files', '文件', 'files')}${mode('checks', '验收', 'list-checks')}</nav>` : ''
+  const hasTools = g.toolCommands?.length || g.lastCommand
+  $('tools').innerHTML = g.executor === 'code' ? `<nav class="tabs" aria-label="对话视图">${mode('overview', '对话', 'message-square')}${mode('files', '文件', 'files')}${mode('checks', hasTools ? '命令与验收' : '验收', 'list-checks')}</nav>` : ''
   const info = `<details class="task-info"><summary>任务信息</summary><p class="prose">${esc(g.criteria)}</p>
     ${g.project ? `<p class="path">原项目：${esc(g.project)}</p>` : ''}
     ${g.base ? `<p class="path">起始提交：<code>${esc(g.base)}</code></p>` : ''}
@@ -396,11 +401,17 @@ function renderComposer(g, names = projectNames(g)) {
   $('project').querySelector('span').textContent = names.get(path) || '选择项目'
   $('project').title = g?.workspace ? `原项目：${path}\n打开工作树：${g.workspace}` : path || '选择 Git 项目'
   $('project').disabled = sending
-  $('options').hidden = Boolean(g)
-  $('options').disabled = sending
+  const options = $('options')
+  const commandCount = (g || optionsFor(path)).toolCommands?.length || 0
+  options.hidden = Boolean(g && !path)
+  options.disabled = sending
+  options.title = g ? '管理本对话的终端权限' : '项目与会话设置'
+  options.setAttribute('aria-label', options.title)
+  options.querySelector('span').textContent = g ? '终端权限' : '会话设置'
   $('model').querySelector('span').textContent = g?.model?.name || state.daemon?.model || modelName || '设置模型'
   const testCmd = g?.testCmd || optionsFor(path).testCmd
-  $('context').innerHTML = path ? `${icon('git-branch')}独立工作树<span>·</span>${icon('terminal')}<span title="${esc(JSON.stringify(testCmd))}">${esc(commandLabel(testCmd))}</span>` : ''
+  const tools = commandCount ? `已允许 ${commandCount} 条命令<span>·</span>` : ''
+  $('context').innerHTML = path ? `${icon('git-branch')}独立工作树<span>·</span>${tools}${icon('terminal')}<span title="${esc(JSON.stringify(testCmd))}">${esc(commandLabel(testCmd))}</span>` : ''
   $('send').title = !state.online ? '启动后台并发送' : g && ['paused', 'blocked', 'review', 'completed'].includes(g.state) ? '发送并继续执行' : '发送'
   if (!retryStatus.hidden && g.state !== 'paused') $('send').title = '保存追问，随下一次请求发送'
   $('send').setAttribute('aria-label', $('send').title)
@@ -429,6 +440,7 @@ async function sendMessage() {
     criteria: project ? '按本次对话要求处理项目，说明实际改动与检查结果。' : '直接回答用户的问题，结合前文和最新追问。',
     ...(project && { project, testCmd: optionsFor(project).testCmd })
   }
+  if (!g && project && optionsFor(project).toolCommands?.length) input.toolCommands = optionsFor(project).toolCommands
   sending = true; notice(); renderComposer(g)
   try {
     if (!state.online) {
@@ -438,7 +450,10 @@ async function sendMessage() {
     }
     const sent = await api.invoke(input)
     drafts.delete(key)
-    if (!g) { project = ''; planned = false }
+    if (!g) {
+      if (input.toolCommands) delete projectSettings.get(input.project).toolCommands
+      project = ''; planned = false
+    }
     if (key === draftId) {
       prompt.value = ''
       selectConversation(sent.id)
@@ -448,7 +463,7 @@ async function sendMessage() {
     await refresh(true)
     if (selectedId === sent.id) { goLatest(); prompt.focus() }
   } catch (error) {
-    notice(/未知后台命令|不支持的 Magpie 操作/.test(error.message) ? '当前后台版本较早。请在设置中停止并用新版重启后台。' : error.message)
+    notice(commandError(error))
     await refresh(true)
   } finally { sending = false; renderComposer(goal()) }
 }
@@ -464,34 +479,49 @@ function selectProject(path) {
   render(true)
 }
 
-function projectForm() {
-  let folder = project
-  openForm('项目与会话设置', `<label class="field">Git 项目根目录<div class="row"><input name="project" value="${esc(project)}" placeholder="留空为普通对话">${button('pick', '选择目录')}</div></label>
-    ${field('验收命令', 'test', JSON.stringify(optionsFor(folder).testCmd), '命令以当前用户权限运行。默认仅检查已跟踪文件的差异格式，不运行项目测试。')}
-    ${guardFields(optionsFor(folder))}
-    <label class="check-field"><input type="checkbox" name="plan" ${planned ? 'checked' : ''}>主会话分析并安排子任务</label>`, '确定', data => {
-    const path = data.get('project').trim()
-    let testCmd = defaultTest
-    if (path) {
-      const raw = data.get('test').trim()
-      try { testCmd = raw.startsWith('[') ? JSON.parse(raw) : raw.split(/\s+/) } catch { throw new Error('命令格式不正确，例如 ["npm","test"]。') }
-      if (!Array.isArray(testCmd) || !testCmd.length || testCmd.some(arg => typeof arg !== 'string') || !testCmd[0].trim()) throw new Error('请输入验收命令。')
-    }
-    projectSettings.set(path, { testCmd, rounds: Number(data.get('rounds')), contextTokens: Number(data.get('contextTokens')) })
-    planned = data.has('plan')
-    selectProject(path)
-  })
+function bindProjectOptions(folder, restoreDraft) {
   const input = $('form').elements.project
   const updateOptions = () => {
     const path = input.value.trim()
     if (path === folder) return
+    if (!restoreDraft && folder) input.form.elements.test.value = input.form.elements.test.defaultValue
     folder = path
-    input.form.elements.test.value = JSON.stringify(optionsFor(folder).testCmd)
-    input.form.elements.rounds.value = optionsFor(folder).rounds
-    input.form.elements.contextTokens.value = optionsFor(folder).contextTokens
+    const saved = restoreDraft ? optionsFor(folder) : null
+    $('tool-path').hidden = !folder
+    $('tool-path').innerHTML = toolOptions(saved?.toolCommands)
+    if (!saved) return
+    input.form.elements.test.value = JSON.stringify(saved.testCmd)
+    input.form.elements.rounds.value = saved.rounds
+    input.form.elements.contextTokens.value = saved.contextTokens
   }
   input.addEventListener('input', updateOptions)
   input.addEventListener('change', updateOptions)
+}
+
+function projectForm() {
+  const saved = optionsFor(project)
+  openForm('项目与会话设置', `<label class="field">Git 项目根目录<div class="row"><input name="project" value="${esc(project)}" placeholder="留空为普通对话">${button('pick', '选择目录')}</div></label>
+    ${field('验收命令', 'test', JSON.stringify(saved.testCmd), '命令以当前用户权限运行。默认仅检查已跟踪文件的差异格式，不运行项目测试。')}
+    <div id="tool-path" ${project ? '' : 'hidden'}>${toolOptions(saved.toolCommands)}</div>
+    ${guardFields(saved)}
+    <label class="check-field"><input type="checkbox" name="plan" ${planned ? 'checked' : ''}>主会话分析并安排子任务</label>`, '确定', data => {
+    const path = data.get('project').trim()
+    const testCmd = path ? parseCommand(data.get('test')) : defaultTest
+    const toolCommands = path ? allowedCommands(data) : []
+    projectSettings.set(path, { testCmd, toolCommands, rounds: Number(data.get('rounds')), contextTokens: Number(data.get('contextTokens')) })
+    planned = data.has('plan')
+    selectProject(path)
+  })
+  bindProjectOptions(project, true)
+}
+
+function commandForm(g) {
+  openForm('管理终端权限', `<p class="path">${esc(g.project)}</p>${toolOptions(g.toolCommands, true)}
+    <p class="guard-help">保存后对新调用生效。要中止正在运行的命令，请暂停对话。</p>`, '保存权限', async data => {
+    const toolCommands = allowedCommands(data)
+    await api.invoke({ command: 'commands', id: g.id, toolCommands, expectedToolCommands: g.toolCommands || [] })
+    toast(toolCommands.length ? `本对话已允许 ${toolCommands.length} 条工具命令。` : '已清空本对话的工具命令。')
+  })
 }
 
 function guardForm(g) {
@@ -515,36 +545,58 @@ function editTaskForm(g, id) {
   })
 }
 
-const checkPurpose = value => ({ model: '自动验收', finish: '完成前复验', legacy: '旧版记录' })[value] || '验收'
+const checkPurpose = value => ({ model: '自动验收', finish: '完成前复验', legacy: '旧版记录', tool: '工具命令' })[value] || '验收'
 const checkResult = value => value.error ? '报告不可读' : value.reason === 'cancelled' ? '已中断' : value.passed ? '通过' : '未通过'
 const checkTime = value => new Date(value).toLocaleString('zh-CN', { hour12: false })
-function checksSource() { const g = goal(); return JSON.stringify([g.id, g.lastRealTest?.finishedAt, g.inFlight?.id, g.inFlight?.phase, running(g)]) }
+function checksSource() {
+  const g = goal()
+  return JSON.stringify([g.id, g.lastRealTest?.id, g.lastRealTest?.finishedAt, g.lastCommand?.id, g.inFlight?.id, g.inFlight?.phase, running(g)])
+}
+
+function checkOption(item, selected) {
+  const name = item.argv ? ' · ' + commandLabel(item.argv) : ''
+  const label = item.error ? '不可读记录 · ' + item.id.slice(0, 8) :
+    `${checkPurpose(item.purpose)}${name} · ${checkResult(item)} · ${checkTime(item.startedAt)}`
+  return `<option value="${esc(item.id)}" ${item.id === selected ? 'selected' : ''}>${esc(label)}</option>`
+}
 
 function renderCheck() {
   if (tab !== 'checks' || goal()?.executor !== 'code' || !$('content')) return
   const focus = focusKey(), g = goal(), history = checkHistory?.goalId === g.id ? checkHistory : null
   const items = history?.items || [], check = history?.report
-  const selectedIndex = items.findIndex(item => item.id === history?.selectedId)
   const valid = items.filter(item => !item.error), warnings = items.length - valid.length
-  const summary = valid.length + ' 次验收 · ' + valid.filter(item => item.passed).length + ' 次通过' + (warnings ? ' · ' + warnings + ' 份报告不可读' : '')
-  const reason = check && (({ cancelled: '已中断', timeout: '超时', 'output-limit': '输出超限', 'record-failed': '进程信息保存失败' })[check.reason] || check.reason || (check.exitCode === null || check.exitCode < 0 ? '未能正常结束' : '正常结束'))
-  let body = '<p class="muted" role="status">正在读取验收记录…</p>'
+  const tests = valid.filter(item => item.purpose !== 'tool')
+  const tools = valid.length - tests.length
+  const summary = `${tests.length} 次验收 · ${tests.filter(item => item.passed).length} 次通过` +
+    (tools ? ` · ${tools} 次工具命令` : '') + (warnings ? ` · ${warnings} 份报告不可读` : '')
+  const reasons = { cancelled: '已中断', timeout: '超时', 'output-limit': '输出超限', 'record-failed': '进程信息保存失败', project: '项目检查失败' }
+  const reason = check && (reasons[check.reason] || check.reason || (check.exitCode === null || check.exitCode < 0 ? '未能正常结束' : '正常结束'))
+  let body = '<p class="muted" role="status">正在读取记录…</p>'
   if (history?.error) body = `<p class="error-text" role="alert">${esc(history.error)} 请点击“刷新记录”重试。</p>`
-  else if (history && !history.loading && !items.length) body = `<p class="muted">${g.lastRealTest ? '未找到已保存的报告。对话中保留了最近的执行结果。' : '尚无验收结果。'}</p><p class="path">${esc(JSON.stringify(g.testCmd))}</p>`
+  else if (history && !history.loading && !items.length) body = `<p class="muted">${g.lastRealTest || g.lastCommand ? '未找到已保存的报告。对话中保留了最近的执行结果。' : '尚无验收结果。'}</p><p class="path">${esc(JSON.stringify(g.testCmd))}</p>`
   else if (items.length) {
-    body = `<p class="muted">${summary}</p><label class="field" for="check-choice">选择验收记录<select id="check-choice">${items.map((item, index) => `<option value="${esc(item.id)}" ${item.id === history.selectedId ? 'selected' : ''}>${item.error ? '不可读记录 · ' + esc(item.id.slice(0, 8)) : '第 ' + (valid.length - valid.indexOf(item)) + ' 次 · ' + esc(checkTime(item.startedAt)) + ' · ' + checkResult(item) + ' · ' + checkPurpose(item.purpose)}</option>`).join('')}</select></label>`
+    body = `<p class="muted">${summary}</p><label class="field" for="check-choice">选择记录
+      <select id="check-choice">${items.map(item => checkOption(item, history.selectedId)).join('')}</select></label>`
     if (history.loading || history.reportLoading) body += '<p class="muted" role="status">正在读取报告…</p>'
     else if (history.reportError) body += `<p class="error-text" role="alert">${esc(history.reportError)} 其他记录仍可查看，修复文件后点击“刷新记录”。</p>`
-    else if (check) body += `<div data-check-detail="${esc(check.id)}"><div class="row between"><h3>第 ${valid.length - valid.indexOf(items[selectedIndex])} 次验收 · ${checkPurpose(check.purpose)}</h3><span class="badge ${check.passed ? 'completed' : 'blocked'}">${checkResult(check)}</span></div><p class="path">${esc(JSON.stringify(check.argv))}</p><div class="meta"><span>退出码 <strong>${esc(check.exitCode ?? '未返回')}</strong></span><span>${esc(reason)}</span><span>进程 ${esc(check.pid ?? '未启动')}</span></div><p class="muted">${esc(checkTime(check.startedAt))} → ${esc(checkTime(check.finishedAt))}</p><p class="path">${esc(check.cwd)}</p><pre id="check-output" class="log" tabindex="0">${esc(check.output || '此命令没有输出。')}</pre></div>`
+    else if (check) body += `<div data-check-detail="${esc(check.id)}"><div class="row between"><h3>${checkPurpose(check.purpose)}</h3>
+      <span class="badge ${check.passed ? 'completed' : 'blocked'}">${checkResult(check)}</span></div>
+      <p class="path">${esc(JSON.stringify(check.argv))}</p>
+      <div class="meta"><span>退出码 <strong>${esc(check.exitCode ?? '未返回')}</strong></span><span>${esc(reason)}</span><span>进程 ${esc(check.pid ?? '未启动')}</span></div>
+      <p class="muted">${esc(checkTime(check.startedAt))} → ${esc(checkTime(check.finishedAt))}</p><p class="path">${esc(check.cwd)}</p>
+      ${compilerLocations(check)}<pre id="check-output" class="log" tabindex="0">${esc(check.output || '此命令没有输出。')}</pre></div>`
   }
   let inProgress = ''
   if (g.inFlight?.phase === 'check') {
-    if (running(g)) inProgress = '<p class="muted" role="status">正在执行验收，新结果保存后会出现在列表中。</p>'
+    const label = g.inFlight.purpose === 'tool' ? '工具命令' : '验收'
+    if (running(g)) inProgress = `<p class="muted" role="status">正在执行${label}，新结果保存后会出现在列表中。</p>`
     else if (history && !history.loading && !history.error && !items.some(item => item.id === g.inFlight.id)) {
-      inProgress = '<p class="muted">列表中没有本次验收的报告。</p>'
+      inProgress = `<p class="muted">列表中没有本次${label}的报告。</p>`
     }
   }
-  $('content').innerHTML = `<section class="section"><div class="row between"><h2>验收历史</h2>${button('checks-refresh', '刷新记录', history?.loading ? 'disabled' : '')}</div>${inProgress}${body}<p class="muted">验收在目标工作树中运行。确认完成时会再次执行；应用到原项目后的集成测试需在原项目运行。</p></section>`
+  const title = tools || g.toolCommands?.length ? '命令与验收' : '验收历史'
+  $('content').innerHTML = `<section class="section"><div class="row between"><h2>${title}</h2>${button('checks-refresh', '刷新记录', history?.loading ? 'disabled' : '')}</div>
+    ${inProgress}${body}<p class="muted">确认完成时会在工作树中重新运行验收命令。应用到原项目后请在原项目运行集成测试。</p></section>`
   restoreFocus(focus)
 }
 
@@ -560,7 +612,7 @@ async function loadChecks(requestedId) {
     if (version !== checksVersion || id !== selectedId) return
     checkHistory.items = value.checks; checkHistory.loading = false
     if (requestedId) {
-      if (!value.checks.some(item => item.id === requestedId)) throw new Error('找不到这次验收的报告。')
+      if (!value.checks.some(item => item.id === requestedId)) throw new Error('找不到这次执行的报告。')
       checkHistory.selectedId = requestedId
       checkHistory.followLatest = false
     }
@@ -677,7 +729,7 @@ function openForm(title, fields, submit, task) {
 const field = (label, name, value = '', help = '', type = 'text') => `<label class="field">${label}<input name="${name}" type="${type}" value="${esc(value)}">${help ? `<small>${help}</small>` : ''}</label>`
 
 async function createForm() {
-  openForm('新建目标', `<label class="field">任务类型<select name="executor"><option value="code">代码任务</option><option value="model">文本任务</option><option value="demo">后台演示 · 无需密钥</option></select></label><label class="field">目标<textarea name="title" rows="2" required maxlength="3000" placeholder="具体说明要完成什么"></textarea></label><label class="field">验收条件<textarea name="criteria" rows="2" required maxlength="8000" placeholder="怎样判断这件事已经完成"></textarea></label><div id="code-fields"><label class="field">Git 项目根目录<div class="row"><input name="project" placeholder="选择已有提交的 Git 仓库">${button('pick', '选择目录')}</div></label>${field('验收命令（JSON 参数数组）', 'test', '["npm","test"]', '在独立工作树中执行，请先准备好项目依赖。')}</div><div id="demo-fields" hidden>${field('每步间隔（毫秒）', 'stepMs', '5000', '演示固定完成两步，方便观察关窗后是否继续。', 'number')}</div><details id="advanced"><summary>会话与重试设置</summary>
+  openForm('新建目标', `<label class="field">任务类型<select name="executor"><option value="code">代码任务</option><option value="model">文本任务</option><option value="demo">后台演示 · 无需密钥</option></select></label><label class="field">目标<textarea name="title" rows="2" required maxlength="3000" placeholder="具体说明要完成什么"></textarea></label><label class="field">验收条件<textarea name="criteria" rows="2" required maxlength="8000" placeholder="怎样判断这件事已经完成"></textarea></label><div id="code-fields"><label class="field">Git 项目根目录<div class="row"><input name="project" placeholder="选择已有提交的 Git 仓库">${button('pick', '选择目录')}</div></label>${field('验收命令（JSON 参数数组）', 'test', '["npm","test"]', '请仅在可信项目运行。')}<div id="tool-path" hidden>${toolOptions()}</div></div><div id="demo-fields" hidden>${field('每步间隔（毫秒）', 'stepMs', '5000', '演示固定完成两步，方便观察关窗后是否继续。', 'number')}</div><details id="advanced"><summary>会话与重试设置</summary>
     ${guardFields({ rounds: 100 })}
     <label class="check-field"><input type="checkbox" name="plan">主会话分析并安排子任务</label>
     ${field('额外重试次数', 'retries', '5', '填 forever 表示持续重试。')}</details>`, '提交并执行', async data => {
@@ -689,11 +741,17 @@ async function createForm() {
       input.plan = data.has('plan')
       input.retries = data.get('retries') === 'forever' ? 'forever' : Number(data.get('retries'))
     }
-    if (input.executor === 'code') { input.project = data.get('project'); input.testCmd = JSON.parse(data.get('test')) }
+    if (input.executor === 'code') {
+      input.project = data.get('project').trim()
+      input.testCmd = parseCommand(data.get('test'))
+      const commands = allowedCommands(data)
+      if (commands.length) input.toolCommands = commands
+    }
     const created = await api.invoke(input)
     selectConversation(created.id)
     toast('目标已提交，关闭窗口后后台仍会继续。')
   })
+  bindProjectOptions('', false)
 }
 
 async function settingsForm() {
@@ -904,7 +962,7 @@ async function act(action, element) {
     prompt.focus()
     return
   }
-  if (action === 'options') return projectForm()
+  if (action === 'options') return goal() ? commandForm(goal()) : projectForm()
   if (action === 'session-index' || action === 'jump-session') {
     if (element.dataset.id !== selectedId || goal()?.id !== selectedId || pageRoot.inert) return
     if (action === 'session-index') {
@@ -1139,7 +1197,10 @@ $('form').addEventListener('submit', async event => {
   $('form-submit').disabled = true; $('form-error').textContent = ''
   const version = formVersion
   try { await formTask(new FormData($('form'))); if (version === formVersion) $('dialog').close(); await refresh(true) }
-  catch (error) { if (version === formVersion && $('dialog').open) $('form-error').textContent = error.message; else notice(error.message) }
+  catch (error) {
+    if (version === formVersion && $('dialog').open) $('form-error').textContent = commandError(error)
+    else notice(commandError(error))
+  }
   finally { if (version === formVersion) $('form-submit').disabled = false }
 })
 $('dialog').addEventListener('close', () => {

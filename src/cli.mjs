@@ -13,6 +13,8 @@ const usage = `续程 Agent · Windows
        [--plan] [--rounds 100] [--context-tokens 244000] [--retries 5|forever] [--workspace Git根目录] [--expect-text "必须包含的文字"]
   node src/cli.mjs list
   node src/cli.mjs submit "代码目标" --executor code --project 路径 --criteria "验收条件" --test '["node","check.mjs"]' [--plan] [--rounds 100] [--context-tokens 244000]
+       [--allow-command '["npm","run","build"]' ...]
+  node src/cli.mjs commands 目标ID --allow-command '["npm","run","build"]' [--allow-command ...] | --clear
   node src/cli.mjs guards 目标ID [--rounds 100] [--context-tokens 244000]
   node src/cli.mjs edit-task 目标ID 子任务ID [--title "名称"] [--description "要求"]
   node src/cli.mjs diff 目标ID [文件...]
@@ -35,6 +37,12 @@ const usage = `续程 Agent · Windows
 
 submit 默认使用两步演示执行器，加 --executor model 执行文本目标。status 可查看每一步的结果。`
 
+const allowCommand = { type: 'string', multiple: true }
+
+function parseCommands(values) {
+  return values['allow-command']?.map(value => JSON.parse(value))
+}
+
 async function run([command, ...args]) {
   if (!command || command === '--help' || command === 'help') return console.log(usage)
   const model = process.env.XUCHENG_MODEL_TRANSPORT === 'magpie' && ['submit', 'message', 'resume'].includes(command)
@@ -47,7 +55,7 @@ async function run([command, ...args]) {
         criteria: { type: 'string' }, executor: { type: 'string' }, 'step-ms': { type: 'string' },
         plan: { type: 'boolean' }, 'context-tokens': { type: 'string' },
         rounds: { type: 'string' }, retries: { type: 'string' }, workspace: { type: 'string' }, 'expect-text': { type: 'string' },
-        project: { type: 'string' }, test: { type: 'string' }, 'test-timeout-ms': { type: 'string' }
+        project: { type: 'string' }, test: { type: 'string' }, 'test-timeout-ms': { type: 'string' }, 'allow-command': allowCommand
       }
     })
     if (positionals.length !== 1) throw new Error(usage)
@@ -60,8 +68,15 @@ async function run([command, ...args]) {
       workspace: values.workspace === undefined ? undefined : resolve(values.workspace), expectText: values['expect-text'],
       project: values.project === undefined ? undefined : resolve(values.project),
       testCmd: values.test === undefined ? undefined : JSON.parse(values.test),
+      toolCommands: parseCommands(values),
       testTimeoutMs: values['test-timeout-ms'] === undefined ? undefined : Number(values['test-timeout-ms'])
     })
+  } else if (command === 'commands') {
+    const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
+      'allow-command': allowCommand, clear: { type: 'boolean' }
+    } })
+    if (positionals.length !== 1 || Boolean(values.clear) === Boolean(values['allow-command'])) throw new Error(usage)
+    result = await call({ command, id: positionals[0], toolCommands: values.clear ? [] : parseCommands(values) })
   } else if (command === 'guards') {
     const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
       rounds: { type: 'string' }, 'context-tokens': { type: 'string' }

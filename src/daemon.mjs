@@ -30,6 +30,12 @@ function stop() {
   if (server.listening) server.close()
 }
 
+function authorizedCommand(goal, argv) {
+  const command = goal.toolCommands?.find(item => isDeepStrictEqual(item, argv))
+  if (!command) throw new CommandError('工具命令未授权或已撤销，请按最新 code.toolCommands 中的程序和参数逐项调用。')
+  return command
+}
+
 async function modelTurn(id, signal) {
   const saved = store.get(id)
   let connection, workspace, code
@@ -37,12 +43,13 @@ async function modelTurn(id, signal) {
     connection = connectionFor(saved)
     if (saved.executor === 'code') {
       // snapshot also verifies the worktree and covers new files that git diff alone omits.
-      let lastTestMatches
-      if (saved.lastRealTest?.workspaceHash) lastTestMatches = (await snapshot(saved)).hash === saved.lastRealTest.workspaceHash
+      let hash
+      if (saved.lastRealTest?.workspaceHash || saved.lastCommand?.workspaceHash) hash = (await snapshot(saved)).hash
       else await ensureWorktree(saved)
-      code = await codeContext(saved)
+      code = await codeContext(saved, { tolerateReadErrors: true })
       if (saved.search) code.search = saved.search
-      if (lastTestMatches != null) code.lastTestMatches = lastTestMatches
+      if (saved.lastRealTest?.workspaceHash) code.lastTestMatches = hash === saved.lastRealTest.workspaceHash
+      if (saved.lastCommand?.workspaceHash) code.lastCommandMatches = hash === saved.lastCommand.workspaceHash
     }
     workspace = await inspectWorkspace(saved.workspace, signal)
   } catch (error) {
@@ -65,7 +72,7 @@ async function modelTurn(id, signal) {
   const current = () => store.get(id).inFlight?.id === active.inFlight.id
   const controller = new AbortController()
   worker.request = controller
-  let progress, actions, usage, tasks, native
+  let progress, actions, usage, tasks, native, command
   try {
     const request = connection.transport === 'magpie' ? magpieCompletion : chatCompletion
     const requestSignal = AbortSignal.any([signal, controller.signal])
@@ -91,7 +98,15 @@ async function modelTurn(id, signal) {
     progress = readProgress(raw)
     try {
       if (active.plan) tasks = readPlan(raw, active.plan.stage, progress.status)
-      if (active.executor === 'code') actions = codeActions(raw)
+      if (active.executor === 'code') {
+        actions = codeActions(raw)
+        if (actions.runCommand !== undefined) {
+          if (progress.status !== 'working' || actions.runTest || active.plan && active.plan.stage !== 'executing') {
+            throw new Error('仅可在编程执行阶段用 working 调用一条工具命令，请分轮使用 runCommand 和 runTest。')
+          }
+          command = authorizedCommand(active, actions.runCommand)
+        }
+      }
     } catch (error) { throw Object.assign(error, { code: 'INVALID_PROGRESS', answered: true }) }
   } catch (error) {
     signal.throwIfAborted()
@@ -104,10 +119,16 @@ async function modelTurn(id, signal) {
     complete()
     return
   }
-  let check, changed, search
+  // A reply counts even if its edit, search or command is interrupted before the checkpoint.
+  store.change(id, goal => {
+    goal.inFlight.answered = true
+    if (native) goal.inFlight.native = native
+    goal.session.turns++
+    Object.assign(goal.session, usage)
+  })
+  let check, prepared
   try {
-    changed = await validateEdits(active, actions.edits)
-    if (actions.search) search = await searchCode(active.workspace, actions.search, signal)
+    prepared = await validateEdits(active, actions.edits)
     // Resolve every requested path before performing any writes.
     if (actions.reads.length) await codeContext({ ...active, readFiles: actions.reads })
   } catch (error) {
@@ -117,22 +138,37 @@ async function modelTurn(id, signal) {
   }
   signal.throwIfAborted()
   if (!current()) return
+  const run = { reads: actions.reads }
   try {
-    if (actions.edits.length) {
-      store.change(id, goal => { goal.inFlight.phase = 'editing'; goal.inFlight.edits = actions.edits.map(edit => edit.path) })
-      await writeEdits(active, actions.edits, active.inFlight.id)
+    if (command) authorizedCommand(store.get(id), command)
+    if (prepared.edits.length) {
+      store.change(id, goal => {
+        goal.inFlight.phase = 'editing'
+        goal.inFlight.edits = prepared.edits.map(edit => edit.path)
+        const patches = actions.edits.filter(edit => edit.replacements)
+        if (patches.length) goal.inFlight.patches = patches.map(edit => ({ path: edit.path, count: edit.replacements.length }))
+      })
+      await writeEdits(active, prepared.edits, active.inFlight.id)
+      run.changed = prepared.changed
       signal.throwIfAborted()
     }
     const finalCheck = progress.status === 'done' && (!active.plan || active.plan.stage === 'summarizing')
-    if (finalCheck || actions.runTest && (!active.plan || active.plan.stage === 'executing')) {
-      store.change(id, goal => { goal.inFlight.phase = 'check' })
-      check = await verifyCode(active, active.inFlight.id, signal, (workerPid, report) => {
-        store.change(id, goal => { Object.assign(goal.inFlight, { workerPid, report }) })
+    if (command || finalCheck || actions.runTest && (!active.plan || active.plan.stage === 'executing')) {
+      const purpose = command ? 'tool' : 'model'
+      store.change(id, goal => {
+        goal.inFlight.phase = 'check'
+        if (command) Object.assign(goal.inFlight, { purpose, argv: command })
       })
+      check = await verifyCode(active, active.inFlight.id, signal, (workerPid, report) => {
+        // The worker is idle until this callback returns. Permissions may have changed during I/O.
+        if (command) authorizedCommand(store.get(id), command)
+        store.change(id, goal => { Object.assign(goal.inFlight, { workerPid, report }) })
+      }, purpose, command)
       if (!signal.aborted) check.workspaceHash = (await snapshot(active)).hash
     }
   } catch (error) {
     if (!signal.aborted) {
+      if (error instanceof CommandError) return complete({ ...run, error: error.message })
       store.change(id, goal => {
         goal.state = 'blocked'
         goal.errors.push({ at: new Date().toISOString(), code: 'CODE_INTERRUPTED', message: error.message,
@@ -142,12 +178,21 @@ async function modelTurn(id, signal) {
     }
     return
   }
+  // Commands can generate or rewrite source. Search the same revision the next turn will read.
+  if (actions.search && !signal.aborted) {
+    try { run.search = await searchCode(active.workspace, actions.search, signal) }
+    catch (error) { run.error = error.message }
+    if (!current()) return
+  }
   if (signal.aborted) {
-    if (check) store.change(id, goal => { goal.lastRealTest = check })
+    if (check) store.change(id, goal => {
+      if (check.purpose === 'tool') goal.lastCommand = check
+      else goal.lastRealTest = check
+    })
     return
   }
-  const readChanged = !isDeepStrictEqual(active.readFiles, actions.reads) || !isDeepStrictEqual(active.search, search)
-  complete({ reads: actions.reads, readChanged, changed, check, search })
+  run.readChanged = !isDeepStrictEqual(active.readFiles, run.reads) || !isDeepStrictEqual(active.search, run.search)
+  complete({ ...run, check })
 }
 
 async function drive(id, signal) {
@@ -203,25 +248,33 @@ function withLiveCheck(goal) {
 function desktopGoal(goal) {
   const report = check => {
     if (!check) return check
-    const { id, purpose, finishedAt, reason, passed, exitCode } = check
-    return { id, purpose, finishedAt, reason, passed, exitCode }
+    const { id, purpose, finishedAt, reason, passed, exitCode, argv } = check
+    const diagnostic = !passed && check.diagnostics?.[0]
+    return { id, purpose, finishedAt, reason, passed, exitCode, ...(purpose === 'tool' && { argv }),
+      ...(diagnostic && { diagnostic: { path: diagnostic.path, line: diagnostic.line, column: diagnostic.column, code: diagnostic.code } }) }
   }
   const checkpoints = goal.checkpoints.map(step => {
     if (step.kind !== 'model') return step
-    const { session, guard, handoff, lastProgress, next, code, lastRealTest, plan } = step.input
-    const readFiles = code?.contents?.filter(file => file.text !== null && file.path !== 'AGENTS.md').map(file => file.path)
-    const input = { session, guard, lastRealTest: report(lastRealTest), plan: plan && { task: plan.task } }
-    if (handoff) input.handoff = { ...handoff, summary: lastProgress?.summary, next, lastTestMatches: code?.lastTestMatches }
+    const { session, guard, handoff, lastProgress, next, code, lastRealTest, lastCommand, plan } = step.input
+    const readFiles = code?.contents?.filter(file => file.text !== null && file.path !== 'AGENTS.md')
+      .map(file => {
+        if (!file.startLine) return file.path
+        if (file.startLine > file.endLine) return `${file.path}（共 ${file.totalLines} 行，所选范围为空）`
+        return `${file.path}:${file.startLine}–${file.endLine}`
+      })
+    const input = { session, guard, lastRealTest: report(lastRealTest), lastCommand: report(lastCommand), plan: plan && { task: plan.task } }
+    if (handoff) input.handoff = { ...handoff, summary: lastProgress?.summary, next,
+      lastTestMatches: code?.lastTestMatches, lastCommandMatches: code?.lastCommandMatches }
     return { ...step, readFiles, input }
   })
   const { search, ...view } = goal
-  return { ...view, checkpoints, lastRealTest: report(goal.lastRealTest) }
+  return { ...view, checkpoints, lastRealTest: report(goal.lastRealTest), lastCommand: report(goal.lastCommand) }
 }
 
 async function dispatch(input) {
   if (stopping) throw new CommandError('后台正在停止。')
   if (input?.command === 'magpie') {
-    if (!['submit', 'submit-guarded', 'resume', 'message'].includes(input.operation)) throw new CommandError('不支持的 Magpie 操作。')
+    if (!['submit', 'submit-guarded', 'submit-tools', 'resume', 'message'].includes(input.operation)) throw new CommandError('不支持的 Magpie 操作。')
     const target = input.operation.startsWith('submit') ? null : store.get(input.id)
     if (target?.executor !== 'demo') {
       if (input.model?.transport !== 'magpie' || !isDeepStrictEqual(input.model, modelConfig())) {
@@ -231,7 +284,7 @@ async function dispatch(input) {
     }
     input = { ...input, command: input.operation }
   }
-  if (input?.command === 'submit-guarded') input = { ...input, command: 'submit' }
+  if (['submit-guarded', 'submit-tools'].includes(input?.command)) input = { ...input, command: 'submit' }
   switch (input?.command) {
     case 'diagnostics':
       return { checks: await environmentChecks() }
@@ -252,6 +305,8 @@ async function dispatch(input) {
       if (worker?.id === goal.id && !goal.inFlight) worker.request?.abort()
       return goal
     }
+    case 'commands':
+      return store.updateCommands(input)
     case 'guards':
     case 'edit-task': {
       if (review.busy.has(store.get(input.id).project)) throw new CommandError('项目正在审查，请稍后再试。')

@@ -36,6 +36,17 @@ export function duplicateNumbers(goals) {
 export const defaultTest = ['git', 'diff', '--check', 'HEAD']
 export const commandLabel = argv => JSON.stringify(argv) === JSON.stringify(defaultTest) ? '差异格式检查' : argv.join(' ')
 
+const sourceLocation = item => [item.path, item.line, item.column].filter(Boolean).join(':')
+
+export function compilerLocations(report) {
+  if (!report.diagnostics?.length) return ''
+  return `<ul class="compiler-locations" aria-label="编译诊断">${report.diagnostics.map(item => {
+    const location = sourceLocation(item)
+    const label = item.severity === 'error' ? '错误' : '警告'
+    return `<li><strong>${label} ${esc(item.code)}</strong> <code>${esc(location)}</code><p>${esc(item.message)}</p></li>`
+  }).join('')}</ul>`
+}
+
 // Responses are display-only: never navigate to or fetch embedded model content.
 const markdown = window.markdownit({ html: false, breaks: true }).disable(['image', 'link', 'autolink'])
 const clock = at => new Date(at).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
@@ -48,7 +59,7 @@ function user(text, at) {
 function operation(name, text, tab, extra = '', checkId = '', file = '') {
   const body = icon(name) + `<span>${esc(text)}</span>`
   if (!tab) return `<div class="operation">${body}</div>`
-  const link = `<button type="button" class="operation ${extra}" data-action="tab" data-tab="${tab}" data-check="${esc(checkId)}" title="${file ? '打开文件审查' : '打开验收记录'}">${body}${icon('chevron-right')}</button>`
+  const link = `<button type="button" class="operation ${extra}" data-action="tab" data-tab="${tab}" data-check="${esc(checkId)}" title="${file ? '打开文件审查' : '打开命令报告'}">${body}${icon('chevron-right')}</button>`
   if (!checkId && !file) return link
   return `<div class="tool-result"><div class="tool-row">${link}
     <button type="button" class="preview-toggle" data-action="preview" ${file ? `data-path="${esc(file)}"` : `data-check="${esc(checkId)}"`} aria-expanded="false">${file ? '当前差异' : '命令输出'}${icon('chevron-down')}</button></div>
@@ -96,7 +107,8 @@ export async function preview(toggle, goal) {
       const patch = result.text.slice(start + 1).trimEnd()
       box.innerHTML = `<p>当前工作树与起始提交的差异${result.truncated ? '（未完整显示）' : ''}</p><pre class="diff" tabindex="0">${diffLines(patch)}</pre>`
     } else {
-      box.innerHTML = `<p>${esc(result.argv.join(' '))} · 退出码 ${esc(result.exitCode ?? '未返回')}</p><pre class="log" tabindex="0">${esc(result.output || '此命令没有输出。')}</pre>`
+      box.innerHTML = `<p>${esc(result.argv.join(' '))} · 退出码 ${esc(result.exitCode ?? '未返回')}</p>
+        ${compilerLocations(result)}<pre class="log" tabindex="0">${esc(result.output || '此命令没有输出。')}</pre>`
     }
   } catch (error) {
     if (!pending.isConnected) return
@@ -107,8 +119,8 @@ export async function preview(toggle, goal) {
 
 function checkLine(g, check) {
   const status = check.reason === 'cancelled' ? '已中断' : check.passed ? '通过' : `未通过${check.exitCode == null ? '' : ' · 退出码 ' + check.exitCode}`
-  const purpose = check.purpose === 'finish' ? '完成前复验 · ' : ''
-  return operation('square-terminal', `${purpose}${commandLabel(g.testCmd)} · ${status}`, 'checks', check.passed ? 'success' : 'failed', check.id)
+  const purpose = check.purpose === 'finish' ? '完成前复验 · ' : check.purpose === 'tool' ? '工具命令 · ' : ''
+  return operation('square-terminal', `${purpose}${commandLabel(check.argv || g.testCmd)} · ${status}`, 'checks', check.passed ? 'success' : 'failed', check.id)
 }
 
 function assistant(g, step, index, check) {
@@ -119,14 +131,22 @@ function assistant(g, step, index, check) {
   const actions = []
   if (native?.mode === 'rebuilt') actions.push(operation('rotate-ccw', '已从本段检查点恢复上下文'))
   if (reads.length) actions.push(operation('file-text', '读取 ' + reads.join('、')))
-  if (search) actions.push(operation('search', `搜索「${search.query}」 · ${search.count} 处${search.truncated ? '（部分）' : ''}`))
-  for (const path of step.editedFiles || []) actions.push(operation('file-pen-line', '编辑 ' + path, 'files', '', '', path))
+  if (search) {
+    const label = search.mode === 'files' ? '查找路径' : '搜索'
+    const scope = search.path ? `在 ${search.path} 中` : ''
+    actions.push(operation('search', `${scope}${label}「${search.query}」 · ${search.count} 处${search.truncated ? '（部分）' : ''}`))
+  }
+  for (const path of step.editedFiles || []) {
+    const patch = step.patches?.find(item => item.path === path)
+    const label = patch ? `局部替换 ${path} · ${patch.count} 处` : '编辑 ' + path
+    actions.push(operation('file-pen-line', label, 'files', '', '', path))
+  }
   if (check) actions.push(checkLine(g, check))
   const text = result.answer || result.summary
   const progress = result.status === 'working' && !check && !search && !step.editedFiles?.length
   const details = [result.answer && result.summary !== result.answer && result.summary, result.evidence].filter(Boolean)
   if (search?.locations?.length) details.push('匹配位置\n' + search.locations.join('\n'))
-  if (search?.skipped) details.push(`搜索跳过了 ${search.skipped} 个无法读取的文件。`)
+  if (search?.skipped) details.push(`${search.skipped} 个文件含超长行或无法读取，检索结果可能不完整。`)
   if (native) {
     const mode = { started: '新建', resumed: '续接', rebuilt: '重建' }[native.mode]
     details.push(`Codex 线程（${mode}） ${native.threadId}`, `原生轮次 ${native.turnId}`)
@@ -148,10 +168,12 @@ export function conversationParts(g) {
   // Later turns carry earlier finish checks. Show ID-less legacy reports only when current.
   const reports = new Map()
   for (const step of g.checkpoints) {
-    const previous = step.input?.lastRealTest
-    if (previous?.id && previous.finishedAt) reports.set(previous.id, previous)
+    for (const previous of [step.input?.lastRealTest, step.input?.lastCommand]) {
+      if (previous?.id && previous.finishedAt) reports.set(previous.id, previous)
+    }
   }
   if (g.lastRealTest) reports.set(g.lastRealTest.id, g.lastRealTest)
+  if (g.lastCommand) reports.set(g.lastCommand.id, g.lastCommand)
   for (const [i, note] of (g.notes || []).entries()) events.push({ key: `note:${i}`, at: note.at, render: () => user(note.text, note.at) })
   for (const [index, step] of g.checkpoints.entries()) {
     const check = step.check || (step.attemptId && reports.get(step.attemptId))
@@ -178,7 +200,7 @@ export function conversationParts(g) {
   if (g.verifying) activity = '正在复验'
   else if (g.state === 'queued') activity = '等待执行'
   else if (g.state === 'running') activity = g.executor === 'demo' ? '正在执行演示' :
-    g.inFlight?.phase === 'check' ? '正在运行 ' + commandLabel(g.testCmd) :
+    g.inFlight?.phase === 'check' ? '正在运行 ' + commandLabel(g.inFlight.argv || g.testCmd) :
     g.inFlight?.phase === 'editing' ? '正在编辑文件' : g.inFlight ? '正在等待模型回复' : '正在准备上下文'
   events.sort((a, b) => a.at.localeCompare(b.at))
   const parts = new Map()
@@ -304,17 +326,20 @@ const reasons = {
 }
 
 function handoffDetails(g, part) {
-  const { handoff, lastRealTest } = part.transfer
-  const { number, turns, rounds, requests, summary, noteCount, editedFiles, lastTestMatches, next } = handoff
+  const { handoff, lastRealTest, lastCommand } = part.transfer
+  const { number, turns, rounds, requests, summary, noteCount, editedFiles, next } = handoff
   const count = requests == null ? '' : ` · ${requests} 次请求`
   const rows = []
   if (summary) rows.push(['上次进度', summary])
   if (noteCount) rows.push(['最近追问', g.notes[noteCount - 1].text])
   if (editedFiles.length) rows.push(['最近编辑', editedFiles.join('、')])
-  if (lastRealTest) {
-    const result = lastRealTest.passed ? '通过' : lastRealTest.reason === 'cancelled' ? '中断' : '失败'
-    const match = lastTestMatches == null ? '' : lastTestMatches ? ' · 接手时文件一致' : ' · 文件已有变化'
-    rows.push(['上次验收', `${commandLabel(g.testCmd)} · ${result}${match}`])
+  for (const [label, report, matches] of [['工具命令', lastCommand, handoff.lastCommandMatches], ['上次验收', lastRealTest, handoff.lastTestMatches]]) {
+    if (!report) continue
+    const result = report.passed ? '通过' : report.reason === 'cancelled' ? '中断' : '失败'
+    const match = matches == null ? '' : matches ? ' · 接手时文件一致' : ' · 文件已有变化'
+    const issue = report.diagnostic
+    const site = issue ? ' · ' + [issue.code, sourceLocation(issue)].filter(Boolean).join(' ') : ''
+    rows.push([label, `${commandLabel(report.argv || g.testCmd)} · ${result}${site}${match}`])
   }
   rows.push(['接下来', next])
   return `<details class="handoff" data-detail="handoff-${esc(part.id)}">
@@ -377,7 +402,7 @@ export function conversation(log, g, parts) {
   }
   const last = g.lastRealTest
   // A new check changes the label, not the message or its open command output.
-  const checking = g.verifying || g.inFlight?.phase === 'check'
+  const checking = g.verifying || g.inFlight?.phase === 'check' && g.inFlight.purpose !== 'tool'
   const previous = checking && last && (!last.id || last.id !== g.inFlight?.id)
     ? log.querySelector(`.operation[data-tab="checks"][data-check="${CSS.escape(last.id || '')}"] > span`) : null
   const marker = log.querySelector('.previous-check')

@@ -13,7 +13,7 @@ const summarizing = '你是负责最终交付的主会话。所有子任务均�
   '以 done 和 answer 给出完整交付结果。仅陈述已有的检查证据。'
 
 const codeInstructions = {
-  planning: '每个子任务只能按需运行用户预设的 testCmd。整体验收由后台在汇总完成后统一执行，计划中不要单独分配运行命令或等待系统测试的任务。',
+  planning: '主会话只能读取和检索。子任务可使用 code.toolCommands 中的命令准备依赖、编译，也可提前运行 testCmd。把这些步骤编入对应的实现任务。整体验收由后台在汇总完成后统一执行。',
   executing: '整体验收在主会话汇总后运行。若本项要求提前测试，请调用 runTest。已有结果满足要求时直接返回 done。',
   summarizing: '后台在本次 done 后执行整体验收，失败由专门的子任务修复。请直接汇总已知成果，不要等待命令返回。'
 }

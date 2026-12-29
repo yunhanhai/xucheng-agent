@@ -121,7 +121,7 @@ async function boot() {
   const feedback = createFeedback({ home, development: !app.isPackaged, dialog, shell })
   settings = readSettings()
   const allowed = new Set(['submit', 'message', 'pause', 'resume', 'note', 'diff', 'apply', 'undo', 'reconcile', 'finish',
-    'checks', 'check', 'archive-preview', 'archive', 'restore', 'archive-reconcile', 'guards', 'edit-task'])
+    'checks', 'check', 'archive-preview', 'archive', 'restore', 'archive-reconcile', 'guards', 'commands', 'edit-task'])
   const commands = {
     state, connect,
     feedback: input => feedback(input, win),

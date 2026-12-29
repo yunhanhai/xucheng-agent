@@ -38,6 +38,9 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   const testSource = "import assert from 'node:assert/strict'\nimport { total } from './cart.mjs'\nassert.equal(total(25, 3), 75)\nconsole.log('通过：3 件商品合计 75 元')\n"
   writeFileSync(join(repo, 'cart.mjs'), original)
   writeFileSync(join(repo, 'cart.test.mjs'), testSource)
+  const toolTask = '检查购物车中的类型错误，记录出错位置'
+  const typeCommand = ['node', '类型 检查.mjs']
+  writeFileSync(join(repo, typeCommand[1]), "console.error('cart.mjs(1,14): error TS2322: 应提供数字类型')\nprocess.exitCode = 2\n")
   const question = '怎么排查购物车的金额计算？'
   const task = '修复购物车总价计算错误'
   const followUp = '再补一个购买数量为 0 的测试。'
@@ -89,6 +92,20 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
       for await (const chunk of req) body += chunk
       const data = JSON.parse(body), input = JSON.parse(data.messages.at(-1).content)
       requests.push(input)
+      if (input.title === toolTask) {
+        assert.deepEqual(input.testCmd, ['node', 'verify.mjs'])
+        assert.deepEqual(input.code.toolCommands, [
+          ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund'], ['npm', 'run', 'build'], typeCommand
+        ])
+        if (!input.completedTurns) return reply(res, { ...progress('working', '检查商品类型'), runCommand: typeCommand })
+        assert.equal(input.completedTurns, 1)
+        assert.equal(input.lastCommand.exitCode, 2)
+        assert.deepEqual(input.lastCommand.diagnostics, [
+          { path: 'cart.mjs', line: 1, column: 14, severity: 'error', code: 'TS2322', message: '应提供数字类型' }
+        ])
+        assert.equal(input.lastRealTest, null)
+        return reply(res, progress('done', '已定位类型错误', '在 cart.mjs 第 1 行第 14 列发现 TS2322。'))
+      }
       if (input.title === planQuestion) return respondToPlan(res, input)
       if (input.title === updatedTask) {
         assert.equal(input.workspace.path, join(bulkRepo, 'worktrees', input.goalId))
@@ -582,8 +599,9 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     await until('应用新项目路径', () => evaluate(`document.getElementById('project').title===${JSON.stringify(project || '选择 Git 项目')}`))
   }
   const composerState = () => evaluate("[document.getElementById('prompt').value, document.querySelector('#context span:last-child')?.textContent || '']")
+  const draftReady = () => evaluate("!!document.querySelector('.board.start') && !document.getElementById('dock').inert && !document.getElementById('options').hidden")
   await click('new')
-  await until('新建项目草稿', () => evaluate("!document.getElementById('options').hidden"))
+  await until('新建项目草稿', draftReady)
   await setProject(repo, 'node cart.test.mjs')
   await compose('仅零售项目的新草稿')
   await setProject(bulkRepo)
@@ -663,7 +681,7 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   await click('tab', '[data-tab="checks"]')
   await until('零售对话可查看独立的三份报告', () => evaluate("document.getElementById('check-choice')?.options.length===3 && document.getElementById('check-output')?.textContent.includes('0 件商品')"))
   await evaluate("document.querySelector('[data-action=new]').click();document.getElementById('check-choice').dispatchEvent(new Event('change',{bubbles:true}));true")
-  await until('已回到新对话', () => evaluate("!document.getElementById('options').hidden"))
+  await until('已回到新对话', draftReady)
   assert.deepEqual(await evaluate("[...document.querySelectorAll('#recent-projects button')].map(el=>el.textContent.trim())"), ['批发/示例项目', '零售/示例项目'])
   await capture('projects-recent')
   await evaluate("document.querySelectorAll('#recent-projects button')[1].focus();true")
@@ -981,7 +999,7 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   await click('tab', '[data-tab="checks"]')
   await until('旧对话报告仍可查', () => evaluate(`document.querySelector('[data-check-detail]')?.dataset.checkDetail==='${whole.lastRealTest.id}'`))
   await click('new')
-  await until('回到新对话', () => evaluate("!document.getElementById('options').hidden"))
+  await until('回到新对话', draftReady)
   await setProject(repo)
   assert.deepEqual(await composerState(), ['零售项目独立草稿', '差异格式检查'])
   t.diagnostic(`原项目 ${oldBulk.base} → ${firstHead} → ${latestHead}。拒绝旧预览，键盘进入项目草稿，无自动提交。发送后读取最新取整规则并通过真实测试，旧工作树、原项目、旧报告与各自草稿保留`)
@@ -1515,8 +1533,75 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     t.diagnostic('改进建议默认关闭，本机开关、固定子任务模板预览、返回后取消通过。' + (packaged ? '便携版隐藏状态概览' : '开发版显示本机状态概览'))
   }
 
+  async function checkToolCommands() {
+    const selectedCommands = () => evaluate(
+      "[document.querySelector('[name=installDeps]').checked, document.querySelector('[name=buildProject]').checked, document.querySelector('[name=toolCommands]').value]")
+    const openDraft = async () => {
+      await click('new')
+      await until('新对话可配置工具', draftReady)
+      await click('options')
+      await fill({ project: repo })
+      assert.deepEqual(await selectedCommands(), [false, false, ''])
+    }
+    const togglePresets = () => evaluate("document.querySelector('[name=installDeps]').click();document.querySelector('[name=buildProject]').click();true")
+    await click('create')
+    await fill({ project: repo, test: JSON.stringify(typeCommand), toolCommands: 'node verify.mjs' })
+    await togglePresets()
+    await fill({ project: bulkRepo })
+    assert.deepEqual(await selectedCommands(), [false, false, ''])
+    assert.deepEqual(JSON.parse(await evaluate("document.getElementById('form').elements.test.value")), ['npm', 'test'])
+    await click('cancel')
+    await openDraft()
+    await evaluate("document.querySelector('#tool-options summary').click();true")
+    await togglePresets()
+    await fill({ test: 'node verify.mjs', rounds: '1', toolCommands: JSON.stringify(typeCommand) })
+    await evaluate("document.getElementById('tool-options').scrollIntoView({block:'center'});true")
+    await capture('tool-options')
+    await submit()
+    await compose(toolTask); await enter()
+    await until('工具命令失败后通过独立验收', () => evaluate("!!document.querySelector('.badge.review') && main.innerText.includes('TS2322')"))
+    const id = requests.find(input => input.title === toolTask).goalId
+    const saved = f.onDisk(id)
+    assert.equal(saved.session.number, 2)
+    assert.equal(saved.lastRealTest.exitCode, 0)
+    assert.ok(await evaluate('main.querySelector(".handoff").textContent.includes("TS2322 cart.mjs:1:14")'))
+    await openDraft()
+    await click('cancel')
+    await switchChat(id)
+    await click('options')
+    assert.ok(await evaluate("document.getElementById('tool-options').open"))
+    assert.deepEqual(await selectedCommands(), [true, true, JSON.stringify(typeCommand)])
+    await togglePresets()
+    await fill({ toolCommands: '' })
+    await submit()
+    assert.deepEqual(f.onDisk(id).toolCommands, [])
+    await click('options')
+    await togglePresets()
+    await f.run('commands', id, '--allow-command', JSON.stringify(typeCommand))
+    await evaluate("document.getElementById('form').requestSubmit();true")
+    await until('保护来自 CLI 的新授权', () => evaluate("document.getElementById('form-error').textContent.includes('终端权限已变化')"))
+    assert.deepEqual(f.onDisk(id).toolCommands, [typeCommand])
+    await click('cancel')
+    await f.run('commands', id, '--clear')
+    await click('tab', '[data-tab="checks"]')
+    await until('工具命令和自动验收分列', () => evaluate("document.getElementById('check-choice')?.options.length===2 && document.getElementById('check-output')?.textContent.includes('复验测试命令通过')"))
+    const { checks } = await f.run('checks', id)
+    assert.equal(checks.find(item => item.purpose === 'model').id, saved.lastRealTest.id)
+    assert.ok(await evaluate("document.querySelector('[data-check-detail]').textContent.includes('自动验收')"))
+    await chooseCheck(checks.find(item => item.purpose === 'tool').id)
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 760, height: 700, deviceScaleFactor: 1, mobile: false })
+    const detail = await evaluate("document.querySelector('[data-check-detail]').innerText")
+    for (const text of ['工具命令', '类型 检查.mjs', 'cart.mjs:1:14', 'TS2322']) assert.ok(detail.includes(text), detail)
+    assert.ok(await evaluate('main.scrollWidth<=main.clientWidth'))
+    await capture('tool-diagnostics')
+    await cdp('Emulation.clearDeviceMetricsOverride')
+    assert.equal(requests.filter(input => input.goalId === id).length, 2)
+    t.diagnostic('工具命令输出模拟编译错误，跨段收到诊断。独立验收成功，后续草稿无额外权限，撤回后仍可查看工具报告和错误行列')
+  }
+
   await checkPlan()
   await checkFeedback()
+  await checkToolCommands()
 
   await click('settings')
   assert.equal(await evaluate("document.getElementById('form').elements.key.value"), '')

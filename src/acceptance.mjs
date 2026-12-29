@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readCheck } from './check-history.mjs'
 
-export async function verifyCode(goal, attemptId, signal, onStarted = () => {}, purpose = 'model') {
+export async function verifyCode(goal, attemptId, signal, onStarted = () => {}, purpose = 'model', argv = goal.testCmd) {
   const dir = join(goal.runtime, 'checks')
   await mkdir(dir, { recursive: true })
   const report = join(dir, attemptId + '.json')
@@ -16,11 +16,11 @@ export async function verifyCode(goal, attemptId, signal, onStarted = () => {}, 
   try {
     await new Promise((resolve, reject) => {
       child.once('error', reject)
-      child.once('exit', code => code === 0 ? resolve() : reject(new Error('验收工作进程退出码 ' + code)))
+      child.once('exit', code => code === 0 ? resolve() : reject(new Error('命令工作进程退出码 ' + code)))
       child.once('spawn', () => {
         try {
           onStarted(child.pid, report)
-          child.send({ report, id: attemptId, purpose, cwd: goal.workspace, argv: goal.testCmd, timeoutMs: goal.testTimeoutMs })
+          child.send({ report, id: attemptId, purpose, cwd: goal.workspace, argv, timeoutMs: goal.testTimeoutMs })
         } catch (error) {
           child.kill()
           reject(error)
@@ -28,7 +28,7 @@ export async function verifyCode(goal, attemptId, signal, onStarted = () => {}, 
       })
       if (signal.aborted) cancel()
     })
-    return await readCheck(goal, attemptId, { workerPid: child.pid, purpose })
+    return await readCheck(goal, attemptId, { workerPid: child.pid, purpose, argv })
   } finally {
     signal.removeEventListener('abort', cancel)
   }

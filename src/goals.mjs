@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { modelConfig } from './chat-completions.mjs'
 import { acknowledgeUnknown, defaultContext, modelFields, replan, rotate } from './model-run.mjs'
 import { activeTask } from './plan.mjs'
@@ -22,6 +23,20 @@ function integer(value, min, max, label) {
     throw new CommandError(label + '须为 ' + min + ' 至 ' + max + ' 之间的整数。')
   }
   return value
+}
+
+function isCommand(argv) {
+  return Array.isArray(argv) && argv.length > 0 && argv.every(arg => typeof arg === 'string' && !arg.includes('\0')) && Boolean(argv[0].trim())
+}
+
+function toolCommands(commands) {
+  if (!Array.isArray(commands) || commands.length > 16 || !commands.every(isCommand)) {
+    throw new CommandError('最多允许 16 条工具命令，每条为程序和参数组成的字符串数组。')
+  }
+  if (new Set(commands.map(argv => JSON.stringify(argv))).size !== commands.length) {
+    throw new CommandError('请移除重复的工具命令。')
+  }
+  return commands
 }
 
 function limits(input, previous = {}) {
@@ -59,7 +74,7 @@ function loadGoals(file) {
     throw error
   }
   const data = JSON.parse(text)
-  if (![1, 2, 3, 4, 5].includes(data?.schema) || !Array.isArray(data.goals)) {
+  if (![1, 2, 3, 4, 5, 6].includes(data?.schema) || !Array.isArray(data.goals)) {
     throw new Error('无法识别 goals.json 的数据格式。')
   }
   return data.goals
@@ -110,7 +125,8 @@ export class GoalStore {
     }
 
     // Snapshot replacement adapted from Xucheng Desk (MIT, see LICENSES/xucheng-desk.txt).
-    const schema = goals.some(goal => goal.plan || goal.contextTokens && goal.contextTokens !== defaultContext) ? 5 :
+    const schema = goals.some(goal => goal.toolCommands || goal.readFiles?.some(item => typeof item !== 'string')) ? 6 :
+      goals.some(goal => goal.plan || goal.contextTokens && goal.contextTokens !== defaultContext) ? 5 :
       goals.some(goal => goal.archive || goal.archiveTx || goal.archiveHistory) ? 4 :
       goals.some(goal => goal.executor === 'code') ? 3 : goals.some(goal => goal.executor === 'model') ? 2 : 1
     saveJson(this.file, { schema, goals })
@@ -123,7 +139,7 @@ export class GoalStore {
     const criteria = requiredText(input.criteria, 8000, '验收条件')
     const executor = input.executor === undefined ? 'demo' : input.executor
     const id = randomUUID()
-    if (executor !== 'code' && [input.project, input.testCmd, input.testTimeoutMs].some(value => value !== undefined)) {
+    if (executor !== 'code' && [input.project, input.testCmd, input.testTimeoutMs, input.toolCommands].some(value => value !== undefined)) {
       throw new CommandError('项目和验收命令需要 --executor code。')
     }
     let fields
@@ -144,11 +160,11 @@ export class GoalStore {
         if (executor === 'code') {
           if (input.workspace !== undefined || input.expectText !== undefined) throw new Error('代码目标使用 --project 和 --test 设置工作区与验收。')
           requiredText(input.project, 4000, '项目目录')
-          if (!Array.isArray(input.testCmd) || !input.testCmd.length ||
-              input.testCmd.some(arg => typeof arg !== 'string' || arg.includes('\0')) || !input.testCmd[0].trim()) {
+          if (!isCommand(input.testCmd)) {
             throw new Error('代码目标需要 --test JSON参数数组，例如 ["node","check.mjs"]。')
           }
           const testTimeoutMs = integer(input.testTimeoutMs ?? 120000, 100, 2147483647, '验收超时毫秒')
+          if (input.toolCommands !== undefined) fields.toolCommands = toolCommands(input.toolCommands)
           fields = { ...fields, ...await prepareCodeGoal(input.project, this.home, id), testCmd: input.testCmd, testTimeoutMs, readFiles: [], lastRealTest: null }
         }
       } catch (error) { throw new CommandError(error.message) }
@@ -178,6 +194,16 @@ export class GoalStore {
     return this.change(input.id, goal => {
       if (goal.executor === 'demo' || goal.state === 'archived' || goal.archiveTx) throw new CommandError('当前目标无法设置会话守护。')
       Object.assign(goal, limits(input, goal))
+    })
+  }
+
+  updateCommands(input) {
+    return this.change(input.id, goal => {
+      if (goal.executor !== 'code' || goal.state === 'archived' || goal.archiveTx) throw new CommandError('只能为未归档的代码目标设置工具命令。')
+      if (input.expectedToolCommands !== undefined && !isDeepStrictEqual(input.expectedToolCommands, goal.toolCommands || [])) {
+        throw new CommandError('终端权限已变化，请重新打开核对最新的命令。')
+      }
+      goal.toolCommands = toolCommands(input.toolCommands)
     })
   }
 
@@ -241,8 +267,9 @@ export class GoalStore {
       goal.errors.push({
         at: new Date().toISOString(), sessionId: goal.session.id, attemptId: goal.inFlight.id,
         ...(goal.plan && { session: goal.session, task: activeTask(goal.plan) }),
-        action: 'interrupted', code: 'UNKNOWN_OUTCOME', message: goal.inFlight.phase === 'check' ?
-          '后台中断时验收结果尚未确认，请先核对现场。' : '后台中断时请求结果未知，请先核对现场。'
+        action: 'interrupted', code: 'UNKNOWN_OUTCOME', message: goal.inFlight.purpose === 'tool' ?
+          '后台中断时工具命令结果尚未确认，请先核对现场。' : goal.inFlight.phase === 'check' ?
+            '后台中断时验收结果尚未确认，请先核对现场。' : '后台中断时请求结果未知，请先核对现场。'
       })
     }
     if (changed) this.commit(goals => { goals.splice(0, goals.length, ...recovered) })
@@ -263,7 +290,7 @@ export class GoalStore {
     if (!pause && current.inFlight?.workerPid) {
       try {
         process.kill(current.inFlight.workerPid, 0)
-        throw new CommandError('上次验收工作进程仍在退出，请稍后再继续。')
+        throw new CommandError('上次命令的工作进程仍在退出，请稍后再继续。')
       } catch (error) { if (error.code !== 'ESRCH') throw error }
     }
     if (checked !== undefined && !current.inFlight) throw new CommandError('该目标没有待核对的请求。')
@@ -275,7 +302,7 @@ export class GoalStore {
           goal.errors.push({
             at: new Date().toISOString(), sessionId: goal.session.id, attemptId: goal.inFlight.id,
             action: 'interrupted', code: 'CHECK_REPORT_UNAVAILABLE',
-            message: goal.inFlight.reportError + '本次验收结果未知，不能用以往结果代替。'
+            message: goal.inFlight.reportError + (goal.inFlight.purpose === 'tool' ? '本次工具命令结果未知。' : '本次验收结果未知，不能用以往结果代替。')
           })
         }
         acknowledgeUnknown(goal, note)

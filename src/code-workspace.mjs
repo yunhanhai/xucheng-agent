@@ -7,12 +7,14 @@ import { command, outputText } from './command.mjs'
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 
 export async function git(cwd, args, options = {}) {
+  // check-ignore already takes literal paths and rejects Git's --literal-pathspecs option.
+  const checkIgnore = args[0] === 'check-ignore'
   const result = await command('git', [
-    '--no-pager', '--literal-pathspecs', '-c', 'color.ui=false', '-c', 'core.quotePath=false', ...args
+    '--no-pager', ...(checkIgnore ? [] : ['--literal-pathspecs']), '-c', 'color.ui=false', '-c', 'core.quotePath=false', ...args
   ], cwd, options)
   options.signal?.throwIfAborted()
-  // git grep uses exit 1 for a successful search with no matches.
-  if (args[0] === 'grep' && result.code === 1 && !result.reason && !result.stderr.length) return result.stdout
+  // Both commands use exit 1 for a successful search with no matches.
+  if ((checkIgnore || args[0] === 'grep') && result.code === 1 && !result.reason && !result.stderr.length) return result.stdout
   if (result.code !== 0 || result.reason) throw new Error(outputText(result))
   return result.stdout
 }
@@ -63,7 +65,7 @@ export function validPath(name) {
   return name
 }
 
-export async function regularPath(root, name) {
+export async function regularPath(root, name, { allowDirectory = false } = {}) {
   validPath(name)
   let cursor = root
   const parts = name.split('/')
@@ -71,7 +73,9 @@ export async function regularPath(root, name) {
     cursor = join(cursor, part)
     try {
       const stat = await lstat(cursor)
-      if (stat.isSymbolicLink() || (index < parts.length - 1 ? !stat.isDirectory() : !stat.isFile())) {
+      const directory = stat.isDirectory() && (allowDirectory || index < parts.length - 1)
+      const file = stat.isFile() && index === parts.length - 1
+      if (stat.isSymbolicLink() || !(directory || file)) {
         throw new Error('文件路径含链接或特殊文件：' + name)
       }
     } catch (error) { if (error.code !== 'ENOENT') throw error }
