@@ -4,9 +4,9 @@ import { chatCompletion, connectionFor, modelConfig } from './chat-completions.m
 import { magpieCompletion } from './magpie.mjs'
 import { CommandError, GoalStore } from './goals.mjs'
 import { home, pipeName } from './ipc.mjs'
-import { beginTurn, completeTurn, failTurn } from './model-run.mjs'
+import { beginTurn, completeTurn, failTurn, taskForTurn } from './model-run.mjs'
 import { estimateTokens } from './context.mjs'
-import { activeTask, readPlan, taskExecution } from './plan.mjs'
+import { readPlan, taskExecution } from './plan.mjs'
 import { readProgress } from './model-policy.mjs'
 import { inspectWorkspace } from './workspace-evidence.mjs'
 import { ensureWorktree, snapshot } from './code-workspace.mjs'
@@ -221,7 +221,7 @@ async function modelTurn(id, signal) {
         goal.state = 'blocked'
         goal.errors.push({ at: new Date().toISOString(), code: 'CODE_INTERRUPTED', message: error.message,
           sessionId: goal.session.id, attemptId: goal.inFlight.id,
-          ...((goal.plan || goal.quality) && { session: goal.session, task: activeTask(goal.plan) }) })
+          ...((goal.plan || goal.quality) && { session: goal.session, task: taskForTurn(goal) }) })
       })
     }
     return
@@ -299,7 +299,10 @@ function desktopGoal(goal) {
     if (!check) return check
     const { id, purpose, finishedAt, reason, passed, exitCode, argv } = check
     const diagnostic = !passed && check.diagnostics?.[0]
+    const execution = check.execution && { ...check.execution,
+      task: check.execution.task && { id: check.execution.task.id, title: check.execution.task.title, revision: check.execution.task.revision } }
     return { id, purpose, finishedAt, reason, passed, exitCode, ...(purpose === 'tool' && { argv }),
+      ...(execution && { execution }),
       ...(diagnostic && { diagnostic: { path: diagnostic.path, line: diagnostic.line, column: diagnostic.column, code: diagnostic.code } }) }
   }
   const checkpoints = goal.checkpoints.map(step => {

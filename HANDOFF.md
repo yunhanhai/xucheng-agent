@@ -4,6 +4,9 @@
 
 ## 当前已完成
 
+- **0.3.7 已核对恢复报告与执行归属。** 计划请求保存任务与周期快照，在途修订后保留原任务要求。`src/model-run.mjs` 在人工核对事务中保存经校验且匹配本次操作的报告摘要；`src/plan.mjs` 合并已提交步骤与核对记录，按报告 ID 去重并遵循任务修订及完成边界。`src/check-history.mjs`、`src/code-files.mjs` 为模型目录和正文派生执行归属，坏报告保留后台来源，磁盘自带归属由后台校准。恢复报告进入后续任务、汇总与独立复核。[使用说明](README.md)
+- `src/goals.mjs` 与 `src/daemon.mjs` 使用冻结的任务信息记录恢复事件并投影桌面，格式 10 保存任务快照、核对摘要和报告归属，兼容格式 1 至 9。`web/plan.js`、`web/conversation.js` 显示“中断后核对”、任务修订、计划周期与来源会话。旧请求按同会话记录及可证明的未修订任务回退，无法可靠恢复的旧归属保留已有信息。
+
 - **0.3.6 模型分页查询命令报告目录。** `working` 与 `listChecks:true` 查询首页，`listChecks:{before:报告UUID}` 接续。下轮 `code.checkHistory` 返回最多 20 个条目、目录总数、游标和省略状态或查询错误，按小写 UUID 倒序排列。`src/check-history.mjs` 先过滤并取页，再复用报告校验读取本页；`src/code-files.mjs` 校验请求并交付结果。单个长任务超出最近 8 份报告时，后续编码与独立复核可自主发现早期报告 ID，再用 `readChecks` 读取正文。[使用说明](README.md)
 - `src/model-run.mjs`、`src/daemon.mjs`、`src/context.mjs` 和 `src/goals.mjs` 保存目录请求与输入，换段、暂停和重启保留请求，角色切换清理。预算压缩更新实际末条游标，格式 9 保留空目录和查询错误，兼容格式 1 至 8。桌面 `web/conversation.js` 展示当轮目录、查询错误、报告及内联入口。回归覆盖 21／42 份分页、坏报告、查询中新记录、无效游标、父路径文件、原文复核与恢复。
 
@@ -90,6 +93,41 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.7 暂停恢复后的真实执行记录（2026-12-30）
+
+**正常入口复现与专项**
+
+- 修改前两项代码任务在工具取消、后台重启与 `resume --checked` 后，第二项只收到前项一份成功报告，缺少已核对的取消记录，实际复现为 `1 !== 2`。在途任务从 rev0 修改至 rev1 后，核对记录错标新修订，实际复现为 `1 !== 0`。[恢复漏记](artifacts/recovery-task-before.log) · [修订误绑定](artifacts/recovery-revision-before.log)
+- 新任务与快照专项 13 项已通过，覆盖任务快照隔离、周期、主会话空快照、旧请求回退、未知归属、恢复报告结果绑定、坏报告与磁盘伪造归属、任务完成边界和去重。初次快照专项两项缺少坏报告正文的执行归属，已补齐并重跑 2/2 通过。[任务专项](artifacts/recovery-task-after.log) · [快照专项](artifacts/recovery-snapshot-after.log) · [快照修正](artifacts/recovery-snapshot-fixed.log)
+- 旧输入和目录恢复专项 3/3 通过。保存新报告归属后使用格式 10。首次 `npm.cmd test` 为 153/155，修正旧严格字段断言及最小测试目标缺少检查点数组的问题后，两项专项 2/2 通过。最终完整回归 **155/155 通过，0 跳过**。[旧输入](artifacts/recovery-legacy-input.log) · [首次全量](artifacts/recovery-full.log) · [修正专项](artifacts/recovery-existing-fixed.log) · [最终全量](artifacts/recovery-full-final.log)
+
+**持续编码演练**
+
+- `. .\scripts\project-env.ps1` 后运行 `node scratch/recovery-case.mjs`。源码 0.3.7 目标 `64acc119-4376-49ee-b02e-1538a2cbd3a1` 完成 16 次模拟模型答复、14 个已提交模型检查点、10 段，每段最多 2 轮。两次真实工具取消、停止后台、重启与人工核对完成。第一项交接初次失败、已核对取消和成功构建三份报告。第二项在途从 rev0 更新到 rev1，旧取消报告绑定原要求，rev1 只计自身验收与编辑。目录按任务修订选择恢复 ID，后续任务与独立复核四次正文交付均匹配 CLI／磁盘。独立计费验算 15 组、45 项通过，14 个文件逐字核对，`finish` 后 7 份报告，原项目干净，后台已停止。模型答复为本机模拟，CLI、Git、Node 和重启实际运行。[源码演练](artifacts/recovery-case-dev.json) · [控制台日志](artifacts/recovery-console-dev.log) · [脚本日志](artifacts/recovery-case-dev.log)
+- `node scratch/recovery-case.mjs '<解压便携目录>'` 使用包内 Node 与 CLI，Windows 目标 `9c4270da-e9bc-43d3-a00d-ea04f69b3dbd` 同样完成 16 次答复、14 个检查点、10 段、两次工具取消与重启核对。两任务的报告、原要求、修订、四次正文送达、7 份最终报告、14 个文件和 15 组独立验算均通过，后台已停止。[Windows 演练](artifacts/recovery-case-win.json) · [控制台日志](artifacts/recovery-console-win.log)
+- 两案例的 `replyCount=16` 包括两次工具中断前的模型答复，`checkpointCount=14` 记录已提交检查点。按存档中的会话、输入、交接与错误重新统计，各段实际答复为 `1、2、1、2、2、2、2、1、2、1`，每段均满足上限 2。统计补充前后两份存档和 14 份报告 SHA-256 一致。
+
+**桌面与交付**
+
+- `npm.cmd run test:desktop` 源码完整 Electron 回归通过，56 次本机模拟请求。新增场景通过正常代码对话执行长工具、暂停、取消报告、后台重启和核对后成功接续。报告与冻结要求留在原任务和来源会话，目录及读取显示修订，跨 2 轮读取、错误恢复、刷新、390px 与重开通过。首次桌面测试脚本用了 `plan.task` 读取已完成任务，已改为按 ID 查 `plan.tasks`，源码 ZIP 中的脚本同步通过。[首次桌面](artifacts/recovery-desktop-dev.log) · [源码桌面通过](artifacts/recovery-desktop-dev-final.log)
+- `node scripts/check-desktop.mjs '<解压便携目录>\Xucheng Agent.exe'` Windows 完整 Electron 回归通过，56 次模拟请求。代码追问、工具权限、计划、独立复核、归档恢复、中断核对、窄屏与关闭后续跑均通过。[Windows 桌面](artifacts/recovery-desktop-win.log)
+- `node scratch/recovery-view.mjs` 和附加便携目录的 Windows 回看均通过。14 份已提交回复、两次恢复事件、16 次总答复计量和 10 段匹配存档。第一项执行记录 3 份，第二项当前修订 1 只含自身 1 份，旧修订 0 报告保留完整要求。目录与原文来源、全部 7 份报告详情与内联、390px、重开及关窗后重连通过。每版各 6 图已逐张检查，存档、7 份报告及 14 个工作树文件逐字节一致，新增模型请求为 0，窗口和本次后台均已退出。[源码回看](artifacts/recovery-view-dev.json) · [Windows 回看](artifacts/recovery-view-win.json) · [旧修订](artifacts/recovery-views/win-recovery-old-revision.png) · [390px](artifacts/recovery-views/win-recovery-read-narrow.png)
+- 包内 `GoalStore` 只读加载 12 个目录、14 个目标、16 项任务。实际样例格式为 3、5、6、7、8、9、10，79 份报告归属和 42 处既有输入归属匹配。12 份存档、90 份运行报告、3 份参考报告共 105 个文件逐字节一致，目录清单一致。首次采集遇到旧缓存子目录，调整采集后完整重跑通过。[历史兼容](artifacts/recovery-legacy.json)
+- `& .\scratch\check-recovery-start.ps1` 实际打开 `artifacts/Open-Recovery-0.3.7.cmd`，确认正式 0.3.7 便携窗口、包内后台、16 次答复、14 个检查点、10 段、两任务和 7 报告。关闭窗口后后台重连与存档／报告字节核对通过，本次后台已停止。[回看入口](artifacts/Open-Recovery-0.3.7.cmd) · [启动验证](artifacts/recovery-launch.json)
+- Windows 便携目录、Windows ZIP、源码 ZIP 和 SHA-256 已生成，解压副本 2,057 个文件与正式便携目录一致。初步包校验与测试脚本同步均通过，覆盖 52 个产品源码／说明文件、79 个源码包文件及 2,057 个便携文件。最终交接与依赖说明由 `& .\artifacts\verify-0.3.7.ps1 -SyncDocs` 同步到便携目录和两个 ZIP，重新计算 SHA-256。Windows 包为未签名预览版。[构建](artifacts/recovery-build.log) · [解压比对](artifacts/recovery-copy.json) · [脚本同步校验](artifacts/recovery-release-script.json) · [最终文件与 SHA 校验](artifacts/recovery-release.json) · [公开同步记录](artifacts/public-release-0.3.7.json)
+- 比较解压副本与正式包全部 2,057 文件，核对额外文件、链接、活进程、有效脚本和注册工作树引用后，标记 `scratch/portable-check-0.3.7_可删除+2026-12-30`。兼容助手默认目录已改为正式便携目录，正式包只读 105 文件复核通过，原解压版兼容报告保留。两份持续案例和真实模型现场继续存于项目目录。[标记核对](artifacts/recovery-cleanup.json) · [清理预览](artifacts/recovery-cleanup-preview.json) · [解压版兼容记录](artifacts/recovery-legacy-extracted.json)
+
+**真实模型线路与项目内复测**
+
+- 本轮在已提交 0.3.6 基线上诊断指定 Magpie 0.1.7899。供应商、`api.xingchiapi.com` 和 `xingchiapi/gpt-6.3-astra` 匹配，模型列表 38 条、本供应商暴露 0。最小本机 Responses、Chat 和正常 CLI／官方 Codex 三种请求都返回 HTTP 502，上游 `/v1/responses` 报 EOF。CLI 一次派发、一个原生线程、0 次答复，后台及临时单模型授权已关闭。[初始诊断](artifacts/provider-037.json) · [日志](artifacts/provider-037.log)
+- 同主机匿名直连完成受信 TLS 1.3，GET／HEAD 返回 401／404。系统回环代理接受 CONNECT 后，隧道 TLS 握手中断，curl 退出 35，.NET 为 `SecureConnectionError`／EOF。代理监听为 xray，父进程 v2rayN 7.24.9。匿名结果用于核对网络层，模型结果由实际请求验证。[隧道对照](artifacts/provider-037-tunnel.json)
+- 补充核对官方 0.1.7899 文档后，采用 exe 旁空 `data` 的 Portable 布局和私有 `proxy=direct`。复制的 exe／com 与安装版 SHA-256 匹配。`magpie data` 实际确认文件与缓存均在 D 盘，进程级 `LOCALAPPDATA` 和 `MAGPIE_ADDR` 使现有续程入口连接独立网关，监听 PID 属于复制目录。官方文档明确支持 direct 优先于环境及系统代理。首次验收已按 `settings get --json` 的 JSON 字符串读取方式修正。[项目内方案](artifacts/provider-037-proposal.md) · [实例验收](artifacts/provider-037-portable-setup.json) · [官方代理支持](https://pkg.go.dev/github.com/yetone/magpie@v0.1.7899/internal/netproxy)
+- 通过官方供应商 CLI 和 stdin 初始化私有实例，保留 `id=xingchiapi`、原凭据、同主机与完整模型 ID，`list=off` 显式提供该单模型。私有凭据匹配，现有 `magpieModels()` 实际发现唯一指定 ID，网关基址严格匹配。`MAGPIE_NO_ACCOUNTS=1` 用于该测试实例。[供应商与模型验收](artifacts/provider-037-portable-config.json)
+- 项目内最小网关提交 1 次返回 HTTP 403，上游 `permission_error` 正文要求最新官方交互式编程客户端。正常 CLI／Codex 派发 1 次返回 HTTP 404／`model_not_found`，上游正文明确当前账户组没有支持指定模型的账号。完整 ID 在目标、原生上下文和路由中一致。初步将 404 解释为本机端点缺失的推断，已用实际上游正文与 usage 记录校正。[首次项目内实测](artifacts/provider-037-portable-minimal-probe-WP156N.json) · [日志](artifacts/provider-037-portable-minimal-probe-WP156N.log)
+- 按同版本源码将私有实例设为 Chat-only，在原目标 `46a3c506-d77d-4a77-a14b-568016fbdcd8` 上实际执行一次正常 `resume`，新增 1 派发、0 答复、0 成功回执。usage 确认 `/v1/responses → /v1/chat/completions` 的转换路径，上游返回 HTTP 400／`chat_completions_disabled`，正文明确该接口已停用。两次正常调用的供应商 key ID 匹配，比较过程只保存布尔结果。单接口配置采用 CLI 的 auto 选择，`model api` setter 适用于多接口配置。已恢复私有 Responses-only 配置。[Chat 接口复测](artifacts/provider-037-portable-cli-chat-probe-WP156N.json) · [配置核对](artifacts/provider-037-portable-chat-config.json)
+- 通过正常真实编码入口实际派发目标 `09dd2cc3-cc6a-4e4f-9d46-751363145348`，官方 Codex 原生上下文的 effort 为 `medium`，完整模型 ID 匹配。首请求返回 HTTP 404／`model_not_found`，进入 `coding / blocked`。1 派发、0 答复、0 检查点、0 命令报告、0 交接，原生线程已创建。原生 `task_complete` 收尾事件的 `last_agent_message=null`，成功回执为 0。独立验算运行 12 组、36 断言，初始样例仍有 8 组偏差，工作树 diff 为空，源树 HEAD 与干净状态核对通过。实际 schema 为 7，对应已产生的质量审查状态及尚待产生的报告来源字段。[真实编码报告](artifacts/recovery-real-037.json) · [阶段日志](artifacts/recovery-real-037.log) · [控制台](artifacts/recovery-real-037-console.log)
+- 本轮 0.3.7 隔离线路共 4 次实际派发，0 答复、0 成功完成回执。文本与编码测试后台、临时单模型授权和私有 Magpie 服务均已停止或清理，授权剩余 0。当前系统代理例外与加密基线匹配。真实模型的持续编码、工具调用、自动换段及独立复核仍受指定供应商的模型路由阻塞。[最终现场与清理](artifacts/provider-037-portable-final.json)
 
 ### 0.3.6 长任务的报告目录与自主发现（2026-12-30）
 
@@ -864,9 +902,9 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 
 ## 下一步可直接执行
 
-0.3.6 接手时核对 `git status -sb`、版本、当前提交、GitHub 与 Gitee 的 `main` 和本节实际验证。`node scratch/index-case.mjs` 重做长编码目录演练，包版附加便携目录；`node scratch/index-view.mjs` 回看已保存的目录与报告，`artifacts/Open-Index-0.3.6.cmd` 打开包版 29 轮演练。最终文件及 SHA 可用 `& .\artifacts\verify-0.3.6.ps1` 复查。真实模型测试仍限指定 Magpie 线路，当前明确阻塞为上游 502／EOF。服务恢复后用 `node scratch/history-real-036.mjs` 在隔离工程实测当前版本，核对原生轮次、主动查询目录、按 ID 读取、跨段继续、局部修改与独立复核，结果与验算对照。原有模拟和真实现场继续保留。
+0.3.7 接手时核对 `git status -sb`、版本、当前提交、GitHub 与 Gitee 的 `main` 和本节实际验证。`node scratch/recovery-case.mjs` 重做两次工具暂停、重启核对及在途修订的持续编码演练，包版附加正式便携目录。`node scratch/recovery-view.mjs` 回看保存记录，包版传入 `artifacts/Xucheng-Agent-0.3.7-win-x64`，`artifacts/Open-Recovery-0.3.7.cmd` 打开 16 次答复的 Windows 案例。完整文件及 SHA 可用 `& .\artifacts\verify-0.3.7.ps1` 复查。真实模型测试使用上文的项目内 Portable、独立地址与 direct，完整 ID 仍为 `xingchiapi/gpt-6.3-astra`。`node scratch/recovery-real-037.mjs` 可直接通过正常编码入口验证编码、目录／报告读取、跨段、独立复核及独立验算，`node scratch/provider-037-portable.mjs` 用于独立诊断网关和 Codex 请求。当前真实编码目标为 `09dd2cc3-cc6a-4e4f-9d46-751363145348`，明确阻塞是指定供应商的 `model_not_found`，现场与工作树在真实编码报告中。模型目录记录当时状态，实际派发沿用已授权完整 ID。
 
-0.3.3 的真实复核实测须等指定供应商重新列出模型。恢复时先检查唯一模型及网关范围。在 `scratch/` 另建隔离工程，沿用 `scratch/engineering-032` 的起点、锁文件、验算器。通过新版桌面新建编程对话，选择项目、`npm test`、按锁安装、构建、每段 2 轮并启用独立复核。先观察模型能否自主发现大整数边界和受影响调用方，逐条核对 Magpie 请求及原生线程回执。检查退回后是否补测、局部修复、复审并复验。将结果与独立验算器对照。原有对话使用原设置，保留样例和记录。
+0.3.3 的真实复核工程可按指定完整模型 ID 继续派发，同时记录模型目录与网关范围。在 `scratch/` 另建隔离工程，沿用 `scratch/engineering-032` 的起点、锁文件、验算器。通过新版桌面新建编程对话，选择项目、`npm test`、按锁安装、构建、每段 2 轮并启用独立复核。先观察模型能否自主发现大整数边界和受影响调用方，逐条核对 Magpie 请求及原生线程回执。检查退回后是否补测、局部修复、复审并复验。将结果与独立验算器对照。原有对话使用原设置，保留样例和记录。
 
 接手时核对 `git status -sb`、`git log -2 --oneline` 和远端 `main`。真实模型测试仅限上文指定的 Magpie 测试服务。先核对 `xingchiapi-测试`、`api.xingchiapi.com` 和 `xingchiapi/gpt-6.3-astra` 是否已恢复。恢复后打开 [原对话](artifacts/Open-Shipping-0.3.2.cmd) 点“继续执行”即可接续已有的精度追问。亦可在项目环境下对原样例运行 `node scratch/engineering-follow.mjs '.\artifacts\Xucheng-Agent-0.3.2-win-x64\Xucheng Agent.exe' --resume`。核对先失败、再局部修复、构建与验收，运行 `node scratch/engineering-audit.mjs <工作树>` 和 `node scratch/precision-audit.mjs <工作树>`，再做桌面复验。保留已有对话、测试现场、归档副本和验收报告。
 

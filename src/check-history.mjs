@@ -3,6 +3,7 @@ import { lstat, readdir, readFile, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { isCompilerDiagnostic, maxDiagnostics } from './compiler-diagnostics.mjs'
+import { checkExecution } from './plan.mjs'
 
 export const reportId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const maxSize = 512 * 1024
@@ -71,7 +72,8 @@ function expectedCheck(goal, id) {
     const prior = goal.checkpoints.find(step => step.input.lastRealTest?.id === id)
     if (prior) return prior.input.lastRealTest
   }
-  return goal.errors?.find(error => error.attemptId === id && error.purpose === 'tool') ||
+  return goal.errors?.find(error => error.action === 'reconciled' && error.attemptId === id && error.check?.id === id)?.check ||
+    goal.errors?.find(error => error.attemptId === id && error.purpose === 'tool') ||
     check && { ...check, purpose: check.purpose || 'model' }
 }
 
@@ -152,6 +154,11 @@ export async function listChecks(goal, page) {
       const { startedAt, finishedAt, passed, exitCode, reason, purpose, argv } = await readCheck(goal, id)
       checks.push({ id, startedAt, finishedAt, passed, exitCode, reason, purpose, ...(purpose === 'tool' && { argv }) })
     } catch (error) { checks.push({ id, error: error.message }) }
+    const execution = page && checkExecution(goal, id)
+    if (execution) {
+      if (execution.task) delete execution.task.description
+      checks.at(-1).execution = execution
+    }
   }
   if (page) return { checks, totalChecks, ...(page.before && { before: page.before.toLowerCase() }),
     ...(start + checks.length < totalChecks && { nextBefore: checks.at(-1).id, truncated: true }) }

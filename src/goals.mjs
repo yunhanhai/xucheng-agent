@@ -3,8 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { modelConfig } from './chat-completions.mjs'
-import { acknowledgeUnknown, defaultContext, modelFields, replan, restartCoding, rotate } from './model-run.mjs'
-import { activeTask } from './plan.mjs'
+import { acknowledgeUnknown, defaultContext, modelFields, replan, restartCoding, rotate, taskForTurn } from './model-run.mjs'
 import { prepareCodeGoal } from './code-workspace.mjs'
 import { recoverCheck } from './check-history.mjs'
 import { saveJson } from './persistence.mjs'
@@ -59,7 +58,7 @@ function reconsider(goal) {
   if (goal.quality && goal.inFlight?.dispatchedAt) {
     const { id, threadId } = goal.inFlight
     goal.errors.push({ at: new Date().toISOString(), action: 'superseded', session: goal.session,
-      sessionId: goal.session.id, attemptId: id, threadId, task: activeTask(goal.plan),
+      sessionId: goal.session.id, attemptId: id, threadId, task: taskForTurn(goal),
       message: '收到新要求，已停止等待上一条请求，按新要求继续。' })
   }
   goal.inFlight = null
@@ -91,7 +90,7 @@ function loadGoals(file) {
     throw error
   }
   const data = JSON.parse(text)
-  if (![1, 2, 3, 4, 5, 6, 7, 8, 9].includes(data?.schema) || !Array.isArray(data.goals)) {
+  if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10].includes(data?.schema) || !Array.isArray(data.goals)) {
     throw new Error('无法识别 goals.json 的数据格式。')
   }
   return data.goals
@@ -143,7 +142,10 @@ export class GoalStore {
     }
 
     // Snapshot replacement adapted from Xucheng Desk (MIT, see LICENSES/xucheng-desk.txt).
-    const schema = goals.some(goal => goal.listChecks || goal.checkpoints.some(step => step.input?.code?.checkHistory)) ? 9 :
+    const schema = goals.some(goal => goal.inFlight && Object.hasOwn(goal.inFlight, 'task') || goal.errors?.some(error => error.check?.id) ||
+      goal.checkpoints.some(step => step.input?.code?.checks?.some(check => check.execution) ||
+        step.input?.code?.checkHistory?.checks?.some(check => check.execution))) ? 10 :
+      goals.some(goal => goal.listChecks || goal.checkpoints.some(step => step.input?.code?.checkHistory)) ? 9 :
       goals.some(goal => goal.readChecks?.length || goal.checkpoints.some(step => step.input?.code?.checks?.length)) ? 8 :
       goals.some(goal => goal.quality) ? 7 :
       goals.some(goal => goal.toolCommands || goal.readFiles?.some(item => typeof item !== 'string')) ? 6 :
@@ -294,7 +296,7 @@ export class GoalStore {
       goal.state = 'blocked'
       goal.errors.push({
         at: new Date().toISOString(), sessionId: goal.session.id, attemptId: goal.inFlight.id,
-        ...((goal.plan || goal.quality) && { session: goal.session, task: activeTask(goal.plan) }),
+        ...((goal.plan || goal.quality) && { session: goal.session, task: taskForTurn(goal) }),
         action: 'interrupted', code: 'UNKNOWN_OUTCOME', message: goal.inFlight.purpose === 'tool' ?
           '后台中断时工具命令结果尚未确认，请先核对现场。' : goal.inFlight.phase === 'check' ?
             '后台中断时验收结果尚未确认，请先核对现场。' : '后台中断时请求结果未知，请先核对现场。'

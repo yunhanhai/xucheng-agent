@@ -35,12 +35,41 @@ export function taskExecution(goal, task) {
     const assignment = step.input?.plan?.task
     return assignment?.id === task.id && (assignment.revision ?? 0) === (task.revision ?? 0)
   })
-  const files = [...new Set(steps.flatMap(step => step.editedFiles || []))]
-  const checks = steps.filter(step => step.check?.id).map(step => {
-    const { id, passed, exitCode, reason, purpose, argv } = step.check
-    return { id, step: step.number, passed, exitCode, reason, purpose: purpose || 'model', argv: argv || goal.testCmd }
-  })
-  return { editedFiles: files.slice(-16), totalFiles: files.length, checks: checks.slice(-8), totalChecks: checks.length }
+  const committed = new Set(steps.map(step => step.check?.id).filter(Boolean))
+  const recovered = (goal.errors || []).filter(error => error.action === 'reconciled' && error.check?.id &&
+    error.check.id === error.attemptId && !committed.has(error.check.id) &&
+    error.task?.id === task.id && (error.task.revision ?? 0) === (task.revision ?? 0) &&
+    (!task.completedStep || error.afterStep < task.completedStep))
+  const records = steps.map(step => ({ number: step.number, afterStep: step.number - 1, at: step.at,
+    editedFiles: step.editedFiles, check: step.check })).concat(recovered.map(error => ({
+    number: null, afterStep: error.afterStep, at: error.at, editedFiles: error.editedFiles, check: error.check, reconciled: true
+  })))
+  // A checked operation precedes the next committed model checkpoint.
+  records.sort((a, b) => a.afterStep - b.afterStep || Number(Boolean(b.reconciled)) - Number(Boolean(a.reconciled)) ||
+    (a.at || '').localeCompare(b.at || ''))
+  const files = [...new Set(records.flatMap(record => record.editedFiles || []))]
+  const checks = new Map()
+  for (const record of records) {
+    const { check } = record
+    if (!check?.id || checks.has(check.id)) continue
+    const { id, passed, exitCode, reason, purpose, argv } = check
+    checks.set(id, { id, step: record.number, passed, exitCode, reason, purpose: purpose || 'model', argv: argv || goal.testCmd,
+      ...(record.reconciled && { reconciled: true, afterStep: record.afterStep }) })
+  }
+  return { editedFiles: files.slice(-16), totalFiles: files.length, checks: [...checks.values()].slice(-8), totalChecks: checks.size }
+}
+
+export function checkExecution(goal, id) {
+  const step = goal.checkpoints?.find(step => step.check?.id === id)
+  const recovered = !step && goal.errors?.find(error => error.action === 'reconciled' &&
+    error.attemptId === id && error.check?.id === id)
+  if (!step && !recovered) return
+  const task = step ? step.input?.plan?.task : recovered.task
+  const cycle = step ? step.input?.plan?.cycle : recovered.cycle ?? recovered.session?.cycle
+  return { sessionId: step ? step.sessionId : recovered.sessionId,
+    ...(cycle != null && { cycle }),
+    ...(step ? { step: step.number } : { afterStep: recovered.afterStep, reconciled: true }),
+    ...(task && { task: { id: task.id, title: task.title, description: task.description, revision: task.revision ?? 0 } }) }
 }
 
 // This is the shared brief. The raw message history stays inside each role's current session.

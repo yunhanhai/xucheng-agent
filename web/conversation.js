@@ -123,6 +123,18 @@ function checkLine(g, check) {
   return operation('square-terminal', `${purpose}${commandLabel(check.argv || g.testCmd)} · ${status}`, 'checks', check.passed ? 'success' : 'failed', check.id)
 }
 
+function reportExecution(report) {
+  const execution = report.execution
+  if (!execution) return ''
+  const task = execution.task
+  return [
+    (task?.title || task?.id) && '任务「' + (task.title || task.id) + '」', task?.revision != null && '修订 ' + task.revision,
+    execution.reconciled && '中断后核对', execution.step != null && '第 ' + execution.step + ' 条记录',
+    execution.afterStep != null && '前序记录 ' + execution.afterStep + ' 条', execution.cycle != null && '计划周期 ' + execution.cycle,
+    execution.sessionId && '来源会话 ' + execution.sessionId
+  ].filter(Boolean).join(' · ')
+}
+
 function qualityReport(step, index) {
   const { review, input } = step
   if (!review) return ''
@@ -189,7 +201,9 @@ function assistant(g, step, index, check) {
     const purpose = report.purpose === 'tool' ? '工具命令' : report.purpose === 'finish' ? '完成前复验' : '验收'
     const label = report.error ? `历史报告 ${report.id.slice(0, 8)} · 读取失败 · ${report.error}`
       : `读取历史报告 ${report.id.slice(0, 8)} · ${purpose} · ${commandLabel(report.argv || g.testCmd)} · ${status}${report.outputTruncated ? '（本轮输出有省略）' : ''}`
-    return operation('file-text', label, 'checks', 'history-report', report.id)
+    const source = reportExecution(report)
+    const entry = operation('file-text', label, 'checks', 'history-report', report.id)
+    return source ? `<div>${entry}<p class="prose report-execution">${esc(source)}</p></div>` : entry
   }).join('')
   const listing = step.input.code?.checkHistory
   let directory = ''
@@ -203,7 +217,9 @@ function assistant(g, step, index, check) {
       const purpose = report.purpose === 'tool' ? '工具命令' : report.purpose === 'finish' ? '完成前复验' : '验收'
       const label = report.error ? `目录报告 ${report.id.slice(0, 8)} · 无法读取 · ${report.error}`
         : `目录报告 ${report.id.slice(0, 8)} · ${purpose} · ${commandLabel(report.argv || g.testCmd)} · ${status}`
-      return operation('list-checks', label, 'checks', 'history-entry', report.id)
+      const source = reportExecution(report)
+      const entry = operation('list-checks', label, 'checks', 'history-entry', report.id)
+      return source ? `<div>${entry}<p class="prose report-execution">${esc(source)}</p></div>` : entry
     }).join('')
     directory = `<div class="operations check-history">${operation('list-checks', heading)}${entries}${pagination ? `<p class="prose">${esc(pagination)}</p>` : ''}</div>`
   }
@@ -245,8 +261,21 @@ export function conversationParts(g) {
     const text = error.action === 'reconciled' ? '核对记录：' + error.message : error.message
     // Older CODE_INTERRUPTED records precede the reconciliation for the same attempt.
     const sessionId = error.sessionId || (error.code === 'CODE_INTERRUPTED' && (errors[i + 1]?.sessionId || g.inFlight?.sessionId))
-    events.push({ key: `error:${i}`, at: error.at, sessionId, error,
-      render: () => `<div class="event${['reconciled', 'superseded'].includes(error.action) ? ' reconciled' : ''}">${timestamp(error.at)}<span>${esc(text)}</span></div>` })
+    const check = error.action === 'reconciled' && error.check
+    if (check?.id) reports.delete(check.id)
+    const information = error.action === 'reconciled' ? [
+      (error.task?.title || error.task?.id) && '任务「' + (error.task.title || error.task.id) + '」',
+      error.task?.revision != null && '修订 ' + error.task.revision, sessionId && '来源会话 ' + sessionId,
+      error.task?.description && '核对时的任务要求\n' + error.task.description
+    ].filter(Boolean).join('\n') : ''
+    events.push({ key: `error:${i}:${check?.id || ''}`, at: error.at, sessionId, error,
+      render: () => {
+        const event = `<div class="event${['reconciled', 'superseded'].includes(error.action) ? ' reconciled' : ''}">${timestamp(error.at)}<span>${esc(text)}</span></div>`
+        if (!check && !information) return event
+        return `<div class="reconciled-record" ${check?.id ? `data-reconciled-check="${esc(check.id)}"` : ''}>${event}
+          ${check ? `<div class="operations">${checkLine(g, check)}</div>` : ''}
+          ${information ? `<div class="message-controls"><details data-detail="reconciled-${i}"><summary>核对详情</summary><p class="prose">${esc(information)}</p></details></div>` : ''}</div>`
+      } })
   }
   for (const report of reports.values()) {
     const sessionId = report.id && (report.id === g.inFlight?.id ? g.inFlight.sessionId :

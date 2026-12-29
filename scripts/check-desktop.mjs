@@ -1750,18 +1750,26 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
       { title: '补充零件数回归', description: '新增 boundary.mjs，引用 checkout.mjs 的 total，核对零件合计为 0。保留 src/pricing/standard-price-in-cents.mjs 和原来的两件测试。' }
     ]
     const tool = ['node', 'check.mjs', '--first-task']
+    const heldTool = [...tool, '--hold']
     const regression = "import assert from 'node:assert/strict'\nimport { total } from './checkout.mjs'\nassert.equal(total(0), 0)\n"
     mkdirSync(join(project, 'src', 'pricing'), { recursive: true })
+    writeFileSync(join(project, '.gitignore'), 'hold.pid\n')
     writeFileSync(join(project, 'AGENTS.md'), instructions)
     writeFileSync(join(project, path), source)
     writeFileSync(join(project, 'checkout.mjs'), "import { priceCents } from './" + path + "'\nexport const total = count => priceCents * count\n")
     writeFileSync(join(project, 'check.mjs'), [
       "import assert from 'node:assert/strict'",
-      "import { existsSync } from 'node:fs'",
+      "import { existsSync, writeFileSync } from 'node:fs'",
       "import { total } from './checkout.mjs'",
       'assert.equal(total(2), 3000)',
       "if (existsSync('boundary.mjs')) await import('./boundary.mjs')",
-      "console.log(process.argv.includes('--first-task') ? '首任务工具通过 3000 分' : '项目金额及回归验收通过')", ''
+      "if (process.argv.includes('--hold')) {",
+      "  writeFileSync('hold.pid', String(process.pid))",
+      "  console.log('首任务工具等待暂停 3000 分')",
+      "  setInterval(() => {}, 1000)",
+      "} else {",
+      "  console.log(process.argv.includes('--first-task') ? '首任务工具通过 3000 分' : '项目金额及回归验收通过')",
+      "}", ''
     ].join('\n'))
     commitProject(project)
     await cdp('Emulation.setDeviceMetricsOverride', { width: 1360, height: 880, deviceScaleFactor: 1, mobile: false })
@@ -1771,7 +1779,7 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     await click('options')
     await fill({ project, test: 'node check.mjs', rounds: '2' })
     await evaluate("document.querySelector('#tool-options summary').click();true")
-    await fill({ toolCommands: JSON.stringify(tool) })
+    await fill({ toolCommands: JSON.stringify(tool) + '\n' + JSON.stringify(heldTool) })
     assert.equal(await evaluate("document.getElementById('form').elements.qualityReview.checked"), true)
     await submit()
     await compose(evidenceTask); await enter()
@@ -1793,21 +1801,79 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     assert.match(repair.input.lastRealTest.output, /2500 !== 3000/)
     const failed = repair.input.lastRealTest
     const file = repair.input.code.contents.find(item => item.path === path)
-    reply(repair.res, { ...progress('working', '按单价修正并核对工具结果'), readFiles: [path], runCommand: tool,
+    const taskId = repair.input.plan.task.id
+    const details = '#plan-panel .task-row[data-task="' + taskId + '"] .task-details'
+    reply(repair.res, { ...progress('working', '按单价修正并核对工具结果'), readFiles: [path], runCommand: heldTool,
       edits: [{ path, beforeSha256: file.sha256, replacements: [{ before: '1250', after: '1500' }] }] })
-    const delivered = await until('首任务工具结果已保存', () => evidenceRequests[4])
+    const pidFile = join(repair.input.workspace.path, 'hold.pid')
+    const heldPid = await until('已授权工具正在等待暂停', () => {
+      if (!existsSync(pidFile) || f.onDisk(id).inFlight?.phase !== 'check') return false
+      const pid = Number(readFileSync(pidFile, 'utf8'))
+      return Number.isSafeInteger(pid) && pid > 0 && pid
+    })
+    process.kill(heldPid, 0)
+    await click('pause')
+    await until('工具暂停后保存实际中断报告', () => f.onDisk(id).state === 'paused' && f.onDisk(id).lastCommand?.reason === 'cancelled')
+    const paused = f.onDisk(id)
+    await waitForExit(heldPid)
+    await waitForExit(paused.inFlight.workerPid)
+    const cancelled = await f.run('check', id, paused.inFlight.id)
+    assert.equal(cancelled.reason, 'cancelled')
+    assert.equal(cancelled.passed, false)
+    assert.deepEqual(cancelled.argv, heldTool)
+    assert.equal(readFileSync(join(paused.workspace, path), 'utf8'), fixed)
+    assert.equal(paused.checkpoints.length, 2)
+    const oldDaemon = daemon.pid
+    await f.stop()
+    await until('任务工具暂停后后台离线', () => evaluate("document.getElementById('connection').textContent==='后台未连接'"))
+    await click('connect')
+    await until('重启后台保留暂停的目标', () => evaluate("document.getElementById('connection').textContent.includes('后台已连接') && document.querySelector('.badge.paused')"))
+    daemon = await f.run('status')
+    assert.notEqual(daemon.pid, oldDaemon)
+    assert.equal(f.onDisk(id).lastCommand.id, cancelled.id)
+    assert.equal(f.onDisk(id).inFlight.id, cancelled.id)
+    assert.equal(evidenceRequests.length, 4)
+    const checkedNote = '已核对暂停的首任务工具、单价修改和中断报告。继续运行首任务工具检查。'
+    await f.run('resume', id, '--checked', checkedNote)
+    const resumed = await until('核对恢复后继续首任务', () => evidenceRequests[4])
+    assert.equal(resumed.input.lastCommand.id, cancelled.id)
+    assert.equal(resumed.input.lastCommand.reason, 'cancelled')
+    const recoveredCheck = resumed.input.plan.tasks.find(task => task.id === taskId).execution.checks.find(check => check.id === cancelled.id)
+    assert.deepEqual([recoveredCheck.step, recoveredCheck.afterStep, recoveredCheck.reconciled], [null, 2, true])
+    const reconciliation = f.onDisk(id).errors.find(error => error.action === 'reconciled' && error.check?.id === cancelled.id)
+    assert.equal(reconciliation.task.id, taskId)
+    assert.equal(reconciliation.task.revision, 0)
+    assert.equal(reconciliation.task.description, assignments[0].description)
+    const recoveredRecord = '[data-reconciled-check="' + cancelled.id + '"]'
+    const recoveredDetails = recoveredRecord + ' details'
+    await until('核对记录中可查看真实中断工具', () => evaluate(`document.querySelector(${JSON.stringify(recoveredRecord)})?.querySelector('.operation').textContent.includes('已中断')`))
+    assert.equal(await evaluate(`document.querySelectorAll('.operation[data-tab="checks"][data-check="${cancelled.id}"]').length`), 1)
+    assert.equal(await evaluate("document.querySelectorAll('.assistant-message').length"), paused.checkpoints.length)
+    await evaluate(`document.querySelector(${JSON.stringify(recoveredDetails)}).querySelector('summary').click();true`)
+    const frozen = await evaluate(`document.querySelector(${JSON.stringify(recoveredDetails)}).innerText`)
+    assert.ok(frozen.includes(assignments[0].description) && frozen.includes('修订 0') && frozen.includes(repair.input.session.id))
+    await evaluate(`document.querySelector(${JSON.stringify(recoveredRecord)}).querySelector('.operation[data-check="${cancelled.id}"]').click();true`)
+    await until('核对记录按 ID 打开原中断报告', () => evaluate(`document.querySelector('[data-check-detail]')?.dataset.checkDetail==='${cancelled.id}'`))
+    assert.equal(await evaluate("document.getElementById('check-output').textContent"), cancelled.output.replaceAll('\r\n', '\n'))
+    await click('tab', '[data-tab="overview"]')
+    await evaluate(`document.querySelector(${JSON.stringify(recoveredRecord)}).scrollIntoView({block:'center'});true`)
+    await capture('recovered-task')
+    reply(resumed.res, { ...progress('working', '核对暂停报告后再次运行首任务工具'), readFiles: [path], runCommand: tool })
+    const delivered = await until('首任务工具结果已保存', () => evidenceRequests[5])
     const passed = delivered.input.lastCommand
     assert.equal(passed.exitCode, 0)
     assert.match(passed.output, /首任务工具通过 3000 分/)
     reply(delivered.res, progress('done', '第一项已通过工具检查', 'AUTHOR_EVIDENCE_FIRST'))
-    const second = await until('后续任务保留首任务要求与报告', () => evidenceRequests[5])
-    const taskId = delivered.input.plan.task.id
-    const details = '#plan-panel .task-row[data-task="' + taskId + '"] .task-details'
+    const second = await until('后续任务保留首任务要求与报告', () => evidenceRequests[6])
+    assert.equal(delivered.input.plan.task.id, taskId)
+    const firstTaskChecks = [failed.id, cancelled.id, passed.id]
     await until('面板显示两项任务', () => evaluate("document.querySelectorAll('#plan-panel .task-row').length===2"))
     if (!await evaluate("document.getElementById('plan-panel').checkVisibility()")) await click('plan-panel')
     await evaluate(`document.querySelector(${JSON.stringify(details)}).querySelector('summary').click();true`)
     assert.equal(await evaluate(`document.querySelector(${JSON.stringify(details)}).querySelector('.task-requirements').textContent`), assignments[0].description)
-    assert.deepEqual(await evaluate(`[...document.querySelector(${JSON.stringify(details)}).querySelectorAll('.task-checks [data-check]')].map(button=>button.dataset.check)`), [failed.id, passed.id])
+    assert.deepEqual(await evaluate(`[...document.querySelector(${JSON.stringify(details)}).querySelectorAll('.task-checks [data-check]')].map(button=>button.dataset.check)`), firstTaskChecks)
+    const recoveredLabel = await evaluate(`document.querySelector(${JSON.stringify(details)}).querySelector('[data-check="${cancelled.id}"]').textContent`)
+    assert.ok(recoveredLabel.includes('中断后核对') && !recoveredLabel.includes('null'))
     assert.match(await evaluate(`document.querySelector(${JSON.stringify(details)}).innerText`), /src\/pricing\/standard-price-in-cents\.mjs/)
     await evaluate(`(() => {
       const summary = document.querySelector(${JSON.stringify(details + ' > summary')})
@@ -1817,9 +1883,9 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     })()`)
     reply(second.res, { ...progress('done', '增加零件数回归断言', 'AUTHOR_EVIDENCE_SECOND'),
       edits: [{ path: 'boundary.mjs', beforeSha256: null, text: regression }] })
-    const summary = await until('第二项完成后仍可查看早期报告', () => evidenceRequests[6])
+    const summary = await until('第二项完成后仍可查看早期报告', () => evidenceRequests[7])
     assert.equal(summary.input.plan.stage, 'summarizing')
-    assert.deepEqual(summary.input.plan.tasks[0].execution.checks.map(check => check.id), [failed.id, passed.id])
+    assert.deepEqual(summary.input.plan.tasks[0].execution.checks.map(check => check.id), firstTaskChecks)
     await until('新回包重绘后保留任务标题焦点', () => evaluate(`document.activeElement.matches(${JSON.stringify(details + ' > summary')}) && !document.activeElement.dataset.focusProbe`))
     await evaluate(`(() => {
       const button = document.querySelector(${JSON.stringify(details)}).querySelector('[data-check="${passed.id}"]')
@@ -1830,7 +1896,7 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     await click('refresh')
     await until('刷新保留指定报告按钮的焦点', () => evaluate(`document.activeElement.dataset.check === '${passed.id}' && !!document.activeElement.closest(${JSON.stringify(details)}) && !document.activeElement.dataset.focusProbe`))
     await until('刷新保留任务详情展开', () => evaluate(`document.querySelector(${JSON.stringify(details)})?.open`))
-    for (const [checkId, text] of [[failed.id, '2500 !== 3000'], [passed.id, '首任务工具通过 3000 分']]) {
+    for (const [checkId, text] of [[failed.id, '2500 !== 3000'], [cancelled.id, '首任务工具等待暂停'], [passed.id, '首任务工具通过 3000 分']]) {
       await evaluate(`document.querySelector(${JSON.stringify(details)}).querySelector('[data-check="${checkId}"]').click();true`)
       await until('任务面板打开该次真实命令报告', () => evaluate(`document.querySelector('[data-check-detail]')?.dataset.checkDetail==='${checkId}' && document.getElementById('check-output').textContent.includes(${JSON.stringify(text)})`))
       await click('tab', '[data-tab="overview"]')
@@ -1847,14 +1913,14 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     for (const text of ['本轮任务要求', assignments[0].description, '已收到 1 条补充', note, '已读项目规则', 'AGENTS.md', '本轮可用命令', 'node check.mjs --first-task']) assert.ok(received.includes(text), received)
     await capture('task-context')
     reply(summary.res, progress('done', '汇总两项要求和实际记录', 'AUTHOR_EVIDENCE_SUMMARY'))
-    const reviewer = await until('整体验收后开始独立复核', () => evidenceRequests[7])
+    const reviewer = await until('整体验收后开始独立复核', () => evidenceRequests[8])
     assert.doesNotMatch(JSON.stringify(reviewer.messages), /AUTHOR_EVIDENCE/)
     assert.equal(reviewer.input.lastRealTest.passed, true)
     const missingId = '00000000-0000-4000-8000-000000000000'
     const expectedDirectory = (await f.run('checks', id)).checks.sort((left, right) => right.id.localeCompare(left.id))
     reply(reviewer.res, { ...progress('working', '独立核对金额、原接口与命令报告目录'),
       readFiles: [path, 'checkout.mjs', 'boundary.mjs', 'check.mjs'], listChecks: true })
-    const directory = await until('复核获得实现原文与命令报告目录', () => evidenceRequests[8])
+    const directory = await until('复核获得实现原文与命令报告目录', () => evidenceRequests[9])
     assert.equal(directory.input.code.contents.find(item => item.path === path).text, fixed)
     assert.equal(directory.input.code.checkHistory.totalChecks, expectedDirectory.length)
     assert.deepEqual(directory.input.code.checkHistory.checks.map(report => report.id), expectedDirectory.map(report => report.id))
@@ -1863,24 +1929,34 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     const earlyTool = directory.input.code.checkHistory.checks.find(report => report.purpose === 'tool' && report.passed)
     assert.equal(earlyFailure.id, failed.id)
     assert.equal(earlyTool.id, passed.id)
+    const recoveredEntry = directory.input.code.checkHistory.checks.find(report => report.id === cancelled.id)
+    assert.equal(recoveredEntry.execution.reconciled, true)
+    assert.equal(recoveredEntry.execution.afterStep, 2)
+    assert.equal(recoveredEntry.execution.sessionId, repair.input.session.id)
+    assert.deepEqual(recoveredEntry.execution.task, { id: taskId, title: assignments[0].title, revision: 0 })
     reply(directory.res, { ...progress('working', '根据目录读取单价修正前后的报告，同时核对指定目录游标'),
-      readChecks: [earlyFailure.id, earlyTool.id, missingId], listChecks: { before: missingId } })
-    const audit = await until('复核跨轮次上限获得历史报告与目录错误', () => evidenceRequests[9])
+      readChecks: [earlyFailure.id, earlyTool.id, recoveredEntry.id, missingId], listChecks: { before: missingId } })
+    const audit = await until('复核跨轮次上限获得历史报告与目录错误', () => evidenceRequests[10])
     assert.equal(audit.input.guard.round, 1)
     assert.equal(audit.input.handoff.turns, 2)
     assert.notEqual(audit.input.session.id, directory.input.session.id)
-    assert.deepEqual(audit.input.code.checks.map(report => report.id), [failed.id, passed.id, missingId])
+    assert.deepEqual(audit.input.code.checks.map(report => report.id), [failed.id, passed.id, cancelled.id, missingId])
     assert.match(audit.input.code.checks[0].output, /2500 !== 3000/)
     assert.equal(audit.input.code.checks[1].output, passed.output)
-    assert.match(audit.input.code.checks[2].error, /命令报告不存在/)
+    assert.equal(audit.input.code.checks[2].execution.reconciled, true)
+    assert.equal(audit.input.code.checks[2].execution.sessionId, repair.input.session.id)
+    assert.equal(audit.input.code.checks[2].execution.task.description, assignments[0].description)
+    assert.equal(audit.input.code.checks[2].reason, 'cancelled')
+    assert.equal(audit.input.code.checks[2].output, cancelled.output)
+    assert.match(audit.input.code.checks[3].error, /命令报告不存在/)
     assert.equal(audit.input.code.checkHistory.before, missingId)
     assert.ok(audit.input.code.checkHistory.error)
     reply(audit.res, { ...progress('working', '早期报告已核对，目录游标无效，重新查询完整目录'),
-      readChecks: [failed.id, passed.id], listChecks: true })
-    const verdict = await until('目录查询恢复并继续读取历史报告', () => evidenceRequests[10])
+      readChecks: [failed.id, passed.id, cancelled.id], listChecks: true })
+    const verdict = await until('目录查询恢复并继续读取历史报告', () => evidenceRequests[11])
     assert.equal(verdict.input.guard.round, 2)
     assert.equal(verdict.input.session.id, audit.input.session.id)
-    assert.deepEqual(verdict.input.code.checks.map(report => report.id), [failed.id, passed.id])
+    assert.deepEqual(verdict.input.code.checks.map(report => report.id), [failed.id, passed.id, cancelled.id])
     assert.equal(verdict.input.code.checks[0].output, failed.output)
     assert.equal(verdict.input.code.checks[1].output, passed.output)
     assert.equal(verdict.input.lastRealTest.id, reviewer.input.lastRealTest.id)
@@ -1889,19 +1965,25 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     const directoryDetails = '.message-controls details[data-detail="7"]'
     const historyDetails = '.message-controls details[data-detail="8"]'
     const restoredDetails = '.message-controls details[data-detail="9"]'
-    await until('执行详情保留实际读取的历史报告', () => evaluate(`document.querySelector(${JSON.stringify(historyDetails)})?.querySelectorAll('.history-report').length===3`))
+    await until('执行详情保留实际读取的历史报告', () => evaluate(`document.querySelector(${JSON.stringify(historyDetails)})?.querySelectorAll('.history-report').length===4`))
     await evaluate(`document.querySelector(${JSON.stringify(historyDetails)}).open=true;true`)
     const desktopHistory = (await evaluate(`window.agent.state('${id}')`)).goal.checkpoints
     const readReports = desktopHistory[8].input.code.checks
-    assert.deepEqual(readReports.map(report => report.id), [failed.id, passed.id, missingId])
+    assert.deepEqual(readReports.map(report => report.id), [failed.id, passed.id, cancelled.id, missingId])
     assert.ok(readReports.every(report => !Object.hasOwn(report, 'output') && !Object.hasOwn(report, 'workspaceHash')))
-    assert.deepEqual(await evaluate(`[...document.querySelector(${JSON.stringify(historyDetails)}).querySelectorAll('.history-report')].map(button=>button.dataset.check)`), [failed.id, passed.id, missingId])
+    assert.deepEqual(readReports[2].execution.task, { id: taskId, title: assignments[0].title, revision: 0 })
+    assert.equal(readReports[2].execution.task.description, undefined)
+    assert.equal(readReports[2].execution.sessionId, repair.input.session.id)
+    assert.deepEqual(await evaluate(`[...document.querySelector(${JSON.stringify(historyDetails)}).querySelectorAll('.history-report')].map(button=>button.dataset.check)`), [failed.id, passed.id, cancelled.id, missingId])
     assert.match(await evaluate(`document.querySelector(${JSON.stringify(historyDetails)}).textContent`), /读取失败.*命令报告不存在/)
     assert.ok(await evaluate(`!document.querySelector(${JSON.stringify(historyDetails)}).querySelector('.operation.success,.operation.failed')`))
     assert.equal(desktopHistory[8].input.code.checkHistory.error, audit.input.code.checkHistory.error)
     await until('执行详情保留本轮命令报告目录', () => evaluate(`document.querySelector(${JSON.stringify(directoryDetails)})?.querySelectorAll('.history-entry').length===${expectedDirectory.length}`))
     await evaluate(`document.querySelector(${JSON.stringify(directoryDetails)}).open=true;true`)
     assert.deepEqual(await evaluate(`[...document.querySelector(${JSON.stringify(directoryDetails)}).querySelectorAll('.history-entry')].map(button=>button.dataset.check)`), expectedDirectory.map(report => report.id))
+    const directorySource = await evaluate(`document.querySelector(${JSON.stringify(directoryDetails)}).querySelector('.history-entry[data-check="${cancelled.id}"]').closest('.tool-result').parentElement.querySelector('.report-execution').textContent`)
+    const readSource = await evaluate(`document.querySelector(${JSON.stringify(historyDetails)}).querySelector('.history-report[data-check="${cancelled.id}"]').closest('.tool-result').parentElement.querySelector('.report-execution').textContent`)
+    for (const executionText of [directorySource, readSource]) assert.ok(executionText.includes(assignments[0].title) && executionText.includes('修订 0') && executionText.includes('中断后核对') && executionText.includes('计划周期') && executionText.includes(repair.input.session.id))
     const directoryText = await evaluate(`document.querySelector(${JSON.stringify(directoryDetails)}).querySelector('.check-history').textContent`)
     assert.ok(directoryText.includes('共 ' + expectedDirectory.length + ' 份') && directoryText.includes('本轮 ' + expectedDirectory.length + ' 份'))
     assert.ok(directoryText.includes('本页已到目录末尾'))
@@ -1911,7 +1993,8 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     await click('refresh')
     await until('刷新保留历史报告执行详情展开', () => evaluate(`document.querySelector(${JSON.stringify(historyDetails)})?.open`))
     assert.equal(await evaluate(`document.querySelector(${JSON.stringify(directoryDetails)})?.open`), true)
-    for (const [checkId, text] of [[failed.id, '2500 !== 3000'], [passed.id, '首任务工具通过 3000 分']]) {
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(recoveredDetails)})?.open`), true)
+    for (const [checkId, text] of [[failed.id, '2500 !== 3000'], [cancelled.id, '首任务工具等待暂停'], [passed.id, '首任务工具通过 3000 分']]) {
       await evaluate(`document.querySelector(${JSON.stringify(directoryDetails)}).querySelector('.history-entry[data-check="${checkId}"]').click();true`)
       await until('目录条目按 ID 打开原报告', () => evaluate(`document.querySelector('[data-check-detail]')?.dataset.checkDetail==='${checkId}' && document.getElementById('check-output').textContent.includes(${JSON.stringify(text)})`))
       await click('tab', '[data-tab="overview"]')
@@ -1927,7 +2010,7 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     await evaluate(`document.querySelector(${JSON.stringify(historyDetails)}).querySelector('.history-report[data-check="${missingId}"]').click();true`)
     await until('不存在的历史报告链接显示读取错误', () => evaluate("document.getElementById('content').textContent.includes('找不到这次执行的报告')"))
     await click('tab', '[data-tab="overview"]')
-    for (const [checkId, text] of [[failed.id, '2500 !== 3000'], [passed.id, '首任务工具通过 3000 分']]) {
+    for (const [checkId, text] of [[failed.id, '2500 !== 3000'], [cancelled.id, '首任务工具等待暂停'], [passed.id, '首任务工具通过 3000 分']]) {
       await evaluate(`document.querySelector(${JSON.stringify(historyDetails)}).querySelector('.history-report[data-check="${checkId}"]').click();true`)
       await until('历史读取入口打开对应的完整命令报告', () => evaluate(`document.querySelector('[data-check-detail]')?.dataset.checkDetail==='${checkId}' && document.getElementById('check-output').textContent.includes(${JSON.stringify(text)})`))
       await click('tab', '[data-tab="overview"]')
@@ -1938,11 +2021,11 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
       review: { verdict: 'pass', scenario: '单价 1500 分的两件与零件订单', expected: '3000 分与 0 分', actual: '结算与边界测试通过。',
         impact: 'checkout.mjs 保留 total 接口，check.mjs 与 boundary.mjs 覆盖结算。', paths: [path, 'boundary.mjs'] } })
     await until('复核已通过并等待确认', () => evaluate("!!document.querySelector('.badge.review') && !!document.querySelector('[data-action=finish]:enabled')"))
-    await until('恢复后的目录和历史读取记录共同显示', () => evaluate(`document.querySelector(${JSON.stringify(restoredDetails)})?.querySelectorAll('.history-entry').length===${expectedDirectory.length} && document.querySelector(${JSON.stringify(restoredDetails)})?.querySelectorAll('.history-report').length===2`))
+    await until('恢复后的目录和历史读取记录共同显示', () => evaluate(`document.querySelector(${JSON.stringify(restoredDetails)})?.querySelectorAll('.history-entry').length===${expectedDirectory.length} && document.querySelector(${JSON.stringify(restoredDetails)})?.querySelectorAll('.history-report').length===3`))
     await evaluate(`document.querySelector(${JSON.stringify(restoredDetails)}).open=true;true`)
     assert.deepEqual(await evaluate(`[...document.querySelector(${JSON.stringify(restoredDetails)}).querySelectorAll('.history-entry')].map(button=>button.dataset.check)`), expectedDirectory.map(report => report.id))
     assert.ok(await evaluate(`!document.querySelector(${JSON.stringify(restoredDetails)}).querySelector('.check-history').textContent.includes('查询失败')`))
-    assert.deepEqual(await evaluate(`[...document.querySelector(${JSON.stringify(details)}).querySelectorAll('.task-checks [data-check]')].map(button=>button.dataset.check)`), [failed.id, passed.id])
+    assert.deepEqual(await evaluate(`[...document.querySelector(${JSON.stringify(details)}).querySelectorAll('.task-checks [data-check]')].map(button=>button.dataset.check)`), firstTaskChecks)
     await capture('task-evidence')
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 880, deviceScaleFactor: 1, mobile: false })
     await click('plan-panel')
@@ -1951,6 +2034,10 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     assert.deepEqual(await evaluate("[...document.querySelectorAll('#plan-panel .task-requirements')].map(element=>element.textContent)"), assignments.map(task => task.description))
     assert.ok(await evaluate("document.documentElement.scrollWidth<=innerWidth && [...document.querySelectorAll('#plan-panel .task-details,#plan-panel .task-requirements,#plan-panel .task-checks')].every(element=>element.scrollWidth<=element.clientWidth)"))
     await capture('task-evidence-narrow')
+    await evaluate(`document.querySelector(${JSON.stringify(details)}).querySelector('[data-check="${cancelled.id}"]').click();true`)
+    await until('窄屏任务面板打开恢复报告', () => evaluate(`!document.getElementById('plan-drawer').open && document.querySelector('[data-check-detail]')?.dataset.checkDetail==='${cancelled.id}'`))
+    await click('plan-panel')
+    await until('恢复报告仍保留任务抽屉要求', () => evaluate("document.getElementById('plan-drawer').open"))
     await evaluate(`document.querySelector(${JSON.stringify(details)}).querySelector('[data-check="${failed.id}"]').click();true`)
     await until('窄屏任务报告关闭抽屉并定位真实失败', () => evaluate(`!document.getElementById('plan-drawer').open && document.querySelector('[data-check-detail]')?.dataset.checkDetail === '${failed.id}' && document.getElementById('check-output').textContent.includes('2500 !== 3000')`))
     await capture('task-evidence-report-narrow')
@@ -1959,6 +2046,10 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     await press('Escape')
     await click('tab', '[data-tab="overview"]')
     await until('窄屏可查看历史报告执行详情', () => evaluate(`document.querySelector(${JSON.stringify(historyDetails)})?.open`))
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(recoveredDetails)})?.open`), true)
+    assert.ok(await evaluate(`document.documentElement.scrollWidth<=innerWidth && [document.querySelector(${JSON.stringify(recoveredRecord)}), ...document.querySelector(${JSON.stringify(recoveredRecord)}).querySelectorAll('.operations,.tool-row,.message-controls,.operation')].every(element=>element.scrollWidth<=element.clientWidth)`))
+    await evaluate(`document.querySelector(${JSON.stringify(recoveredRecord)}).scrollIntoView({block:'center'});true`)
+    await capture('recovered-task-narrow')
     assert.ok(await evaluate(`document.documentElement.scrollWidth<=innerWidth && [...document.querySelector(${JSON.stringify(historyDetails)}).querySelectorAll('.operations,.tool-row,.history-report')].every(element=>element.scrollWidth<=element.clientWidth)`))
     await evaluate(`document.querySelector(${JSON.stringify(historyDetails)}).scrollIntoView({block:'center'});true`)
     await capture('history-reports-narrow')
@@ -1977,18 +2068,22 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     await closeWindow(); await launch()
     await cdp('Emulation.setDeviceMetricsOverride', { width: 1360, height: 880, deviceScaleFactor: 1, mobile: false })
     await until('重开保留完整任务和报告', () => evaluate(`main.dataset.goal==='${id}' && document.querySelector(${JSON.stringify(details)})?.open`))
-    assert.deepEqual(await evaluate(`[...document.querySelector(${JSON.stringify(details)}).querySelectorAll('.task-checks [data-check]')].map(button=>button.dataset.check)`), [failed.id, passed.id])
+    assert.deepEqual(await evaluate(`[...document.querySelector(${JSON.stringify(details)}).querySelectorAll('.task-checks [data-check]')].map(button=>button.dataset.check)`), firstTaskChecks)
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(recoveredDetails)})?.open`), true)
+    assert.ok((await evaluate(`document.querySelector(${JSON.stringify(recoveredDetails)}).innerText`)).includes(assignments[0].description))
+    assert.equal(await evaluate(`document.querySelectorAll('.operation[data-tab="checks"][data-check="${cancelled.id}"]:not(.history-entry):not(.history-report)').length`), 1)
+    assert.ok((await evaluate(`document.querySelector(${JSON.stringify(details)}).querySelector('[data-check="${cancelled.id}"]').textContent`)).includes('中断后核对'))
     assert.equal(await evaluate(`document.querySelector(${JSON.stringify(historyDetails)})?.open`), true)
-    assert.deepEqual(await evaluate(`[...document.querySelector(${JSON.stringify(historyDetails)}).querySelectorAll('.history-report')].map(button=>button.dataset.check)`), [failed.id, passed.id, missingId])
+    assert.deepEqual(await evaluate(`[...document.querySelector(${JSON.stringify(historyDetails)}).querySelectorAll('.history-report')].map(button=>button.dataset.check)`), [failed.id, passed.id, cancelled.id, missingId])
     for (const selector of [directoryDetails, restoredDetails]) {
       assert.equal(await evaluate(`document.querySelector(${JSON.stringify(selector)})?.open`), true)
       assert.deepEqual(await evaluate(`[...document.querySelector(${JSON.stringify(selector)}).querySelectorAll('.history-entry')].map(button=>button.dataset.check)`), expectedDirectory.map(report => report.id))
     }
-    assert.equal(evidenceRequests.length, 11)
+    assert.equal(evidenceRequests.length, 12)
     assert.equal(f.onDisk(id).checkpoints.length, 10)
     assert.doesNotMatch(JSON.stringify(f.onDisk(id).checkpoints), /STALE_EVIDENCE_PLAN/)
     assert.equal(readFileSync(join(project, path), 'utf8'), source)
-    t.diagnostic('任务面板与执行详情保留原要求、报告目录、早期失败、工具报告和读取错误，独立复核跨2轮上限读取，目录失败后重列恢复，按ID回看、刷新、窄屏与重开通过')
+    t.diagnostic('已授权工具暂停、后台重启、核对报告后继续成功，恢复报告留在原任务与来源会话，目录和读取显示任务修订，原要求、跨2轮读取、目录错误恢复、刷新、窄屏与重开通过')
   }
 
   await checkPlan()

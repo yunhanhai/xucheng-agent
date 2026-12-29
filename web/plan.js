@@ -113,8 +113,9 @@ function taskDetails(g, task) {
   const checks = execution?.checks.map(check => {
     const purpose = check.purpose === 'tool' ? '工具命令' : '验收'
     const result = check.passed ? '通过' : check.reason === 'cancelled' ? '已中断' : '未通过'
+    const position = check.reconciled ? '中断后核对' : '第 ' + check.step + ' 条记录'
     return `<li><button type="button" data-action="tab" data-tab="checks" data-check="${esc(check.id)}" title="${esc(JSON.stringify(check.argv))}">
-      ${icon('terminal')}<span>${esc(purpose + ' · ' + result)}<small>${esc('第 ' + check.step + ' 条记录 · ' + (check.exitCode == null ? '退出码未返回' : '退出码 ' + check.exitCode))}</small></span>${icon('chevron-right')}
+      ${icon('terminal')}<span>${esc(purpose + ' · ' + result)}<small>${esc(position + ' · ' + (check.exitCode == null ? '退出码未返回' : '退出码 ' + check.exitCode))}</small></span>${icon('chevron-right')}
     </button></li>`
   }).join('') || ''
   const counts = recorded ? execution.totalFiles + ' 个文件 · ' + execution.totalChecks + ' 份命令报告' : ''

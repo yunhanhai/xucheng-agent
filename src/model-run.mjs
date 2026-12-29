@@ -23,7 +23,8 @@ const codeSystem = '你是续程 Agent 的代码执行器，在目标专属 Git 
   '需要查阅早期命令时，用 working 和 readChecks:[报告ID]，每轮最多4个不同ID。下轮 code.checks 返回这些历史报告的命令、退出码、输出和诊断，' +
   '读取失败时带 error，outputTruncated 表示正文有省略。ID 可从计划的 execution.checks 和实际报告取得。历史报告对应执行当时的文件，请核对当前代码与最近验收。' +
   '需要定位报告ID时，用 working 和 listChecks:true 查询目录。下轮 code.checkHistory 返回 checks、totalChecks，按报告ID倒序，每页最多20份。' +
-  '有 nextBefore 时，照抄它给 listChecks:{before:nextBefore} 接续。truncated 表示本轮目录有省略。目录带 error 时用 listChecks:true 重新查询，查看新记录也从首页开始。'
+  '有 nextBefore 时，照抄它给 listChecks:{before:nextBefore} 接续。truncated 表示本轮目录有省略。目录带 error 时用 listChecks:true 重新查询，查看新记录也从首页开始。' +
+  '报告 execution 提供后台保存的来源会话、任务修订和计划周期，reconciled 表示中断后已核对，afterStep 为前序检查点。核对原任务要求及当前修订，再判断历史结果的适用范围。'
 const editing = '修改用 edits 数组（最多16项）。先读后改，每项含 path、beforeSha256。局部补丁用 replacements:[{before,after}]，' +
   '每文件1到32处，before 必须是原文件内非空、唯一且互不重叠的原文。跨文件修改可一次提交。整写用 text（最多128KiB），新增文件摘要为 null，删除文件 text 为 null。' +
   '遵守子目录 AGENTS.md，保留用户编辑。仅当 code.toolCommands 有可用命令时，用 working 和 runCommand 逐项照抄一个完整参数数组；' +
@@ -128,7 +129,24 @@ export function beginTurn(goal, workspace, code, changes) {
   goal.state = 'running'
   goal.retryAt = 0
   goal.inFlight = { id: randomUUID(), sessionId: goal.session.id, at: new Date().toISOString(), inputTokens: turn.tokens }
+  if (goal.plan) {
+    const task = activeTask(goal.plan)
+    goal.inFlight.task = task ? structuredClone(task) : null
+    goal.inFlight.cycle = goal.plan.cycle
+  }
   return turn
+}
+
+export function taskForTurn(goal) {
+  const pending = goal.inFlight
+  const task = activeTask(goal.plan)
+  if (!pending) return task && structuredClone(task)
+  if (Object.hasOwn(pending, 'task')) return pending.task && structuredClone(pending.task)
+  const prior = goal.checkpoints?.findLast(step => step.sessionId === pending.sessionId)?.input?.plan?.task
+  if (prior) return structuredClone(prior)
+  if (task && !(task.revision ?? 0) && pending.sessionId === goal.session?.id && goal.session.taskId === task.id) {
+    return structuredClone(task)
+  }
 }
 
 // A fast increase in context is a cue to keep a useful summary. Only the guard itself rotates.
@@ -203,15 +221,25 @@ function rememberFailedTest(goal, check, addedFiles = goal.quality?.addedFiles) 
 
 export function acknowledgeUnknown(goal, note) {
   const { purpose, argv, workerPid, native, phase, sessionId, answered } = goal.inFlight
+  const report = purpose === 'tool' ? goal.lastCommand : goal.lastRealTest
+  const expected = purpose === 'tool' ? 'tool' : sessionId ? 'model' : 'finish'
+  const reportPurpose = report?.purpose === 'legacy' ? expected : report?.purpose
+  let check
+  if (phase === 'check' && !goal.inFlight.reportError && report?.id === goal.inFlight.id && reportPurpose === expected) {
+    const { id, passed, reason, exitCode, argv, workerPid, startedAt, finishedAt } = report
+    check = { id, passed, reason, exitCode, purpose: reportPurpose, argv, workerPid, startedAt, finishedAt }
+  }
   if (phase === 'check') rememberFailedTest(goal, goal.lastRealTest)
   // Older versions saved the action before counting the model reply. A manual finish has no sessionId.
   if (!answered && phase && sessionId === goal.session.id) goal.session.turns++
   goal.errors.push({
     ...(native && { native }),
     ...(goal.inFlight.edits?.length && { editedFiles: goal.inFlight.edits }),
-    ...((goal.plan || goal.quality) && { session: goal.session, task: activeTask(goal.plan) }),
+    ...((goal.plan || goal.quality) && { session: goal.session, task: taskForTurn(goal) }),
+    ...(goal.inFlight.cycle != null && { cycle: goal.inFlight.cycle }),
+    ...(check && { check, afterStep: goal.checkpoints?.length ?? 0 }),
     ...(purpose === 'tool' && { purpose, argv, workerPid }),
-    at: new Date().toISOString(), sessionId: goal.session.id, action: 'reconciled',
+    at: new Date().toISOString(), sessionId: sessionId || goal.session.id, action: 'reconciled',
     attemptId: goal.inFlight.id, message: note
   })
   goal.inFlight = null
@@ -335,7 +363,7 @@ export function failTurn(goal, error, usage) {
   if (error.answered) goal.session.turns++
   if (usage) Object.assign(goal.session, usage)
   const record = {
-    session: { ...goal.session }, ...(goal.plan && { task: activeTask(goal.plan) }),
+    session: { ...goal.session }, ...(goal.plan && { task: taskForTurn(goal) }),
     ...(goal.inFlight?.threadId && { threadId: goal.inFlight.threadId }),
     at: new Date(at).toISOString(), sessionId: goal.session.id, attemptId: goal.inFlight?.id ?? null,
     action, status: error.status ?? null, code: error.code || null, message: error.message

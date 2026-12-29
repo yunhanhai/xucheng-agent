@@ -106,6 +106,81 @@ test('任务执行记录按当前修订与完成时点关联，兼容旧步骤�
   assert.deepEqual(taskExecution(legacy, { id: 'missing' }), { editedFiles: [], totalFiles: 0, checks: [], totalChecks: 0 })
 })
 
+test('已核对报告按修订与完成边界合并，报告去重时优先保留已提交步骤', async () => {
+  const { taskExecution } = await import('../src/plan.mjs')
+  const testCmd = ['node', 'verify.mjs']
+  const tool = ['node', 'build.mjs']
+  const assignment = { id: 'current', title: '实现当前任务', description: '按当前修订准备模块', revision: 1, state: 'running' }
+  const task = { ...assignment, state: 'done', completedStep: 5 }
+  const recovered = { id: '10000000-0000-4000-8000-000000000001', purpose: 'tool', argv: tool,
+    passed: false, exitCode: null, reason: 'cancelled' }
+  const committed = { id: '10000000-0000-4000-8000-000000000002', purpose: 'tool', argv: tool,
+    passed: true, exitCode: 0, reason: null }
+  const checkpoint = (number, task, editedFiles = [], check) => ({
+    number, kind: 'model', input: { plan: { stage: 'executing', cycle: 2, task } }, editedFiles, check,
+    result: progress('working', '已记录第 ' + number + ' 步')
+  })
+  const reconciled = (check, task = assignment, afterStep = 2, editedFiles = []) => ({
+    action: 'reconciled', sessionId: 'recovered-session', cycle: 2, task, afterStep, attemptId: check.id, check, editedFiles
+  })
+  const goal = {
+    testCmd, plan: { stage: 'summarizing', cycle: 2, tasks: [task] },
+    checkpoints: [
+      checkpoint(1, { ...assignment, revision: 0 }, ['old.mjs']),
+      checkpoint(2, assignment, ['current.mjs']),
+      checkpoint(3, assignment, ['current.mjs'], committed),
+      checkpoint(4, assignment, ['helper.mjs']),
+      checkpoint(5, assignment),
+      checkpoint(6, assignment, ['later.mjs'], { ...committed, id: '10000000-0000-4000-8000-000000000003' })
+    ],
+    errors: [
+      reconciled(recovered, assignment, 2, ['recovered.mjs']),
+      reconciled(recovered, assignment, 2, ['recovered.mjs']),
+      reconciled(committed, assignment, 2, ['current.mjs']),
+      reconciled({ ...recovered, id: '10000000-0000-4000-8000-000000000004' }, { ...assignment, revision: 0 }, 2, ['old-recovery.mjs']),
+      reconciled({ ...recovered, id: '10000000-0000-4000-8000-000000000005' }, { ...assignment, id: 'other' }, 2, ['other.mjs']),
+      reconciled({ ...recovered, id: '10000000-0000-4000-8000-000000000006' }, assignment, 5, ['after-completion.mjs']),
+      { ...reconciled(recovered, assignment, 2, ['interrupted.mjs']), action: 'interrupted' },
+      { action: 'reconciled', task: assignment, afterStep: 2, editedFiles: ['partial-edit.mjs'] }
+    ],
+    lastCommand: { ...committed, id: '10000000-0000-4000-8000-000000000007' }
+  }
+  const original = structuredClone(goal)
+  const execution = taskExecution(goal, task)
+  assert.equal(execution.totalChecks, 2)
+  assert.deepEqual(execution.checks.map(check => check.id), [recovered.id, committed.id])
+  assert.equal(execution.checks[0].step, null)
+  assert.equal(execution.checks[0].afterStep, 2)
+  assert.equal(execution.checks[0].reconciled, true)
+  assert.equal(execution.checks[0].reason, 'cancelled')
+  assert.equal(execution.checks[1].step, 3)
+  assert.ok(!Object.hasOwn(execution.checks[1], 'reconciled'))
+  assert.deepEqual(execution.editedFiles.toSorted(), ['current.mjs', 'helper.mjs', 'recovered.mjs'])
+  assert.equal(execution.totalFiles, 3)
+  assert.deepEqual(goal, original)
+})
+
+test('已核对报告相同完成位置按原记录顺序排列，保留最近八份和完整总数', async () => {
+  const { taskExecution } = await import('../src/plan.mjs')
+  const task = { id: 'history', title: '核对历史命令', description: '保留所有已核对命令的顺序', revision: 0, state: 'running' }
+  const testCmd = ['node', 'verify.mjs']
+  const errors = Array.from({ length: 10 }, (_, index) => {
+    const id = '20000000-0000-4000-8000-' + String(10 - index).padStart(12, '0')
+    return { action: 'reconciled', task, cycle: 1, afterStep: 1, attemptId: id, editedFiles: ['prepared-' + index + '.mjs'],
+      check: { id, passed: false, exitCode: null, reason: 'cancelled', purpose: 'model', argv: testCmd } }
+  })
+  const goal = { testCmd, plan: { stage: 'executing', cycle: 1, tasks: [task] }, errors,
+    checkpoints: [{ number: 1, input: { plan: { stage: 'planning', cycle: 1 } }, result: progress('done', '已安排', '核对历史命令') }] }
+  const original = structuredClone(goal)
+  const execution = taskExecution(goal, task)
+  assert.equal(execution.totalChecks, 10)
+  assert.equal(execution.checks.length, 8)
+  assert.deepEqual(execution.checks.map(check => check.id), errors.slice(2).map(error => error.check.id))
+  assert.ok(execution.checks.every(check => check.step === null && check.reconciled && check.afterStep === 1))
+  assert.equal(execution.totalFiles, 10)
+  assert.deepEqual(goal, original)
+})
+
 test('运行中修改守护和子任务，丢弃旧答复，暂停重启后只继续未完成的任务', async t => {
   let firstRequest, secondRequest
   const f = await service(t, (res, { input }, n) => {
@@ -340,6 +415,86 @@ test('代码计划共用工作树，仅子任务可写，拒绝旧指令产生�
   ])
   assert.ok(f.requests.every(call => call.input.workspace.path === goal.workspace))
   assert.equal(git('status', '--porcelain').toString(), '')
+})
+
+test('已核对报告绑定派发时的旧修订，在途更新后不计入新任务记录', async t => {
+  const initial = { title: '登记旧要求', description: '写入 old.txt，保存 old requirement，并核对准备工具。' }
+  const updated = { title: '登记新要求', description: '保留旧文件，写入 new.txt 并保存 new requirement。' }
+  const slow = ['node', '-e', "const fs = require('node:fs'); fs.writeFileSync('old.txt', 'old requirement'); fs.writeFileSync('tool.pid', String(process.pid)); setInterval(() => {}, 1000)"]
+  let resumedRequest, directoryRequest, evidenceRequest
+  const f = await service(t, (res, _, number) => {
+    if (number === 1) return reply(res, { ...progress('done', '安排登记任务', '保存旧要求对应的文件'), tasks: [initial] })
+    if (number === 2) return reply(res, { ...progress('working', '保存旧要求并执行工具'), runCommand: slow,
+      edits: [{ path: 'old.txt', beforeSha256: null, text: 'old requirement' },
+        { path: '.gitignore', beforeSha256: null, text: 'tool.pid\n' }] })
+    if (number === 3) { resumedRequest = res; return }
+    if (number === 4) { directoryRequest = res; return }
+    if (number === 5) { evidenceRequest = res; return }
+    if (number === 6) return reply(res, progress('done', '汇总新修订的登记结果', '保留旧文件，新的登记文件已完成'))
+    assert.equal(number, 7)
+    reply(res, { ...progress('done', '独立核对修订后的登记文件', '新旧登记文件与实际验收一致'),
+      review: { verdict: 'pass', scenario: '旧工具运行期间将任务更新为写入新文件', expected: '保留旧登记并完成新登记',
+        actual: 'old.txt 与 new.txt 内容符合要求，自动验收通过', impact: '两份登记内容均可继续读取', paths: ['old.txt', 'new.txt'] } })
+  })
+  const verify = "import assert from 'node:assert/strict'\nimport { readFileSync } from 'node:fs'\nassert.equal(readFileSync('old.txt', 'utf8'), 'old requirement')\nassert.equal(readFileSync('new.txt', 'utf8'), 'new requirement')\nconsole.log('current revision passed')\n"
+  const { repo } = orderProject(f.home, verify)
+  const goal = await f.run('submit', '暂停核对保留派发时的修订', '--executor', 'code', '--plan', '--quality-review',
+    '--project', repo, '--criteria', '保留旧文件并完成新的登记要求', '--test', '["node","verify.mjs"]',
+    '--rounds', '1', '--allow-command', JSON.stringify(slow))
+  const pidFile = join(goal.workspace, 'tool.pid')
+  const pid = await until('旧修订工具已运行', () => existsSync(pidFile) && Number(readFileSync(pidFile, 'utf8')))
+  const pending = f.onDisk(goal.id).inFlight
+  const task = f.requests[1].input.plan.task
+  const changed = await f.run('edit-task', goal.id, task.id, '--title', updated.title, '--description', updated.description)
+  assert.equal(changed.plan.tasks[0].revision, 1)
+  assert.equal(changed.inFlight.id, pending.id)
+  await f.run('pause', goal.id)
+  await waitForExit(pid)
+  await waitForExit(pending.workerPid)
+  await until('旧修订取消报告已保存', () => f.onDisk(goal.id).lastCommand?.id === pending.id && f.onDisk(goal.id).lastCommand.reason === 'cancelled')
+  await f.stop()
+  await f.run('start')
+  const resumed = await f.run('resume', goal.id, '--checked', '旧工具已退出，保留旧文件，按新要求继续。')
+  const reconciled = resumed.errors.find(error => error.action === 'reconciled')
+  assert.equal(reconciled.task.revision, 0, '已核对报告应归属真正派发时的旧修订')
+  assert.equal(reconciled.task.title, initial.title)
+  assert.equal(reconciled.task.description, initial.description)
+  assert.equal(reconciled.check.id, pending.id)
+  assert.equal(reconciled.afterStep, 1)
+  assert.equal(reconciled.cycle, 1)
+  const { input: current } = await until('恢复后的新修订请求', () => f.requests[2])
+  assert.equal(current.plan.task.revision, 1)
+  assert.equal(current.plan.tasks[0].execution.totalChecks, 0)
+  assert.deepEqual(current.plan.tasks[0].execution.editedFiles, [])
+  reply(resumedRequest, { ...progress('working', '定位旧修订的实际报告'), listChecks: true, readFiles: ['old.txt'] })
+  const { input: directory } = await until('旧修订报告目录请求', () => f.requests[3])
+  const row = directory.code.checkHistory.checks.find(check => check.id === pending.id)
+  assert.equal(row.execution.sessionId, pending.sessionId)
+  assert.equal(row.execution.afterStep, 1)
+  assert.equal(row.execution.reconciled, true)
+  assert.deepEqual(row.execution.task, { id: task.id, title: initial.title, revision: 0 })
+  assert.equal(directory.plan.tasks[0].execution.totalChecks, 0)
+  reply(directoryRequest, { ...progress('working', '核对旧要求对应的命令正文'),
+    readChecks: [row.id], readFiles: ['old.txt'], listChecks: true })
+  const { input: inspected } = await until('旧修订报告正文请求', () => f.requests[4])
+  const report = inspected.code.checks[0]
+  assert.equal(report.reason, 'cancelled')
+  assert.deepEqual(report.execution.task, { id: task.id, title: initial.title, description: initial.description, revision: 0 })
+  assert.equal(inspected.plan.task.description, updated.description)
+  assert.equal(inspected.plan.tasks[0].execution.totalChecks, 0)
+  reply(evidenceRequest, { ...progress('done', '完成新的登记要求', '旧文件保留，新文件已写入'),
+    edits: [{ path: 'new.txt', beforeSha256: null, text: 'new requirement' }] })
+  await until('独立复核请求已到达', () => f.requests[6])
+  const result = await f.state(goal.id, 'review')
+  assert.equal(result.quality.stage, 'passed')
+  assert.equal(result.plan.stage, 'done')
+  assert.equal(f.requests[6].input.plan.tasks[0].execution.totalChecks, 0)
+  assert.deepEqual(f.requests[6].input.plan.tasks[0].execution.editedFiles, ['new.txt'])
+  assert.equal(readFileSync(join(goal.workspace, 'old.txt'), 'utf8'), 'old requirement')
+  assert.equal(readFileSync(join(goal.workspace, 'new.txt'), 'utf8'), 'new requirement')
+  assert.equal(result.checkpoints.filter(step => step.check).length, 1)
+  assert.equal((await f.run('checks', goal.id)).checks.length, 2)
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 10)
 })
 
 test('子任务可主动执行预设验收并按返回值修复，交接前收到实测输出', async t => {

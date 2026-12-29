@@ -8,9 +8,160 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { connectionFor, modelConfig } from '../src/chat-completions.mjs'
 import { codexError, directModel } from '../src/magpie.mjs'
 import { disposition, retryAfterAt } from '../src/model-policy.mjs'
+import { acknowledgeUnknown, beginTurn } from '../src/model-run.mjs'
+import { GoalStore } from '../src/goals.mjs'
 import { fixture, until, waitForExit } from './support.mjs'
 
 import { criteria, progress, reply, problem, service, sampleKey } from './model-support.mjs'
+
+function plannedTurnFixture() {
+  const task = { id: 'source-task', title: '准备旧产物', description: '生成 old.txt 并核对旧接口', revision: 0, state: 'running' }
+  const goal = {
+    id: 'planned-snapshot', executor: 'code', title: '准备并核对产物', criteria: '保留实际执行记录',
+    workspace: 'fixture-worktree', testCmd: ['node', 'check.mjs'], toolCommands: [], state: 'queued',
+    rounds: 100, contextTokens: 244000, retries: 0, failures: 0, retryAt: 0,
+    notes: [], errors: [], checkpoints: [], lastCheck: null, lastRealTest: null, readFiles: [], inFlight: null,
+    plan: { stage: 'executing', cycle: 3, tasks: [task] },
+    session: { id: 'source-session', number: 1, turns: 0, requests: 0, reason: '开始子任务',
+      stage: 'executing', cycle: 3, taskId: task.id }
+  }
+  return { goal, task, code: { files: [], totalFiles: 0, contents: [] } }
+}
+
+test('冻结任务快照在派发后保留完整旧要求和周期，修改当前任务不会改写恢复记录', () => {
+  const { goal, task, code } = plannedTurnFixture()
+  const frozen = structuredClone(task)
+  beginTurn(goal, {}, code)
+  assert.deepEqual(goal.inFlight.task, frozen)
+  assert.notEqual(goal.inFlight.task, task)
+  assert.equal(goal.inFlight.cycle, 3)
+  task.title = '准备新产物'
+  task.description = '生成 new.txt 并核对新接口'
+  task.revision = 1
+  goal.plan.cycle = 4
+  assert.deepEqual(goal.inFlight.task, frozen)
+  assert.equal(goal.inFlight.cycle, 3)
+  acknowledgeUnknown(goal, '已核对旧请求，按新任务要求继续')
+  const reconciled = goal.errors.at(-1)
+  assert.equal(reconciled.action, 'reconciled')
+  assert.deepEqual(reconciled.task, frozen)
+  assert.notEqual(reconciled.task, task)
+  assert.equal(reconciled.cycle, 3)
+  assert.equal(goal.inFlight, null)
+})
+
+test('冻结任务快照用 null 标记主会话，后续子任务无法冒用原请求归属', () => {
+  const { goal, task, code } = plannedTurnFixture()
+  goal.plan.stage = 'planning'
+  goal.plan.tasks = []
+  goal.session.stage = 'planning'
+  delete goal.session.taskId
+  beginTurn(goal, {}, code)
+  assert.ok(Object.hasOwn(goal.inFlight, 'task'))
+  assert.equal(goal.inFlight.task, null)
+  assert.equal(goal.inFlight.cycle, 3)
+  goal.plan.stage = 'executing'
+  goal.plan.tasks = [task]
+  goal.session.taskId = task.id
+  acknowledgeUnknown(goal, '已核对主会话请求，继续执行当前分工')
+  assert.equal(goal.errors.at(-1).task?.id, undefined)
+  assert.equal(goal.errors.at(-1).cycle, 3)
+})
+
+test('任务快照兼容同会话旧输入和可证明的首轮修订，无法还原的旧请求保持未知', async () => {
+  const { taskForTurn } = await import('../src/model-run.mjs')
+  assert.equal(typeof taskForTurn, 'function')
+  const { goal, task, code } = plannedTurnFixture()
+  beginTurn(goal, {}, code)
+  const frozen = structuredClone(task)
+  const returned = taskForTurn(goal)
+  assert.deepEqual(returned, frozen)
+  assert.notEqual(returned, goal.inFlight.task)
+  returned.description = '调用方改写副本'
+  assert.deepEqual(goal.inFlight.task, frozen)
+  task.revision = 2
+  task.description = '当前要求已更新两次'
+  delete goal.inFlight.task
+  const prior = { ...frozen, revision: 1, description: '同会话上轮派发的旧要求' }
+  goal.checkpoints = [
+    { sessionId: goal.session.id, input: { plan: { stage: 'executing', cycle: 3, task: prior } } },
+    { sessionId: 'other-session', input: { plan: { stage: 'executing', cycle: 4, task } } }
+  ]
+  const legacy = taskForTurn(goal)
+  assert.deepEqual(legacy, prior)
+  assert.notEqual(legacy, prior)
+  legacy.description = '修改返回的旧快照'
+  assert.equal(prior.description, '同会话上轮派发的旧要求')
+  goal.checkpoints = []
+  assert.equal(taskForTurn(goal), undefined)
+  task.revision = 0
+  assert.deepEqual(taskForTurn(goal), task)
+  assert.notEqual(taskForTurn(goal), task)
+  delete task.revision
+  assert.deepEqual(taskForTurn(goal), task)
+  task.revision = 0
+  goal.inFlight.sessionId = 'older-session'
+  assert.equal(taskForTurn(goal), undefined)
+  goal.inFlight.sessionId = goal.session.id
+  goal.session.taskId = 'different-task'
+  assert.equal(taskForTurn(goal), undefined)
+  goal.session.taskId = task.id
+  goal.inFlight.task = null
+  assert.equal(taskForTurn(goal), null)
+  goal.inFlight.task = undefined
+  assert.equal(taskForTurn(goal), undefined)
+  goal.inFlight = null
+  const preview = taskForTurn(goal)
+  assert.deepEqual(preview, task)
+  assert.notEqual(preview, task)
+  preview.title = '调用方的预检副本'
+  assert.equal(task.title, '准备旧产物')
+})
+
+test('任务快照与恢复报告归属使用格式10，空主会话和模型目录归属也可重读', t => {
+  const f = fixture(t)
+  const { goal: base, task } = plannedTurnFixture()
+  base.executor = 'model'
+  base.state = 'paused'
+  const id = 'd0000000-0000-4000-8000-000000000001'
+  const check = { id, purpose: 'tool', argv: ['node', 'check.mjs'], passed: false, exitCode: 2, reason: null,
+    workerPid: 1234, startedAt: '2026-12-30T00:00:00.000Z', finishedAt: '2026-12-30T00:00:01.000Z' }
+  const execution = { afterStep: 0, sessionId: base.session.id, cycle: 3, task, reconciled: true }
+  const features = [
+    { inFlight: { id, sessionId: base.session.id, task, cycle: 3 } },
+    { inFlight: { id, sessionId: base.session.id, task: null, cycle: 3 } },
+    { errors: [{ action: 'reconciled', attemptId: id, afterStep: 0, sessionId: base.session.id, cycle: 3, task, check }] },
+    { checkpoints: [{ number: 1, kind: 'model', sessionId: base.session.id,
+      input: { notes: [], code: { checks: [{ id, execution }] } }, result: progress('working', '核对正文归属') }] },
+    { checkpoints: [{ number: 1, kind: 'model', sessionId: base.session.id,
+      input: { notes: [], code: { checkHistory: { totalChecks: 1, checks: [{ id, error: '报告已损坏', execution }] } } },
+      result: progress('working', '核对目录归属') }] }
+  ]
+  for (const fields of features) {
+    const goal = { ...structuredClone(base), ...structuredClone(fields) }
+    writeFileSync(f.file, JSON.stringify({ schema: 9, goals: [base] }))
+    const store = new GoalStore(f.home)
+    store.commit(goals => { goals.splice(0, goals.length, goal) })
+    const saved = JSON.parse(readFileSync(f.file, 'utf8'))
+    assert.equal(saved.schema, 10)
+    assert.deepEqual(saved.goals, [JSON.parse(JSON.stringify(goal))])
+    assert.deepEqual(new GoalStore(f.home).get(goal.id), saved.goals[0])
+  }
+})
+
+test('任务快照扩展仍读取格式1至9的旧目标，加载保留既有记录和缺省字段', t => {
+  const f = fixture(t)
+  const legacy = { id: 'legacy-snapshot', executor: 'demo', title: '旧目标', criteria: '保留原始记录',
+    state: 'paused', stepMs: 1000, createdAt: '2026-12-10T00:00:00.000Z',
+    checkpoints: [{ number: 1, kind: 'capture', at: '2026-12-10T00:00:01.000Z', pid: 123,
+      result: { title: '旧目标', criteria: '保留原始记录' } }] }
+  for (let schema = 1; schema <= 9; schema++) {
+    writeFileSync(f.file, JSON.stringify({ schema, goals: [legacy] }))
+    const bytes = readFileSync(f.file)
+    assert.deepEqual(new GoalStore(f.home).get(legacy.id), legacy)
+    assert.deepEqual(readFileSync(f.file), bytes)
+  }
+})
 
 test('Magpie 限定本机单一模型，连接匹配已保存的模型与方式，兼容旧 Chat 存档', () => {
   const baseUrl = 'http://127.0.0.1:12345/v1', name = 'fixture/test-model'

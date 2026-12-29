@@ -2,6 +2,7 @@ import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/
 import { dirname, join } from 'node:path'
 import { digest, git, regularPath, validPath } from './code-workspace.mjs'
 import { listChecks, readCheck, reportId } from './check-history.mjs'
+import { checkExecution } from './plan.mjs'
 
 const maxFile = 128 * 1024
 const maxSource = 2 * 1024 * 1024
@@ -136,11 +137,14 @@ export async function codeContext(goal, { tolerateReadErrors = false } = {}) {
   }
   const checks = []
   for (const id of goal.readChecks || []) {
+    const execution = checkExecution(goal, id)
     try {
       const report = await readCheck(goal, id)
       delete report.workspaceHash
+      delete report.execution
+      if (execution) report.execution = execution
       checks.push(report)
-    } catch (error) { checks.push({ id, error: error.message }) }
+    } catch (error) { checks.push({ id, error: error.message, ...(execution && { execution }) }) }
   }
   const history = checks.length ? { checks } : {}
   if (goal.listChecks) {

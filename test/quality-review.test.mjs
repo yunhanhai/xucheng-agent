@@ -387,7 +387,9 @@ test('历史报告逐项返回坏 JSON、跨目标和缺失错误，修复报告
   const { input: broken } = await f.request(5)
   assert.deepEqual(broken.code.checks.map(check => check.id), reading.readChecks)
   for (const [index, pattern] of [/JSON.*损坏/, /不匹配/, /不存在/].entries()) {
-    assert.deepEqual(Object.keys(broken.code.checks[index]).sort(), ['error', 'id'])
+    assert.deepEqual(Object.keys(broken.code.checks[index]).filter(key => key !== 'execution').sort(), ['error', 'id'])
+    if (index === 0) assert.ok(broken.code.checks[index].execution)
+    else assert.equal(broken.code.checks[index].execution, undefined)
     assert.match(broken.code.checks[index].error, pattern)
     await assert.rejects(f.run('check', goal.id, reading.readChecks[index]), { code: 1, stderr: pattern })
   }
@@ -455,7 +457,8 @@ test('历史报告待取请求跨轮数上限、暂停和重启保留，核对�
   assert.deepEqual(result.lastRealTest, originalTest)
   assert.equal((await f.run('checks', goal.id)).checks.length, 1)
   assert.equal(result.readChecks?.length ?? 0, 0)
-  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 8)
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 10)
+  assert.ok(resumed.code.checks[0].execution)
   assert.deepEqual(new GoalStore(f.home).get(goal.id).checkpoints.at(-1).input.code.checks, resumed.code.checks)
 })
 
@@ -523,7 +526,8 @@ test('命令目录让单个子任务超过八份报告后在新复核会话自�
   assert.equal(result.checkpoints.filter(step => step.check).length, 10)
   assert.equal((await f.run('checks', goal.id)).checks.length, 10)
   assert.ok(!Object.hasOwn(result, 'listChecks'))
-  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 9)
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 10)
+  assert.ok(result.checkpoints.some(step => step.input.code?.checkHistory?.checks?.some(check => check.execution)))
 })
 
 test('命令目录分页跨段遍历二十一份真实报告，查询期间新增命令后仍找回首份成功', async t => {
@@ -684,7 +688,8 @@ test('命令目录请求跨轮数上限和暂停重启保留，核对后继续�
   assert.equal((await f.run('checks', goal.id)).checks.length, 1)
   assert.deepEqual(readFileSync(reportFile), reportBytes)
   assert.ok(!Object.hasOwn(result, 'listChecks'))
-  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 9)
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 10)
+  assert.ok(resumed.code.checkHistory.checks[0].execution)
   assert.deepEqual(new GoalStore(f.home).get(goal.id).checkpoints.at(-1).input.code.checkHistory, resumed.code.checkHistory)
 })
 
@@ -773,8 +778,104 @@ test('命令目录删除和未知游标返回错误，重新列出后收到空�
     assert.equal(result.errors.length, 0)
     assert.equal(result.checkpoints.filter(step => step.check).length, 1)
     assert.equal((await f.run('checks', goal.id)).checks.length, 1)
-    assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 9)
+    assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 10)
   } finally { writeFileSync(reportFile, reportBytes) }
+})
+
+test('已核对报告跨暂停重启进入前序任务记录，后续任务和复核读到完整执行归属', async t => {
+  const assignments = [
+    { title: '准备运费实现', description: '新增 shipping.mjs 和 prepared.txt，按开始续重计费，执行准备命令并保留中断核对依据。' },
+    { title: '核对准备结果', description: '读取第一项的实际命令和运费代码，核对已取消命令与后来成功命令的执行范围。' }
+  ]
+  const slow = ['node', '-e', "require('node:fs').writeFileSync('tool.pid', String(process.pid)); setInterval(() => {}, 1000)"]
+  const fast = ['node', '-e', "console.log('prepared boundary passed')"]
+  let nextTask, evidence
+  const f = await project(t, (res, _, number) => {
+    if (number === 1) return reply(res, { ...progress('done', '安排准备和核对两项任务', '先准备运费实现，再独立核对实际命令'), tasks: assignments })
+    if (number === 2) return reply(res, { ...progress('working', '写入准备结果并执行工具'), runCommand: slow,
+      edits: [...deliver(fixed).edits, { path: 'prepared.txt', beforeSha256: null, text: 'first task prepared' },
+        { path: '.gitignore', beforeSha256: null, text: 'tool.pid\n' }] })
+    if (number === 3) return reply(res, { ...progress('working', '核对中断后执行另一条准备命令'), runCommand: fast })
+    if (number === 4) return reply(res, progress('done', '准备工作已完成', '保留已核对的取消报告和后续成功报告'))
+    if (number === 5) { nextTask = res; return }
+    if (number === 6) { evidence = res; return }
+    if (number === 7) return reply(res, progress('done', '汇总准备和核对结果', '运费模块与实际命令记录已核对'))
+    assert.equal(number, 8)
+    reply(res, review(passed))
+  })
+  const goal = await f.submit('恢复已核对的前序准备记录', '--plan', '--rounds', '2',
+    '--allow-command', JSON.stringify(slow), '--allow-command', JSON.stringify(fast))
+  const pidFile = join(goal.workspace, 'tool.pid')
+  const pid = await until('第一项工具已运行', () => existsSync(pidFile) && Number(readFileSync(pidFile, 'utf8')))
+  const pending = f.onDisk(goal.id).inFlight
+  const assignment = f.requests[1].input.plan.task
+  await f.run('pause', goal.id)
+  await waitForExit(pid)
+  await waitForExit(pending.workerPid)
+  const cancelled = await until('第一项取消报告已保存', () => {
+    const check = f.onDisk(goal.id).lastCommand
+    return check?.id === pending.id && check.reason === 'cancelled' && check
+  })
+  const reportFile = join(goal.runtime, 'checks', pending.id + '.json')
+  const reportBytes = readFileSync(reportFile)
+  await f.stop()
+  await f.run('start')
+  await f.run('resume', goal.id, '--checked', '已核对工具退出与准备文件，保留取消报告后继续。')
+  const { input: next } = await f.request(5)
+  const first = next.plan.tasks[0]
+  assert.equal(first.execution.totalChecks, 2, '前序任务应包含已核对的取消报告和后来成功报告')
+  assert.deepEqual(first.execution.checks.map(check => check.id), [pending.id, next.lastCommand.id])
+  assert.deepEqual(first.execution.editedFiles.toSorted(), ['.gitignore', 'prepared.txt', 'shipping.mjs'])
+  assert.equal(first.execution.totalFiles, 3)
+  const recovered = first.execution.checks[0]
+  assert.equal(recovered.step, null)
+  assert.equal(recovered.afterStep, 1)
+  assert.equal(recovered.reconciled, true)
+  assert.equal(recovered.passed, false)
+  assert.equal(recovered.reason, 'cancelled')
+  assert.deepEqual(recovered.argv, slow)
+  assert.equal(first.execution.checks[1].step, 2)
+  assert.equal(first.execution.checks[1].passed, true)
+  const reconciled = f.onDisk(goal.id).errors.find(error => error.action === 'reconciled')
+  assert.equal(reconciled.check.id, pending.id)
+  assert.equal(reconciled.afterStep, 1)
+  assert.equal(reconciled.cycle, 1)
+  assert.equal(reconciled.task.id, assignment.id)
+  assert.equal(reconciled.task.description, assignments[0].description)
+  assert.equal(reconciled.task.revision, 0)
+  assert.equal(readFileSync(join(goal.workspace, 'prepared.txt'), 'utf8'), 'first task prepared')
+  reply(nextTask, { ...progress('working', '读取前序任务已核对的命令和代码'), listChecks: true,
+    readChecks: [recovered.id], readFiles: ['shipping.mjs'] })
+  const { input: inspected } = await f.request(6)
+  const row = inspected.code.checkHistory.checks.find(check => check.id === recovered.id)
+  assert.equal(row.execution.sessionId, pending.sessionId)
+  assert.equal(row.execution.cycle, 1)
+  assert.equal(row.execution.afterStep, 1)
+  assert.equal(row.execution.reconciled, true)
+  assert.deepEqual(row.execution.task, { id: assignment.id, title: assignments[0].title, revision: 0 })
+  const historical = inspected.code.checks[0]
+  assert.equal(historical.id, pending.id)
+  assert.equal(historical.reason, 'cancelled')
+  assert.equal(historical.execution.sessionId, pending.sessionId)
+  assert.equal(historical.execution.afterStep, 1)
+  assert.equal(historical.execution.reconciled, true)
+  assert.deepEqual(historical.execution.task, { id: assignment.id, title: assignments[0].title,
+    description: assignments[0].description, revision: 0 })
+  assert.equal(inspected.code.contents[0].text, fixed)
+  assert.equal(inspected.lastCommand.id, next.lastCommand.id)
+  reply(evidence, progress('done', '核对前序任务的两份命令', '取消报告属于准备阶段，后续准备命令成功，运费代码符合约定'))
+  await f.request(8)
+  const result = await f.state(goal.id, 'review')
+  assert.equal(result.quality.stage, 'passed')
+  assert.equal(result.plan.stage, 'done')
+  assert.equal(f.requests[7].input.plan.tasks[0].execution.totalChecks, 2)
+  assert.deepEqual(f.requests[7].input.recentErrors, [])
+  assert.equal(result.checkpoints.filter(step => step.check).length, 2)
+  assert.equal((await f.run('checks', goal.id)).checks.length, 3)
+  assert.equal((await f.run('check', goal.id, cancelled.id)).reason, 'cancelled')
+  assert.deepEqual(readFileSync(reportFile), reportBytes)
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 10)
+  assert.deepEqual(new GoalStore(f.home).get(goal.id).errors.find(error => error.action === 'reconciled').check, reconciled.check)
 })
 
 test('复核拒绝写文件、运行已授权命令、重跑验收和缺少依据的通过结论', async t => {
@@ -967,6 +1068,55 @@ test('修复时先补用例、跨段运行验收，复核收到后来被删除�
   assert.equal(quality.failedTest.id, blocked.checkpoints[3].check.id)
   assert.deepEqual(quality.failedTest.addedFiles, [boundary.path])
   assert.deepEqual(quality.failedTest.missingFiles, [boundary.path])
+})
+
+test('已核对报告仅保存匹配的有效验收，坏报告和旧最近结果不伪造任务执行记录', async () => {
+  const { taskExecution } = await import('../src/plan.mjs')
+  const task = { id: 'prepared-task', title: '准备模块', description: '写入 prepared.mjs 并执行验收', revision: 0, state: 'running' }
+  const report = { id: '10000000-0000-4000-8000-000000000001', purpose: 'model', argv: ['node', 'check.mjs'],
+    cwd: 'worktree', startedAt: '2026-12-01T00:00:00.000Z', finishedAt: '2026-12-01T00:00:01.000Z',
+    workerPid: 1234, passed: true, exitCode: 0, reason: null, output: 'prepared passed' }
+  const goal = {
+    executor: 'code', testCmd: report.argv, quality: { stage: 'coding' }, errors: [],
+    plan: { stage: 'executing', cycle: 1, tasks: [task] },
+    checkpoints: [{ number: 1, input: { plan: { stage: 'planning', cycle: 1 } }, result: progress('done', '已安排', '准备模块') }],
+    session: { id: 'prepared-session', number: 2, turns: 1, stage: 'executing', cycle: 1 },
+    inFlight: { id: report.id, sessionId: 'prepared-session', task: structuredClone(task), cycle: 1,
+      phase: 'check', workerPid: report.workerPid, edits: ['prepared.mjs'], answered: true },
+    lastRealTest: structuredClone(report)
+  }
+  const variants = [
+    { name: '磁盘报告不可用', change: value => { value.inFlight.reportError = '命令报告 JSON 已损坏。' } },
+    { name: '最近报告来自之前执行', change: value => { value.lastRealTest.id = '10000000-0000-4000-8000-000000000002' } },
+    { name: '验收报告来源不符', change: value => { value.lastRealTest.purpose = 'tool' } },
+    { name: '自动验收误用人工完成报告', change: value => { value.lastRealTest.purpose = 'finish' } },
+    { name: '文件编辑尚未完成', change: value => { value.inFlight.phase = 'editing' } },
+    { name: '没有本次报告', change: value => { value.lastRealTest = null } }
+  ]
+  for (const { name, change } of variants) {
+    const other = structuredClone(goal)
+    change(other)
+    acknowledgeUnknown(other, '已核对未知操作')
+    assert.ok(!other.errors[0].check, name)
+    const execution = taskExecution(other, task)
+    assert.equal(execution.totalChecks, 0, name)
+    assert.equal(execution.totalFiles, 0, name)
+  }
+  acknowledgeUnknown(goal, '已核对本次完成的验收报告')
+  const saved = goal.errors[0]
+  assert.equal(saved.check.id, report.id)
+  assert.equal(saved.check.purpose, 'model')
+  assert.equal(saved.check.passed, true)
+  assert.equal(saved.afterStep, 1)
+  assert.equal(saved.cycle, 1)
+  assert.deepEqual(saved.task, task)
+  const execution = taskExecution(goal, task)
+  assert.equal(execution.totalChecks, 1)
+  assert.equal(execution.checks[0].step, null)
+  assert.equal(execution.checks[0].reconciled, true)
+  assert.equal(execution.checks[0].afterStep, 1)
+  assert.deepEqual(execution.editedFiles, ['prepared.mjs'])
+  assert.deepEqual(goal.lastRealTest, report)
 })
 
 test('修复命令报告先于检查点落盘，核对时只保留该次有效验收的失败证据', () => {

@@ -2,7 +2,7 @@
 
 | 内容 | 固定版本或来源 | 许可与保留位置 |
 | --- | --- | --- |
-| 本项目 | Xucheng Agent 0.3.6 | 根目录 `LICENSE`，MIT |
+| 本项目 | Xucheng Agent 0.3.7 | 根目录 `LICENSE`，MIT |
 | 完整任务要求、执行记录与上下文可查阅的设计参考 | [Pirten Orchestrator f279efe1f2613b4a5d207fa0de6a83812e02c9eb](https://github.com/wzj1122/pirten-orchestrator/tree/f279efe1f2613b4a5d207fa0de6a83812e02c9eb) | 上游为 Proprietary Freeware，公开源码供阅读与参考。本项目依据公开设计自行实现相关改进。 |
 | 官方 Codex CLI（Magpie 连接方式的外部前置） | 本机 npm `@openai/codex@0.180.0`，https://github.com/openai/codex | Apache-2.0，使用已安装的 `app-server`，由用户另行安装 |
 | Magpie（可选的本机模型网关） | 本机 Windows 客户端 0.1.7899，https://usemagpie.ai/ | 用户另行安装并按上游条款使用，调用本机 CLI，发行包仅含续程的连接代码 |

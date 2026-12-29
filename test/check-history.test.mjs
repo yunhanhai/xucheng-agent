@@ -9,7 +9,7 @@ import test from 'node:test'
 import { progress, reply, service } from './model-support.mjs'
 import { GoalStore } from '../src/goals.mjs'
 import { codeActions, codeContext } from '../src/code-files.mjs'
-import { listChecks } from '../src/check-history.mjs'
+import { listChecks, readCheck } from '../src/check-history.mjs'
 
 async function historyFixture(t) {
   const f = await service(t, res => reply(res, progress('done', '准备完成', '运行真实验收')))
@@ -51,6 +51,32 @@ function checkSummary(check) {
   return { id, startedAt, finishedAt, passed, exitCode, reason, purpose, ...(purpose === 'tool' && { argv }) }
 }
 
+function checkRecord(check) {
+  const { id, passed, exitCode, reason, purpose, argv, workerPid, startedAt, finishedAt } = check
+  return { id, passed, exitCode, reason, purpose, argv, workerPid, startedAt, finishedAt }
+}
+
+async function pendingReportFixture(t) {
+  const { f, submit } = await historyFixture(t)
+  const submitted = await submit('保存恢复报告的任务归属')
+  const initial = await f.state(submitted.id, 'review')
+  await f.stop()
+  const task = { id: randomUUID(), title: '准备旧产物', description: '生成 old.txt 并核对旧接口', revision: 0, state: 'running' }
+  const id = randomUUID(), path = join(initial.runtime, 'checks', id + '.json')
+  const check = { ...JSON.parse(readFileSync(join(initial.runtime, 'checks', initial.lastRealTest.id + '.json'), 'utf8')),
+    id, purpose: 'tool', argv: initial.testCmd, passed: false, exitCode: 2, reason: null, output: 'old artifact command failed' }
+  writeFileSync(path, JSON.stringify(check))
+  const store = new GoalStore(f.home)
+  store.change(initial.id, goal => {
+    goal.state = 'paused'
+    goal.plan = { stage: 'executing', cycle: 1, tasks: [{ ...task, revision: 1, description: '生成 new.txt 并核对新接口' }] }
+    Object.assign(goal.session, { stage: 'executing', cycle: 1, taskId: task.id })
+    goal.inFlight = { id, phase: 'check', sessionId: goal.session.id, at: check.startedAt,
+      purpose: 'tool', argv: check.argv, workerPid: check.workerPid, report: path, task: structuredClone(task), cycle: 1, answered: true }
+  })
+  return { f, store, initial, task, check, path }
+}
+
 test('报告目录查询校验 working 状态、规范化游标并省略关闭请求', () => {
   const before = 'D0000000-0000-4000-8000-000000000001'
   for (const value of [true, {}]) {
@@ -86,7 +112,7 @@ test('报告目录按小写 UUID 倒序返回单页、21份与多页，保留 CL
         const query = before ? { before: before.toUpperCase() } : {}
         const { checkHistory } = await codeContext({ ...goal, listChecks: query })
         const expected = ids.slice(offset, offset + 20)
-        assert.deepEqual(checkHistory.checks, expected.map(id => checkSummary(reports.get(id))))
+        assert.deepEqual(checkHistory.checks.map(checkSummary), expected.map(id => checkSummary(reports.get(id))))
         assert.equal(checkHistory.totalChecks, count)
         assert.equal(checkHistory.before, before)
         assert.equal(checkHistory.nextBefore, offset + expected.length < count ? expected.at(-1) : undefined)
@@ -158,7 +184,7 @@ test('报告目录游标报告损坏、修复和时间变化后仍按原 UUID �
   writeFileSync(path(before), repairedBytes)
   const repairedPage = (await codeContext({ ...goal, listChecks: {} })).checkHistory
   assert.deepEqual(repairedPage.checks.map(check => check.id), ids.slice(0, 20))
-  assert.deepEqual(repairedPage.checks.at(-1), checkSummary(repaired))
+  assert.deepEqual(checkSummary(repairedPage.checks.at(-1)), checkSummary(repaired))
   assert.equal(repairedPage.nextBefore, before)
   const resumed = (await codeContext({ ...goal, listChecks: { before } })).checkHistory
   assert.deepEqual(resumed, continued)
@@ -231,6 +257,135 @@ test('报告目录未知与已删除游标提示重列，空目录和整体读�
   assert.deepEqual(notCreated, { checks: [], totalChecks: 0 })
   assert.deepEqual(readFileSync(f.file), savedGoal)
   assert.deepEqual(f.onDisk(goal.id).lastRealTest, goal.lastRealTest)
+})
+
+test('恢复报告结果绑定在后续命令更新后保留，磁盘自洽篡改不能覆盖已核对结果', async t => {
+  const { f, store, initial, task, check, path } = await pendingReportFixture(t)
+  store.control(initial.id, 'resume', '已核对旧工具的失败报告与进程状态')
+  const recovered = store.get(initial.id)
+  const record = recovered.errors.find(error => error.action === 'reconciled' && error.attemptId === check.id)
+  assert.deepEqual(record.check, checkRecord(check))
+  assert.equal(record.afterStep, initial.checkpoints.length)
+  assert.equal(record.cycle, 1)
+  assert.deepEqual(record.task, task)
+  const original = await readCheck(recovered, check.id)
+  assert.equal(original.passed, false)
+  assert.ok(!Object.hasOwn(original, 'execution'))
+  const newer = { ...check, id: randomUUID(), passed: true, exitCode: 0, reason: null,
+    output: 'new artifact command passed', startedAt: '2026-12-30T00:00:02.000Z', finishedAt: '2026-12-30T00:00:03.000Z' }
+  const newerPath = join(initial.runtime, 'checks', newer.id + '.json')
+  writeFileSync(newerPath, JSON.stringify(newer))
+  store.change(initial.id, goal => {
+    goal.lastCommand = newer
+    goal.checkpoints.push({ number: goal.checkpoints.length + 1, kind: 'model', sessionId: goal.session.id,
+      input: { notes: [], plan: { stage: 'executing', cycle: 1, task: structuredClone(goal.plan.tasks[0]) } },
+      result: progress('working', '新的工具命令通过'), check: checkRecord(newer) })
+  })
+  const current = store.get(initial.id)
+  assert.notEqual(current.lastCommand.id, check.id)
+  writeFileSync(path, JSON.stringify({ ...check, passed: true, exitCode: 0, reason: null }))
+  const savedGoal = readFileSync(f.file), savedReport = readFileSync(path)
+  await assert.rejects(readCheck(current, check.id), /不匹配/)
+  const cli = await listChecks(current)
+  assert.deepEqual(Object.keys(cli), ['checks'])
+  assert.ok(cli.checks.every(item => !Object.hasOwn(item, 'execution')))
+  assert.match(cli.checks.find(item => item.id === check.id).error, /不匹配/)
+  const context = await codeContext({ ...current, readChecks: [check.id], listChecks: {} })
+  const entry = context.checkHistory.checks.find(item => item.id === check.id)
+  const fullTask = { id: task.id, title: task.title, revision: 0, description: task.description }
+  assert.match(entry.error, /不匹配/)
+  assert.deepEqual(entry.execution, { afterStep: initial.checkpoints.length, sessionId: initial.session.id, cycle: 1,
+    task: { id: task.id, title: task.title, revision: 0 }, reconciled: true })
+  assert.match(context.checks[0].error, /不匹配/)
+  assert.deepEqual(context.checks[0].execution, { afterStep: initial.checkpoints.length, sessionId: initial.session.id,
+    cycle: 1, task: fullTask, reconciled: true })
+  assert.deepEqual(current.lastCommand, newer)
+  assert.deepEqual(readFileSync(f.file), savedGoal)
+  assert.deepEqual(readFileSync(path), savedReport)
+})
+
+test('报告归属从已提交与已核对记录派生，目录精简要求，坏报告保留原任务与周期', async t => {
+  const { f, goal, ids, reports, path } = await directoryFixture(t, 4)
+  const [recoveredId, committedId, unknownId] = ids.filter(id => id !== goal.lastRealTest.id)
+  const task = { id: randomUUID(), title: '核对旧接口', description: '保持 oldTotal 的参数与返回值', revision: 0, state: 'running' }
+  const fullTask = { id: task.id, title: task.title, revision: 0, description: task.description }
+  const thinTask = { id: task.id, title: task.title, revision: 0 }
+  const source = structuredClone(goal)
+  source.plan = { stage: 'executing', cycle: 2,
+    tasks: [{ id: randomUUID(), title: '新周期任务', description: '实现 newTotal', revision: 0, state: 'running' }] }
+  source.checkpoints.push({ number: 2, kind: 'model', sessionId: 'old-task-session',
+    input: { notes: [], plan: { stage: 'executing', cycle: 1, task: structuredClone(task) } },
+    result: progress('working', '旧接口已验收'), check: checkRecord(reports.get(committedId)) })
+  source.errors.push({ action: 'reconciled', attemptId: recoveredId, afterStep: 2, sessionId: 'old-task-session',
+    cycle: 1, task: structuredClone(task), check: checkRecord(reports.get(recoveredId)), message: '已核对旧命令' })
+  const forgedExecution = { step: 999, sessionId: 'forged-session', cycle: 99,
+    task: { id: source.plan.tasks[0].id, title: '伪造任务', revision: 9, description: '伪造要求' } }
+  writeFileSync(path(unknownId), JSON.stringify({ ...reports.get(unknownId), execution: forgedExecution }))
+  const unchanged = structuredClone(source), savedGoal = readFileSync(f.file)
+  const context = await codeContext({ ...source, readChecks: [committedId, recoveredId, unknownId], listChecks: {} })
+  const committed = context.checkHistory.checks.find(item => item.id === committedId)
+  const recovered = context.checkHistory.checks.find(item => item.id === recoveredId)
+  assert.deepEqual(committed.execution, { step: 2, sessionId: 'old-task-session', cycle: 1, task: thinTask })
+  assert.deepEqual(recovered.execution, { afterStep: 2, sessionId: 'old-task-session', cycle: 1, task: thinTask, reconciled: true })
+  assert.deepEqual(context.checks[0].execution, { step: 2, sessionId: 'old-task-session', cycle: 1, task: fullTask })
+  assert.deepEqual(context.checks[1].execution, { afterStep: 2, sessionId: 'old-task-session', cycle: 1,
+    task: fullTask, reconciled: true })
+  assert.equal(context.checks[2].execution, undefined)
+  assert.equal(context.checkHistory.checks.find(item => item.id === unknownId).execution, undefined)
+  const priorMain = context.checkHistory.checks.find(item => item.id === goal.lastRealTest.id)
+  assert.equal(priorMain.execution?.task, undefined)
+  assert.equal(priorMain.execution?.cycle, undefined)
+  const raw = await readCheck(source, committedId)
+  assert.ok(!Object.hasOwn(raw, 'execution'))
+  const cli = await listChecks(source)
+  assert.deepEqual(Object.keys(cli), ['checks'])
+  assert.ok(cli.checks.every(item => !Object.hasOwn(item, 'execution')))
+  writeFileSync(path(recoveredId), '{ broken recovered report')
+  const brokenBytes = readFileSync(path(recoveredId))
+  const broken = await codeContext({ ...source, readChecks: [recoveredId], listChecks: {} })
+  const brokenEntry = broken.checkHistory.checks.find(item => item.id === recoveredId)
+  assert.match(brokenEntry.error, /损坏/)
+  assert.deepEqual(brokenEntry.execution, recovered.execution)
+  assert.match(broken.checks[0].error, /损坏/)
+  assert.deepEqual(broken.checks[0].execution, context.checks[1].execution)
+  assert.deepEqual(source, unchanged)
+  assert.deepEqual(readFileSync(f.file), savedGoal)
+  assert.deepEqual(readFileSync(path(recoveredId)), brokenBytes)
+})
+
+test('恢复报告读取失败经核对后保留错误，损坏或缺失报告不冒用最近验收结果', async t => {
+  const { f, store, initial, task, check, path } = await pendingReportFixture(t)
+  store.change(initial.id, goal => {
+    goal.inFlight.purpose = 'model'
+    goal.inFlight.argv = goal.testCmd
+  })
+  const pending = readFileSync(f.file)
+  const modelCheck = { ...check, purpose: 'model', argv: initial.testCmd }
+  for (const [name, bytes, errorPattern] of [
+    ['损坏', '{ incomplete', /损坏/],
+    ['结果不匹配', JSON.stringify({ ...modelCheck, passed: false, exitCode: 0, reason: null }), /不匹配/],
+    ['缺失', null, /不存在/]
+  ]) {
+    writeFileSync(f.file, pending)
+    if (bytes === null) unlinkSync(path)
+    else writeFileSync(path, bytes)
+    const current = new GoalStore(f.home)
+    current.recover()
+    const held = current.get(initial.id)
+    assert.match(held.inFlight.reportError, errorPattern, name)
+    assert.deepEqual(held.lastRealTest, initial.lastRealTest, name)
+    assert.notEqual(held.lastRealTest.id, check.id, name)
+    current.control(initial.id, 'resume', '已核对报告读取失败与实际现场 ' + name)
+    const resumed = current.get(initial.id)
+    const record = resumed.errors.find(error => error.action === 'reconciled' && error.attemptId === check.id)
+    assert.ok(record, name)
+    assert.equal(record.check, undefined, name)
+    assert.deepEqual(record.task, task, name)
+    assert.equal(record.cycle, 1, name)
+    assert.ok(resumed.errors.some(error => error.code === 'CHECK_REPORT_UNAVAILABLE' && error.attemptId === check.id), name)
+    assert.deepEqual(resumed.lastRealTest, initial.lastRealTest, name)
+    assert.equal(resumed.inFlight, null, name)
+  }
 })
 
 test('验收历史兼容旧报告，隔离损坏报告，拒绝越界与跨目标读取', async t => {
