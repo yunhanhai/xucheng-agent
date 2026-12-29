@@ -169,6 +169,14 @@ function assistant(g, step, index, check) {
   const text = result.answer || result.summary
   const progress = result.status === 'working' && !check && !search && !step.editedFiles?.length
   const details = [result.answer && result.summary !== result.answer && result.summary, result.evidence].filter(Boolean)
+  const context = step.input.context
+  if (context) {
+    if (step.input.plan?.task) details.push('本轮任务要求\n' + step.input.plan.task.description)
+    if (context.noteCount) details.push('已收到 ' + context.noteCount + ' 条补充\n' + g.notes[context.noteCount - 1].text)
+    if (context.rules.length) details.push('已读项目规则\n' + context.rules.join('、'))
+    if (context.toolCommands.length) details.push('本轮可用命令\n' + context.toolCommands.map(commandLabel).join('\n'))
+    if (context.partial) details.push('本轮文件目录、检索、差异或任务成果只包含部分内容。')
+  }
   if (search?.locations?.length) details.push('匹配位置\n' + search.locations.join('\n'))
   if (search?.skipped) details.push(`${search.skipped} 个文件含超长行或无法读取，检索结果可能不完整。`)
   if (native) {

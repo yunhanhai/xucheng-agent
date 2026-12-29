@@ -144,11 +144,17 @@ function invalidateDiff() {
 function focusKey() {
   if (document.activeElement?.id === 'check-choice') return '#check-choice'
   if (document.activeElement?.matches('.task-info summary')) return '.task-info summary'
+  if (document.activeElement?.matches('.task-details summary')) {
+    const key = document.activeElement.parentElement.dataset.taskDetail
+    return `[data-task-detail="${CSS.escape(key)}"] > summary`
+  }
   if (document.activeElement?.matches('.rail-heading select')) return '.rail-heading select'
   const data = document.activeElement?.dataset
   if (data?.file) return `[data-file="${CSS.escape(data.file)}"]`
   if (!data?.action) return ''
-  return `[data-action="${CSS.escape(data.action)}"]` + ['id', 'tab', 'batch', 'session', 'project', 'task', 'scope'].filter(key => data[key])
+  const taskDetail = document.activeElement.closest('.task-details')?.dataset.taskDetail
+  const parent = taskDetail ? `[data-task-detail="${CSS.escape(taskDetail)}"] ` : ''
+  return parent + `[data-action="${CSS.escape(data.action)}"]` + ['id', 'tab', 'check', 'batch', 'session', 'project', 'task', 'scope'].filter(key => data[key])
     .map(key => `[data-${key}="${CSS.escape(data[key])}"]`).join('')
 }
 function restoreFocus(selector) { if (selector) document.querySelector(selector)?.focus({ preventScroll: true }) }
@@ -1041,6 +1047,7 @@ async function act(action, element) {
     return
   }
   if (action === 'tab') {
+    if (element.closest('#plan-drawer')) hidePlan()
     tab = element.dataset.tab; render(true)
     if (tab !== 'overview') $('main').scrollTop = 0
     if (tab === 'checks') await loadChecks(element.dataset.check)

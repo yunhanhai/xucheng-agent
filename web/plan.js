@@ -105,6 +105,33 @@ function canEdit(g, task) {
   return task && task.state !== 'done' && !g.archiveTx && !g.reviewTx && !(g.inFlight && g.state !== 'running')
 }
 
+function taskDetails(g, task) {
+  const { execution, description, id } = task
+  const recorded = execution?.totalFiles || execution?.totalChecks
+  const key = 'task-details:' + g.id + ':' + id
+  const files = execution?.editedFiles.length ? `<p class="task-files">编辑过的文件<br>${esc(execution.editedFiles.join('、'))}</p>` : ''
+  const checks = execution?.checks.map(check => {
+    const purpose = check.purpose === 'tool' ? '工具命令' : '验收'
+    const result = check.passed ? '通过' : check.reason === 'cancelled' ? '已中断' : '未通过'
+    return `<li><button type="button" data-action="tab" data-tab="checks" data-check="${esc(check.id)}" title="${esc(JSON.stringify(check.argv))}">
+      ${icon('terminal')}<span>${esc(purpose + ' · ' + result)}<small>${esc('第 ' + check.step + ' 条记录 · ' + (check.exitCode == null ? '退出码未返回' : '退出码 ' + check.exitCode))}</small></span>${icon('chevron-right')}
+    </button></li>`
+  }).join('') || ''
+  const counts = recorded ? execution.totalFiles + ' 个文件 · ' + execution.totalChecks + ' 份命令报告' : ''
+  const limited = recorded && (execution.editedFiles.length < execution.totalFiles || execution.checks.length < execution.totalChecks)
+  return `<details class="task-details" data-task-detail="${esc(key)}" ${localStorage.getItem(key) ? 'open' : ''}>
+    <summary>${recorded ? '要求与执行记录' : '查看完整要求'}${counts ? `<span>${esc(counts)}</span>` : ''}</summary>
+    <p class="task-requirements">${esc(description)}</p>${files}${checks ? `<ul class="task-checks">${checks}</ul>` : ''}
+    ${limited ? '<p class="task-limit">当前显示部分编辑路径与最近的命令记录。</p>' : ''}</details>`
+}
+
+panel.addEventListener('toggle', event => {
+  if (!event.target.matches('details[data-task-detail]')) return
+  const key = event.target.dataset.taskDetail
+  if (event.target.open) localStorage.setItem(key, '1')
+  else localStorage.removeItem(key)
+}, true)
+
 function taskItem(g, task, scope, segments, past = false) {
   const { id, title, description, state } = task
   const labels = { done: '已完成', running: '执行中', pending: '待执行' }
@@ -119,6 +146,7 @@ function taskItem(g, task, scope, segments, past = false) {
     <div class="task-name">${icon(past ? 'circle-dashed' : symbols[state])}${name}</div>
     <p title="${esc(description)}">${esc(description)}</p>
     <div class="task-meta"><span>${past ? '历史记录' : status}${task.revision ? ' · 已修改' : ''}</span>${edit}</div>
+    ${taskDetails(g, task)}
     ${segments.length ? branch(g, id, segments) : ''}</li>`
 }
 

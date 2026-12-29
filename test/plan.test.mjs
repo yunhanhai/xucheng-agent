@@ -56,11 +56,54 @@ test('主会话分析完成才派发，多段子任务各自接力，全部完�
   for (const { input, messages } of f.requests) {
     assert.equal(input.goalId, goal.id)
     assert.deepEqual(messages.map(message => message.role), ['system', 'user'])
+    if (input.plan.stage !== 'planning') {
+      assert.deepEqual(input.plan.tasks.map(task => task.description), tasks.map(task => task.description))
+      assert.ok(input.plan.tasks.every(task => task.revision === 0))
+    }
   }
   for (const i of [1, 3, 5, 7]) assert.equal(inputs[i].lastProgress.summary, responses[i - 1].summary)
   assert.match(JSON.stringify(inputs[6]), /每件 25 元/)
   assert.match(JSON.stringify(inputs[6]), /3 件合计 75 元/)
   assert.equal(done.checkpoints.at(-1).result.answer, responses.at(-1).answer)
+})
+
+test('任务执行记录按当前修订与完成时点关联，兼容旧步骤并保留真实命令结果', async () => {
+  const { taskExecution } = await import('../src/plan.mjs')
+  assert.equal(typeof taskExecution, 'function')
+  const testCmd = ['node', 'verify.mjs']
+  const tool = ['node', 'build.mjs']
+  const task = { id: 'current', revision: 1, completedStep: 5 }
+  const checkpoint = (number, assignment, editedFiles, check) => ({
+    number, kind: 'model', input: { plan: { stage: 'executing', task: assignment } }, editedFiles, check,
+    result: { summary: '模型称已测试', edits: [{ path: 'claimed.mjs' }], runTest: true }
+  })
+  const goal = { testCmd, checkpoints: [
+    checkpoint(1, { id: task.id, revision: 0 }, ['old.mjs'], { id: 'old-check', passed: true, exitCode: 0, reason: null }),
+    checkpoint(2, { id: 'other', revision: 1 }, ['unrelated.mjs'], { id: 'other-check', passed: true, exitCode: 0, reason: null }),
+    checkpoint(3, task, ['current.mjs'], { id: 'failed', passed: false, exitCode: 2, reason: null }),
+    checkpoint(4, task, ['helper.mjs', 'current.mjs'], { id: 'built', passed: true, exitCode: 0, reason: null, purpose: 'tool', argv: tool }),
+    checkpoint(5, task),
+    checkpoint(6, task, ['later.mjs'], { id: 'later-check', passed: true, exitCode: 0, reason: null })
+  ] }
+  const before = structuredClone(goal)
+  const execution = taskExecution(goal, task)
+  assert.deepEqual(execution.editedFiles.toSorted(), ['current.mjs', 'helper.mjs'])
+  assert.equal(execution.totalFiles, 2)
+  assert.equal(execution.totalChecks, 2)
+  assert.deepEqual(execution.checks, [
+    { id: 'failed', step: 3, passed: false, exitCode: 2, reason: null, purpose: 'model', argv: testCmd },
+    { id: 'built', step: 4, passed: true, exitCode: 0, reason: null, purpose: 'tool', argv: tool }
+  ])
+  assert.deepEqual(goal, before)
+  const legacy = { testCmd, checkpoints: [
+    checkpoint(1, { id: 'legacy' }, ['legacy.mjs'], { id: 'legacy-check', passed: false, exitCode: 4, reason: null }),
+    checkpoint(2, { id: 'legacy', revision: 1 }, ['newer.mjs'])
+  ] }
+  const old = taskExecution(legacy, { id: 'legacy' })
+  assert.deepEqual(old.editedFiles, ['legacy.mjs'])
+  assert.equal(old.checks[0].id, 'legacy-check')
+  assert.deepEqual(old.checks[0].argv, testCmd)
+  assert.deepEqual(taskExecution(legacy, { id: 'missing' }), { editedFiles: [], totalFiles: 0, checks: [], totalChecks: 0 })
 })
 
 test('运行中修改守护和子任务，丢弃旧答复，暂停重启后只继续未完成的任务', async t => {

@@ -6,9 +6,13 @@ const planning = '你是主会话，职责是分析和安排工作。按用户�
   '每项为 {"title":"简短标题","description":"独立、具体的任务范围、交付物及验收要求"}。只安排当前仍需完成的工作。' +
   '子会话将依次执行，交接已有成果，最后由你汇总。你不能执行子任务或提交 edits。'
 const executing = '你在独立的子会话中执行 plan.task，按当前修订的任务要求工作。plan.summary 是规划结论，plan.tasks 是整体安排。' +
-  '沿用前序成果，只完成本项，保留其他任务的工作。只返回本项的进度和交付结果，完成时用 done 提交 answer。' +
+  '核对每项 description 的完整要求。execution 是后台记录的编辑路径和命令结果，checks 中的 step 是发起轮次，' +
+  'totalFiles 和 totalChecks 保留总数，返回最近16个路径和8份报告。result 和 evidence 是此前执行者的成果和说明，请结合实际代码判断。' +
+  '沿用前序成果，只完成本项，保留其他任务的工作。完成时用 done 提交 answer，evidence 写清已做与未做的验证。' +
   '需要更多轮时用 working 和明确的 next，后续任务由后台分配。'
 const summarizing = '你是负责最终交付的主会话。所有子任务均已返回，请结合 plan.tasks 中的最新修订和成果、当前工作区和用户要求汇总答案。' +
+  '逐项对照 description、evidence 和 execution 的真实编辑与命令记录，按报告结果说明验证范围，' +
+  '命令检查只覆盖相应程序。没有实际验收的子任务请说明。' +
   '核对未完可用 working 继续，需要用户处理时用 blocked。只读汇总，禁止提交 edits 或重新派发。' +
   '以 done 和 answer 给出完整交付结果。仅陈述已有的检查证据。'
 
@@ -26,21 +30,37 @@ export function activeTask(plan) {
   return plan?.tasks.find(task => task.state === 'running')
 }
 
+export function taskExecution(goal, task) {
+  const steps = goal.checkpoints.slice(0, task.completedStep ?? goal.checkpoints.length).filter(step => {
+    const assignment = step.input?.plan?.task
+    return assignment?.id === task.id && (assignment.revision ?? 0) === (task.revision ?? 0)
+  })
+  const files = [...new Set(steps.flatMap(step => step.editedFiles || []))]
+  const checks = steps.filter(step => step.check?.id).map(step => {
+    const { id, passed, exitCode, reason, purpose, argv } = step.check
+    return { id, step: step.number, passed, exitCode, reason, purpose: purpose || 'model', argv: argv || goal.testCmd }
+  })
+  return { editedFiles: files.slice(-16), totalFiles: files.length, checks: checks.slice(-8), totalChecks: checks.length }
+}
+
 // This is the shared brief. The raw message history stays inside each role's current session.
 export function planBrief(goal) {
   const { stage, cycle, tasks, previous } = goal.plan
+  const outline = tasks.map(task => {
+    const { id, title, description, revision = 0, state, completedStep } = task
+    const item = { id, title, description, revision, execution: taskExecution(goal, task) }
+    if (goal.quality?.stage === 'reviewing') return item
+    item.state = state
+    const result = completedStep && goal.checkpoints[completedStep - 1]?.result
+    if (result) Object.assign(item, { completedStep, result: result.answer, evidence: result.evidence })
+    return item
+  })
   if (goal.quality?.stage === 'reviewing') {
-    return { stage, cycle, tasks: tasks.map(({ title, revision, description }) => ({ title, ...(revision && { revision, description }) })) }
+    return { stage, cycle, tasks: outline }
   }
   if (stage === 'planning') return { stage, cycle, previous }
   const task = activeTask(goal.plan)
   const planningStep = goal.checkpoints.findLast(step => step.input.plan?.stage === 'planning' && step.result.status === 'done')
-  const outline = tasks.map(({ title, state, description, revision, completedStep }) => {
-    const item = { title, state }
-    if (revision && state !== 'running') Object.assign(item, { revision, description })
-    if (completedStep) item.result = goal.checkpoints[completedStep - 1].result.answer
-    return item
-  })
   return { stage, cycle, summary: planningStep?.result.summary, task, tasks: outline }
 }
 
@@ -101,8 +121,7 @@ export function restartPlan(goal) {
   const { cycle, tasks } = goal.plan
   // Keep the prior assignments available while reconsidering the unfinished work.
   const previous = tasks.map(({ title, description, revision, state, completedStep }) => ({
-    title, state,
-    ...((!completedStep || revision) && { description, revision }),
+    title, state, description, revision: revision ?? 0,
     ...(completedStep && { summary: goal.checkpoints[completedStep - 1].result.summary })
   }))
   goal.plan = { stage: 'planning', cycle: cycle + 1, previous, tasks: [] }

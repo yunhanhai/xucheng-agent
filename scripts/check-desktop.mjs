@@ -41,6 +41,8 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   const toolTask = '检查购物车中的类型错误，记录出错位置'
   const qualityTask = '补上运费计算。首重 1000 克收 600 分，超出后每开始 500 克加收 200 分。'
   const qualityRequests = []
+  const evidenceTask = '修正商品单价并补上零件数回归，按两项任务执行和独立复核。'
+  const evidenceRequests = []
   const typeCommand = ['node', '类型 检查.mjs']
   writeFileSync(join(repo, typeCommand[1]), "console.error('cart.mjs(1,14): error TS2322: 应提供数字类型')\nprocess.exitCode = 2\n")
   const question = '怎么排查购物车的金额计算？'
@@ -94,6 +96,10 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
       for await (const chunk of req) body += chunk
       const data = JSON.parse(body), input = JSON.parse(data.messages.at(-1).content)
       requests.push(input)
+      if (input.title === evidenceTask) {
+        evidenceRequests.push({ res, input, messages: data.messages })
+        return
+      }
       // Hold each reply until the window has rendered the matching review or repair phase.
       if (input.title === qualityTask) {
         qualityRequests.push({ res, input })
@@ -1732,10 +1738,159 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     t.diagnostic('独立复核跨段查到运费反例，补测失败后修复、再验收、再审和完成前复验通过。重开保留失败和通过记录，长路径在窄屏可读')
   }
 
+  async function checkTaskEvidence() {
+    const project = join(f.home, '任务执行证据')
+    const path = 'src/pricing/standard-price-in-cents.mjs'
+    const source = 'export const priceCents = 1250\n'
+    const fixed = source.replace('1250', '1500')
+    const note = '保留每件 1500 分，并通过结算入口核对两件与零件的金额。'
+    const instructions = '所有金额用整数分。保留 check.mjs 和 checkout.mjs 的接口。\n'
+    const assignments = [
+      { title: '修正单价', description: '将单价改为 1500 分，通过结算入口核对两件应收 3000 分。保留 check.mjs 和公开接口。' },
+      { title: '补充零件数回归', description: '新增 boundary.mjs，引用 checkout.mjs 的 total，核对零件合计为 0。保留 src/pricing/standard-price-in-cents.mjs 和原来的两件测试。' }
+    ]
+    const tool = ['node', 'check.mjs', '--first-task']
+    const regression = "import assert from 'node:assert/strict'\nimport { total } from './checkout.mjs'\nassert.equal(total(0), 0)\n"
+    mkdirSync(join(project, 'src', 'pricing'), { recursive: true })
+    writeFileSync(join(project, 'AGENTS.md'), instructions)
+    writeFileSync(join(project, path), source)
+    writeFileSync(join(project, 'checkout.mjs'), "import { priceCents } from './" + path + "'\nexport const total = count => priceCents * count\n")
+    writeFileSync(join(project, 'check.mjs'), [
+      "import assert from 'node:assert/strict'",
+      "import { existsSync } from 'node:fs'",
+      "import { total } from './checkout.mjs'",
+      'assert.equal(total(2), 3000)',
+      "if (existsSync('boundary.mjs')) await import('./boundary.mjs')",
+      "console.log(process.argv.includes('--first-task') ? '首任务工具通过 3000 分' : '项目金额及回归验收通过')", ''
+    ].join('\n'))
+    commitProject(project)
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1360, height: 880, deviceScaleFactor: 1, mobile: false })
+    await click('new')
+    await until('任务证据的新对话入口', draftReady)
+    await click('plan-mode', '[data-mode="plan"]')
+    await click('options')
+    await fill({ project, test: 'node check.mjs', rounds: '2' })
+    await evaluate("document.querySelector('#tool-options summary').click();true")
+    await fill({ toolCommands: JSON.stringify(tool) })
+    assert.equal(await evaluate("document.getElementById('form').elements.qualityReview.checked"), true)
+    await submit()
+    await compose(evidenceTask); await enter()
+    const first = await until('规划任务请求到达', () => evidenceRequests[0])
+    const id = first.input.goalId
+    await until('可从对话记录补充要求', () => evaluate("!!main.querySelector('.task-info')"))
+    await evaluate("main.querySelector('.task-info').open=true;true")
+    await click('note')
+    await fill({ text: note }); await submit()
+    const planning = await until('最新补充进入规划', () => evidenceRequests[1])
+    assert.deepEqual(planning.input.notes.map(item => item.text), [note])
+    assert.equal(planning.input.code.contents.find(file => file.path === 'AGENTS.md').text, instructions)
+    reply(first.res, progress('done', '旧规划已被新要求替代', 'STALE_EVIDENCE_PLAN'))
+    reply(planning.res, { ...progress('done', '按两项安排实现与回归', 'AUTHOR_EVIDENCE_PLAN'), tasks: assignments })
+    const baseline = await until('第一项检查当前实现', () => evidenceRequests[2])
+    reply(baseline.res, { ...progress('working', '运行原有结算测试'), runTest: true, readFiles: [path] })
+    const repair = await until('首任务收到失败报告', () => evidenceRequests[3])
+    assert.equal(repair.input.lastRealTest.exitCode, 1)
+    assert.match(repair.input.lastRealTest.output, /2500 !== 3000/)
+    const failed = repair.input.lastRealTest
+    const file = repair.input.code.contents.find(item => item.path === path)
+    reply(repair.res, { ...progress('working', '按单价修正并核对工具结果'), readFiles: [path], runCommand: tool,
+      edits: [{ path, beforeSha256: file.sha256, replacements: [{ before: '1250', after: '1500' }] }] })
+    const delivered = await until('首任务工具结果已保存', () => evidenceRequests[4])
+    const passed = delivered.input.lastCommand
+    assert.equal(passed.exitCode, 0)
+    assert.match(passed.output, /首任务工具通过 3000 分/)
+    reply(delivered.res, progress('done', '第一项已通过工具检查', 'AUTHOR_EVIDENCE_FIRST'))
+    const second = await until('后续任务保留首任务要求与报告', () => evidenceRequests[5])
+    const taskId = delivered.input.plan.task.id
+    const details = '#plan-panel .task-row[data-task="' + taskId + '"] .task-details'
+    await until('面板显示两项任务', () => evaluate("document.querySelectorAll('#plan-panel .task-row').length===2"))
+    if (!await evaluate("document.getElementById('plan-panel').checkVisibility()")) await click('plan-panel')
+    await evaluate(`document.querySelector(${JSON.stringify(details)}).querySelector('summary').click();true`)
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(details)}).querySelector('.task-requirements').textContent`), assignments[0].description)
+    assert.deepEqual(await evaluate(`[...document.querySelector(${JSON.stringify(details)}).querySelectorAll('.task-checks [data-check]')].map(button=>button.dataset.check)`), [failed.id, passed.id])
+    assert.match(await evaluate(`document.querySelector(${JSON.stringify(details)}).innerText`), /src\/pricing\/standard-price-in-cents\.mjs/)
+    await evaluate(`(() => {
+      const summary = document.querySelector(${JSON.stringify(details + ' > summary')})
+      summary.dataset.focusProbe = 'before'
+      summary.focus()
+      return true
+    })()`)
+    reply(second.res, { ...progress('done', '增加零件数回归断言', 'AUTHOR_EVIDENCE_SECOND'),
+      edits: [{ path: 'boundary.mjs', beforeSha256: null, text: regression }] })
+    const summary = await until('第二项完成后仍可查看早期报告', () => evidenceRequests[6])
+    assert.equal(summary.input.plan.stage, 'summarizing')
+    assert.deepEqual(summary.input.plan.tasks[0].execution.checks.map(check => check.id), [failed.id, passed.id])
+    await until('新回包重绘后保留任务标题焦点', () => evaluate(`document.activeElement.matches(${JSON.stringify(details + ' > summary')}) && !document.activeElement.dataset.focusProbe`))
+    await evaluate(`(() => {
+      const button = document.querySelector(${JSON.stringify(details)}).querySelector('[data-check="${passed.id}"]')
+      button.dataset.focusProbe = 'before'
+      button.focus()
+      return true
+    })()`)
+    await click('refresh')
+    await until('刷新保留指定报告按钮的焦点', () => evaluate(`document.activeElement.dataset.check === '${passed.id}' && !!document.activeElement.closest(${JSON.stringify(details)}) && !document.activeElement.dataset.focusProbe`))
+    await until('刷新保留任务详情展开', () => evaluate(`document.querySelector(${JSON.stringify(details)})?.open`))
+    for (const [checkId, text] of [[failed.id, '2500 !== 3000'], [passed.id, '首任务工具通过 3000 分']]) {
+      await evaluate(`document.querySelector(${JSON.stringify(details)}).querySelector('[data-check="${checkId}"]').click();true`)
+      await until('任务面板打开该次真实命令报告', () => evaluate(`document.querySelector('[data-check-detail]')?.dataset.checkDetail==='${checkId}' && document.getElementById('check-output').textContent.includes(${JSON.stringify(text)})`))
+      await click('tab', '[data-tab="overview"]')
+    }
+    const desktop = (await evaluate(`window.agent.state('${id}')`)).goal
+    const persisted = f.onDisk(id).checkpoints[3].input
+    const context = desktop.checkpoints[3].input.context
+    assert.equal(context.noteCount, persisted.notes.length)
+    assert.deepEqual(context.rules, ['AGENTS.md'])
+    assert.deepEqual(context.toolCommands, persisted.code.toolCommands)
+    assert.equal(context.partial, false)
+    await evaluate("document.querySelector('.message-controls details[data-detail=\"3\"]').querySelector('summary').click();true")
+    const received = await evaluate("document.querySelector('.message-controls details[data-detail=\"3\"]').innerText")
+    for (const text of ['本轮任务要求', assignments[0].description, '已收到 1 条补充', note, '已读项目规则', 'AGENTS.md', '本轮可用命令', 'node check.mjs --first-task']) assert.ok(received.includes(text), received)
+    await capture('task-context')
+    reply(summary.res, progress('done', '汇总两项要求和实际记录', 'AUTHOR_EVIDENCE_SUMMARY'))
+    const reviewer = await until('整体验收后开始独立复核', () => evidenceRequests[7])
+    assert.doesNotMatch(JSON.stringify(reviewer.messages), /AUTHOR_EVIDENCE/)
+    assert.equal(reviewer.input.lastRealTest.passed, true)
+    reply(reviewer.res, { ...progress('working', '独立核对金额与原接口'), readFiles: [path, 'checkout.mjs', 'boundary.mjs', 'check.mjs'] })
+    const verdict = await until('复核获得两项实现原文', () => evidenceRequests[8])
+    assert.equal(verdict.input.code.contents.find(item => item.path === path).text, fixed)
+    reply(verdict.res, { ...progress('done', '复核金额和零件数通过', '两件应收 3000 分，零件应收 0 分。'),
+      review: { verdict: 'pass', scenario: '单价 1500 分的两件与零件订单', expected: '3000 分与 0 分', actual: '结算与边界测试通过。',
+        impact: 'checkout.mjs 保留 total 接口，check.mjs 与 boundary.mjs 覆盖结算。', paths: [path, 'boundary.mjs'] } })
+    await until('复核已通过并等待确认', () => evaluate("!!document.querySelector('.badge.review') && !!document.querySelector('[data-action=finish]:enabled')"))
+    assert.deepEqual(await evaluate(`[...document.querySelector(${JSON.stringify(details)}).querySelectorAll('.task-checks [data-check]')].map(button=>button.dataset.check)`), [failed.id, passed.id])
+    await capture('task-evidence')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 880, deviceScaleFactor: 1, mobile: false })
+    await click('plan-panel')
+    await until('窄屏任务详情可查看', () => evaluate("document.getElementById('plan-drawer').open && document.getElementById('plan-panel').checkVisibility()"))
+    await evaluate("for(const detail of document.querySelectorAll('#plan-panel .task-details')) detail.open=true;true")
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('#plan-panel .task-requirements')].map(element=>element.textContent)"), assignments.map(task => task.description))
+    assert.ok(await evaluate("document.documentElement.scrollWidth<=innerWidth && [...document.querySelectorAll('#plan-panel .task-details,#plan-panel .task-requirements,#plan-panel .task-checks')].every(element=>element.scrollWidth<=element.clientWidth)"))
+    await capture('task-evidence-narrow')
+    await evaluate(`document.querySelector(${JSON.stringify(details)}).querySelector('[data-check="${failed.id}"]').click();true`)
+    await until('窄屏任务报告关闭抽屉并定位真实失败', () => evaluate(`!document.getElementById('plan-drawer').open && document.querySelector('[data-check-detail]')?.dataset.checkDetail === '${failed.id}' && document.getElementById('check-output').textContent.includes('2500 !== 3000')`))
+    await capture('task-evidence-report-narrow')
+    await click('plan-panel')
+    await until('报告视图可以重新打开任务抽屉', () => evaluate(`document.getElementById('plan-drawer').open && document.querySelector(${JSON.stringify(details)})?.open`))
+    await press('Escape')
+    await cdp('Emulation.clearDeviceMetricsOverride')
+    await click('finish')
+    await until('任务证据流程完成前复验', () => f.onDisk(id).state === 'completed')
+    await closeWindow(); await launch()
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1360, height: 880, deviceScaleFactor: 1, mobile: false })
+    await until('重开保留完整任务和报告', () => evaluate(`main.dataset.goal==='${id}' && document.querySelector(${JSON.stringify(details)})?.open`))
+    assert.deepEqual(await evaluate(`[...document.querySelector(${JSON.stringify(details)}).querySelectorAll('.task-checks [data-check]')].map(button=>button.dataset.check)`), [failed.id, passed.id])
+    assert.equal(evidenceRequests.length, 9)
+    assert.equal(f.onDisk(id).checkpoints.length, 8)
+    assert.doesNotMatch(JSON.stringify(f.onDisk(id).checkpoints), /STALE_EVIDENCE_PLAN/)
+    assert.equal(readFileSync(join(project, path), 'utf8'), source)
+    t.diagnostic('任务面板保留原要求、早期失败和工具通过报告；正常补充、实际读写、独立复核、上下文详情、窄屏与重开通过')
+  }
+
   await checkPlan()
   await checkFeedback()
   await checkToolCommands()
   await checkQualityReview()
+  await checkTaskEvidence()
 
   await click('settings')
   assert.equal(await evaluate("document.getElementById('form').elements.key.value"), '')

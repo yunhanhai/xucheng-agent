@@ -127,6 +127,72 @@ test('复审交接在小预算下压缩差异和引用，区分已通过报告�
   assert.deepEqual(messages, [system, handoff(input)])
 })
 
+test('子任务交接小预算先精简作者成果，保留完整任务约定、源码和真实报告位置', () => {
+  const build = { id: 'e5c2b3fd-74ce-4ec3-a341-9d9252bea201', step: 4, passed: false, exitCode: 2,
+    reason: null, purpose: 'tool', argv: ['npm', 'run', 'build'] }
+  const checked = { id: 'c2b31f77-bb4a-425e-bf72-fc356fdd6dad', step: 6, passed: true, exitCode: 0,
+    reason: null, purpose: 'model', argv: ['node', 'check.mjs'] }
+  const summary = '保留计价接口，修正续重并通过边界用例。'
+  const input = {
+    title: '修正报价与结算', criteria: '保留接口和输入顺序', notes: [{ text: '检查空订单' }],
+    plan: { stage: 'summarizing', tasks: [
+      { id: 'shipping', title: '统一运费', description: '保持 shippingCents(number) 的接口，检查续重和大整数。',
+        revision: 2, state: 'done', completedStep: 6, result: '计算过程'.repeat(700), evidence: '逐条核对🧪'.repeat(500),
+        execution: { editedFiles: ['shipping.mjs', 'shipping.test.mjs'], totalFiles: 2, checks: [build, checked], totalChecks: 2 } },
+      { id: 'quote', title: '核对报价', description: '输入金额以分计，保留 quoteOrder 的调用接口。',
+        revision: 0, state: 'done', completedStep: 8, result: '报价 900 分',
+        execution: { editedFiles: [], totalFiles: 0, checks: [], totalChecks: 0 } }
+    ] },
+    code: { files: ['shipping.mjs', 'shipping.test.mjs', 'quote.mjs'], totalFiles: 3,
+      contents: [{ path: 'shipping.mjs', sha256: 'f'.repeat(64),
+        text: 'export const shippingCents = grams => 600 + Math.ceil(Math.max(0, grams - 1000) / 500) * 200' }],
+      search: { query: 'shippingCents', matches: [{ path: 'quote.mjs', line: 2, text: 'const fee = shippingCents(grams)' }] } },
+    lastCommand: { ...build, output: 'build failed', finishedAt: '2026-12-29T00:00:00Z' },
+    lastRealTest: { ...checked, output: 'boundary passed', finishedAt: '2026-12-29T00:00:01Z' }
+  }
+  const messages = [system, handoff(input)]
+  const original = structuredClone(messages)
+  const packed = fitContext(messages, 1024, [summary])
+  const sent = JSON.parse(packed.messages.at(-1).content)
+  assert.ok(packed.tokens <= 1024)
+  assert.equal(packed.tokens, estimateTokens(packed.messages))
+  for (const key of ['title', 'criteria', 'notes', 'code', 'lastCommand', 'lastRealTest']) assert.deepEqual(sent[key], input[key])
+  for (const [index, task] of sent.plan.tasks.entries()) {
+    for (const key of ['id', 'title', 'description', 'revision', 'state', 'completedStep', 'execution']) {
+      assert.deepEqual(task[key], input.plan.tasks[index][key])
+    }
+  }
+  const first = sent.plan.tasks[0]
+  assert.equal(first.evidenceTruncated, true)
+  assert.ok(first.evidence.length < input.plan.tasks[0].evidence.length && first.evidence.isWellFormed())
+  assert.equal(first.result, undefined)
+  assert.equal(first.summary, summary)
+  assert.equal(sent.plan.tasks[1].result, input.plan.tasks[1].result)
+  assert.ok(!Object.hasOwn(sent.plan.tasks[1], 'evidence'))
+  assert.deepEqual(messages, original)
+})
+
+test('完整子任务要求超过预算时明确停止，保留原输入供调高预算后继续', () => {
+  const description = '保留报价与结算接口，只修改运费计算，空订单和重排均须按约定验收。'.repeat(60)
+  const input = { title: '修正运费', notes: [{ text: '金额使用分' }], plan: { stage: 'summarizing', tasks: [
+    { id: 'shipping', title: '统一计费', description, revision: 3, state: 'done',
+      result: '旧成果'.repeat(300), evidence: '旧依据'.repeat(300),
+      execution: { editedFiles: ['shipping.mjs'], totalFiles: 1,
+        checks: [{ id: 'tested', step: 6, purpose: 'model', passed: true, exitCode: 0 }], totalChecks: 1 } }
+  ] } }
+  const messages = [system, handoff(input)]
+  const original = structuredClone(messages)
+  assert.throws(() => fitContext(messages, 512, ['已检查运费']), error => {
+    assert.equal(error.code, 'CONTEXT_BUDGET')
+    assert.match(error.message, /512.*提高/)
+    return true
+  })
+  assert.deepEqual(messages, original)
+  const resumed = fitContext(messages, 8192, ['已检查运费'])
+  assert.deepEqual(resumed.messages, original)
+  assert.equal(JSON.parse(resumed.messages.at(-1).content).plan.tasks[0].description, description)
+})
+
 test('必要文件本身超出预算时等待人调整，避免无限换会话或截断后发送', () => {
   const messages = [system, handoff({ code: { contents: [{ path: 'calc.mjs', text: 'a'.repeat(3000) }] } })]
   assert.throws(() => fitContext(messages, 512), error => {

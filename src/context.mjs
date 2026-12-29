@@ -26,6 +26,22 @@ export function fitContext(messages, limit, taskSummaries = []) {
     return estimateTokens(fresh)
   }
   tokens = measure()
+  for (const task of input.plan?.tasks || []) {
+    while (tokens > limit && task.evidence?.length) {
+      task.evidenceTruncated = true
+      task.evidence = task.evidence.slice(0, Math.floor(task.evidence.length / 2)).toWellFormed()
+      tokens = measure()
+    }
+  }
+  for (const [index, summary] of taskSummaries.entries()) {
+    if (tokens <= limit) break
+    if (!summary) continue
+    const task = input.plan.tasks[index]
+    if (Buffer.byteLength(JSON.stringify(summary)) + 1 >= Buffer.byteLength(JSON.stringify(task.result))) continue
+    delete task.result
+    task.summary = summary
+    tokens = measure()
+  }
   // The index can be rediscovered by name. Keep requested source and exact matches first.
   const files = input.code?.files
   while (tokens > limit && files?.length) {
@@ -85,16 +101,6 @@ export function fitContext(messages, limit, taskSummaries = []) {
       report.diagnostics.length = Math.floor(report.diagnostics.length / 2)
       tokens = measure()
     }
-  }
-  // Prefer full results from the most recent tasks. Never shorten the current assignment or user edits.
-  for (const [index, summary] of taskSummaries.entries()) {
-    if (tokens <= limit) break
-    if (!summary) continue
-    const task = input.plan.tasks[index]
-    if (Buffer.byteLength(JSON.stringify(summary)) + 1 >= Buffer.byteLength(JSON.stringify(task.result))) continue
-    delete task.result
-    task.summary = summary
-    tokens = measure()
   }
   if (tokens > limit) {
     const message = `本轮必要输入估算为 ${tokens} 个 token，超过当前预算 ${limit}。请提高上下文上限后继续。`

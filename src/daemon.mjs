@@ -6,7 +6,7 @@ import { CommandError, GoalStore } from './goals.mjs'
 import { home, pipeName } from './ipc.mjs'
 import { beginTurn, completeTurn, failTurn } from './model-run.mjs'
 import { estimateTokens } from './context.mjs'
-import { activeTask, readPlan } from './plan.mjs'
+import { activeTask, readPlan, taskExecution } from './plan.mjs'
 import { readProgress } from './model-policy.mjs'
 import { inspectWorkspace } from './workspace-evidence.mjs'
 import { ensureWorktree, snapshot } from './code-workspace.mjs'
@@ -311,6 +311,16 @@ function desktopGoal(goal) {
         return `${file.path}:${file.startLine}–${file.endLine}`
       })
     const input = { session, guard, lastRealTest: report(lastRealTest), lastCommand: report(lastCommand), plan: plan && { task: plan.task } }
+    input.context = {
+      noteCount: step.input.notes.length,
+      rules: code?.contents?.filter(file => file.text !== null && (!file.startLine || file.startLine <= file.endLine) &&
+        /(^|\/)AGENTS\.md$/i.test(file.path)).map(file => file.path) || [],
+      toolCommands: code?.toolCommands || [],
+      partial: Boolean(code?.files?.length < code?.totalFiles || code?.search?.truncated ||
+        step.input.quality?.changes?.truncated || step.input.quality?.changes?.referencesTruncated ||
+        plan?.tasks?.some(task => task.summary != null || task.evidenceTruncated ||
+          task.execution?.editedFiles.length < task.execution?.totalFiles || task.execution?.checks.length < task.execution?.totalChecks))
+    }
     if (step.input.quality) {
       const { stage, changes, failedTest } = step.input.quality
       input.quality = { stage }
@@ -327,6 +337,7 @@ function desktopGoal(goal) {
   })
   const { search, ...view } = goal
   if (goal.quality) view.quality = { stage: goal.quality.stage }
+  if (goal.plan) view.plan = { ...goal.plan, tasks: goal.plan.tasks.map(task => ({ ...task, execution: taskExecution(goal, task) })) }
   return { ...view, checkpoints, lastRealTest: report(goal.lastRealTest), lastCommand: report(goal.lastCommand) }
 }
 

@@ -1,8 +1,11 @@
 # 开发交接
 
-更新于 2026-12-29（北京时间）。项目工作名为“续程 Agent”，正式品牌待定。
+更新于 2026-12-30（北京时间）。项目工作名为“续程 Agent”，正式品牌待定。
 
 ## 当前已完成
+
+- **0.3.4 完整任务要求与执行记录交接。** 参考用户指定的 Pirten Orchestrator 公开设计。`src/plan.mjs` 按任务 ID、修订和完成时点派生执行记录，后续子任务、汇总与独立复核都收到完整要求。`src/context.mjs` 小预算时精简作者成果，保留任务要求、实际报告与已读源码。沿用格式 1 至 7 的存档，从已有检查点重建信息。[使用说明](README.md)
+- `src/daemon.mjs` 把当轮实际发送的要求、补充序号、已读规则、命令权限与省略提示投影给桌面。`web/plan.js`、`web/plan.css` 展示完整要求、编辑文件和可逐次打开的命令报告。`web/conversation.js` 展示当轮收到的材料。`web/app.js` 在窄屏打开报告时关闭计划抽屉，刷新后恢复任务详情及指定报告的焦点。新的回归位于 `test/plan.test.mjs`、`test/context.test.mjs`、`test/quality-review.test.mjs` 和 `scripts/check-desktop.mjs`。
 
 - **0.3.3 交付前独立复核。** 桌面新代码对话和高级代码任务默认启用，可在创建时取消。CLI 用 `--quality-review` 开启，可搭配 `--plan`。同一模型在新会话中根据用户要求、代码、真实命令记录独立复核，按需只读检索。发现反例会转入修复，验收后再次复核。额外模型调用随实际检查和修复轮数增加。设置与原生线程规则见 [README](README.md)。
 - `src/quality-evidence.mjs` 提取有界的 Git 差异和跨文件候选引用，`src/quality-review.mjs` 检查引用、角色权限、工作树和报告。`src/model-run.mjs`、`src/plan.mjs`、`src/goals.mjs`、`src/daemon.mjs`、`src/context.mjs` 保存角色、反例、失败验收、追问和中断恢复。`src/cli.mjs`、`src/ipc.mjs` 用 `submit-quality` 防止旧后台忽略新选项。启用时使用格式 7，兼容格式 1 至 6。
@@ -79,6 +82,43 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.4 参考 Pirten Orchestrator 改善任务交接（2026-12-30）
+
+从 `main` 的 `1c823d1` 接续。读取了用户给出的公开仓库 `wzj1122/pirten-orchestrator`，固定参考提交 `f279efe1f2613b4a5d207fa0de6a83812e02c9eb`。GitHub raw/API 可读，Git 下载首次遇到 TLS EOF，切换本机 Schannel 后取得公开仓库。参考资料存放在本机 `scratch/pirten-orchestrator-reference`。上游许可允许阅读与参考公开源码，本轮依据公开设计自行实现。其核心 `orchestrator/`、`supervisor/`、`pirten/`、`dsh/`、`mcp/` 和规则文件只随安装包提供，公开仓库无法完整构建验证核心行为。[项目](https://github.com/wzj1122/pirten-orchestrator/tree/f279efe1f2613b4a5d207fa0de6a83812e02c9eb) · [许可](https://github.com/wzj1122/pirten-orchestrator/blob/f279efe1f2613b4a5d207fa0de6a83812e02c9eb/LICENSE)
+
+**对照与实施**
+
+| 参考项目观点 | 源码事实与本轮处理 |
+| --- | --- |
+| 完整任务约定 | 上游 `TaskRecord` 与 `ProposedSubtask` 保留描述、范围及验收条件。本项目既有 `description` 已承载这些要求，但修订号为 0 的描述会在后续任务、汇总及复核中消失。现每项传递 ID、完整描述与修订号，重新规划也携带旧任务描述。 |
+| 完成事件可追溯 | 上游的 `WorkerSettledEvent` 和 `SessionEvent` 关联任务、状态及原始事件。本项目从已保存检查点派生 `execution`，记录实际编辑与命令 ID、用途、退出码及发起记录号。完成后以 `completedStep` 截止。第一项的早期报告在第二项执行十余轮后仍可核对。 |
+| 上下文可查阅 | 上游工作台按规则、权限、目录、请求与压缩分类展示实际消息。本项目“执行详情”按 `step.input` 显示当轮已收到的任务要求、用户补充、已读规则与可用命令，并提示目录、检索、差异及任务成果的省略。任务面板展开完整描述与报告。 |
+| 权威计量与工具结束后交接 | 上游 CLI 适配器区分累计用量、当前输入和工具开始/结束。本项目已有原生末次用量、请求/答复计数、单次命令结束后持久记录及换段。本轮全量回归继续核对这些路径，每会话轮数和上下文仍由用户设置控制。 |
+| 多账号与多 CLI 并发 | 上游公开类型和 README 描述账号槽位、冷却和并行调度，核心实现随安装包提供。本轮围绕现有单模型、顺序任务的执行链路改善资料传递。 |
+
+上游事实依据。[任务约定](https://github.com/wzj1122/pirten-orchestrator/blob/f279efe1f2613b4a5d207fa0de6a83812e02c9eb/src/shared/types.ts#L341) · [任务保存](https://github.com/wzj1122/pirten-orchestrator/blob/f279efe1f2613b4a5d207fa0de6a83812e02c9eb/src/main/db/repositories.ts#L704) · [完成事件](https://github.com/wzj1122/pirten-orchestrator/blob/f279efe1f2613b4a5d207fa0de6a83812e02c9eb/src/shared/types.ts#L390) · [上下文展示](https://github.com/wzj1122/pirten-orchestrator/blob/f279efe1f2613b4a5d207fa0de6a83812e02c9eb/src/renderer/src/components/WorkspaceView.tsx#L132) · [CLI 计量](https://github.com/wzj1122/pirten-orchestrator/blob/f279efe1f2613b4a5d207fa0de6a83812e02c9eb/src/main/adapters/codex-adapter.ts#L148)
+
+`execution` 返回最多最近 16 个不同编辑路径和 8 份命令记录，保留 `totalFiles`、`totalChecks`。按任务 ID 与当前修订过滤，完成项在完成记录处截止。普通角色接收作者 `result` 和 `evidence`，独立复核接收任务约定及后台实际执行记录。小预算优先精简作者说明与答复，约定本身放不下时提示所需预算。桌面展开选择保存在本机，窄屏点击报告关闭抽屉，刷新后焦点仍定位同一任务详情或报告。
+
+**实际验证**
+
+所有产生文件的测试和构建在项目根目录、同一 PowerShell 里先执行 `. .\scripts\project-env.ps1`。环境为 Windows、Node.js 26.13.1、npm 11.20.0、Electron 44.9.3。
+
+- 首次专项复现 3/3 失败，显示未修订任务描述缺失、任务记录未关联及长任务证据中断。修复后相同专项 3/3 通过。`node --test --test-concurrency=1 test/plan.test.mjs test/context.test.mjs test/quality-review.test.mjs` 当次 37/37 通过。随后新增两项小预算回归 2/2 通过。完整 `npm.cmd test` 117/117 通过，0 跳过。54 个 JS 模块语法检查通过。[问题复现](artifacts/orchestrator-before.log) · [任务专项](artifacts/orchestrator-tasks.log) · [37 项专项](artifacts/orchestrator-special.log) · [小预算](artifacts/orchestrator-context.log) · [完整回归](artifacts/orchestrator-full.log)
+- `node scratch/orchestrator-case.mjs` 使用本机固定模型答复、真实 CLI、Git、读写和 Node 命令。目标 `857c9c82-f52c-45bd-855f-afa4ba677bc6` 完成 18 轮、10 段、两项任务。第一项先以验收复现 `2500 !== 3000`，局部把单价改为 1500 分，工具通过。第二项由 CLI 修订至 1，8 轮实际读与检索后补零数量、大数量及超额用例。汇总与复核仍收到第一项超出最近 8 步的失败/成功报告及两项完整要求。5 份真实报告退出码依次为 1、0、0、0、0，`finish` 完成。独立验算 12 组、36 项通过，原项目干净。首版脚本末尾可选链位置错误已修正，完整重跑成功，首版记录与样例保留。[源码演练](artifacts/orchestrator-case-dev.json) · [日志](artifacts/orchestrator-case-dev.log)
+
+**验证范围**
+
+`npm.cmd run test:desktop` 开发版完整 Electron 回归通过，53 次本机模拟请求。其中新增正常新对话的多任务流程，先失败、局部修复、工具通过、补充回归、汇总、独立复核与 `finish`。任务面板按 ID 打开失败和成功报告，完整要求、刷新、重开、键盘焦点和 390px 抽屉跳转均通过。首版测试脚本用了桌面未提供的状态调用，改为正常 `window.agent.state(id)` 后完整重跑。另修正了任务摘要/报告焦点定位，以及任务记录省略与空规则片段的展示。[首次桌面](artifacts/orchestrator-desktop.log) · [开发版通过](artifacts/orchestrator-desktop-final.log) · [任务记录](artifacts/desktop-0.3.4/task-evidence.png) · [窄屏](artifacts/desktop-0.3.4/task-evidence-narrow.png) · [窄屏报告](artifacts/desktop-0.3.4/task-evidence-report-narrow.png)
+
+- `npm.cmd run dist:win` 生成 Windows 0.3.4 便携版、源码包和 SHA-256 文件。解压副本逐项核对 2,057 个文件，版本为 0.3.4。`node scripts/check-desktop.mjs '<解压目录>\Xucheng Agent.exe'` 完整回归通过，53 次本机模拟请求，覆盖新任务记录、上下文、失败/成功报告、窄屏与重开。本机 `ui-design-toolkit` 记录一次交互和验证成功。[打包](artifacts/orchestrator-build.log) · [解压文件比对](artifacts/orchestrator-copy.json) · [Windows 桌面回归](artifacts/orchestrator-win-desktop.log)
+- `node scratch/orchestrator-case.mjs '<解压目录>'` 在包内运行时和 CLI 再做 18 轮、10 段的编码演练。目标 `d3228c41-3092-4deb-8702-68b3ea99949d` 完成，两项任务的完整要求、修订和早期报告传递通过。五份真实报告退出码为 1、0、0、0、0，独立验算 12 组、36 项通过。`node scratch/orchestrator-view.mjs '<解压目录>'` 用解压版重开，逐条核对回复、任务及命令输出，6 张截图包含宽屏和 390px。两端回看均在关窗后重连后台，存档及五份报告逐字节一致，新增请求 0。[Windows 演练](artifacts/orchestrator-case-win.json) · [源码回看](artifacts/orchestrator-view-dev.json) · [Windows 回看](artifacts/orchestrator-view-win.json) · [任务与证据](artifacts/orchestrator-views/win-plan.png) · [当轮上下文](artifacts/orchestrator-views/win-task-context.png) · [窄屏](artifacts/orchestrator-views/win-drawer-mobile.png)
+- 包内 `GoalStore` 只读加载 0.2.8 至 0.3.3 六个历史示例目录、八个目标，核对格式 3、5、6、7 的目标、任务约定、执行记录和原存档字节。`& .\scratch\check-orchestrator-start.ps1` 实际启动 [18 轮任务回看](artifacts/Open-Orchestrator-0.3.4.cmd)，确认 0.3.4 窗口、包内后台及 18 轮 10 段，关闭窗口后后台可连接，存档一致，随后停止本次后台。回看入口使用当前 `scratch/orchestrator-case` 中的本机模拟记录。[历史兼容](artifacts/orchestrator-legacy.json) · [启动验证](artifacts/orchestrator-launch.json)
+- 完成校验后，逐文件比较解压副本和便携目录，核对活动进程、链接和 Git，标记 `scratch/portable-check-0.3.4_可删除+2026-12-30`。本次仅标记该副本，演练工程、工作树与记录保留。最终 `HANDOFF.md` 同步到便携目录及两个 ZIP 后，`& .\artifacts\verify-0.3.4.ps1` 可复查 2,057 个便携文件、52 个产品源码/说明文件和 79 个源码包文件、版本、许可、SHA-256。当前 Windows 便携版为未签名预览包。[标记核对](artifacts/orchestrator-cleanup.json) · [同步前校验](artifacts/orchestrator-release-before.json) · [交付校验](artifacts/orchestrator-release.json) · [摘要文件](artifacts/Xucheng-Agent-0.3.4-win-x64-SHA256SUMS.txt)
+
+
+本次模型回答和复核结论由本机脚本提供，编码工具、命令、工作树、换段、修订、记录与完成前复验实际运行。2026-12-30 北京时间 01:06 核对本机 Magpie 的 `xingchiapi-测试` 与 `api.xingchiapi.com` 匹配，供应商暴露模型数为 0，指定模型 `xingchiapi/gpt-6.3-astra` 未列出。真实上游模型本轮调用 0 次，在线模型自主规划、发现反例与长期编码质量仍待指定线路恢复后实测。[供应商状态](artifacts/orchestrator-provider-final.json)
 
 ### 0.3.3 交付前复核和跨段反例修复（2026-12-29）
 
@@ -764,6 +804,8 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 项目环境脚本将临时目录、npm 缓存和默认数据目录分别指向 `scratch\tmp`、`scratch\npm-cache` 和 `data\`。M1 的进程与磁盘测试使用两步演示执行器，M2 的模拟服务覆盖跨会话与限流，M3 已运行真实代码验收命令。线上模型质量、机器并发能力和与 Hermes 的同条件对比仍待后续验证。
 
 ## 下一步可直接执行
+
+0.3.4 接手时核对 `git status -sb`、版本、当前提交及本节实际验证。完整任务要求和命令记录由已有检查点派生，可用 `node scratch/orchestrator-case.mjs` 重做本机编码演练。真实模型测试仍限指定的 Magpie 测试线路，恢复后从新版桌面创建多任务目标，核对第二项完成后第一项约定和报告的传递、主会话汇总与独立复核，并与实际代码及验算对照。
 
 0.3.3 的真实复核实测须等指定供应商重新列出模型。恢复时先检查唯一模型及网关范围。在 `scratch/` 另建隔离工程，沿用 `scratch/engineering-032` 的起点、锁文件、验算器。通过新版桌面新建编程对话，选择项目、`npm test`、按锁安装、构建、每段 2 轮并启用独立复核。先观察模型能否自主发现大整数边界和受影响调用方，逐条核对 Magpie 请求及原生线程回执。检查退回后是否补测、局部修复、复审并复验。将结果与独立验算器对照。原有对话使用原设置，保留样例和记录。
 

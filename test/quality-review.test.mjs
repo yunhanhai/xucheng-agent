@@ -165,6 +165,119 @@ test('规划目标的首次复核退回修复子任务，再汇总和复核通�
   assert.equal(readFileSync(join(f.repo, 'shipping.mjs'), 'utf8'), fixed)
 })
 
+test('两项代码任务跨多段后保留各自验收与完整要求，汇总和独立复核可核对早期命令', async t => {
+  const assignments = [
+    { title: '共享运费', description: '新增 shippingCents，首重与开始续重按约定收费。保留结算接口，检查 1500 克与 1001 克。' },
+    { title: '边界回归', description: '通过结算入口新增 1001 克回归断言，保留原测试，并检查共享运费在调用方的使用。' }
+  ]
+  const tool = ['node', '-e', "import('./shipping.mjs').then(({ shippingCents }) => { if (shippingCents(1001) !== 800) process.exit(7); console.log('first-task boundary 800') })"]
+  const readings = [
+    { readFiles: ['check.mjs'] },
+    { search: { query: 'shippingCents', path: 'checkout.mjs' } },
+    { readFiles: ['checkout.mjs'] },
+    { search: { query: '1001', path: 'boundary.mjs' } },
+    { readFiles: ['boundary.mjs'] },
+    { search: { query: 'total', path: 'check.mjs' } },
+    { readFiles: ['check.mjs'] }
+  ]
+  let firstTest, firstTool, secondTest
+  const f = await project(t, (res, { input, messages }, number) => {
+    if (number === 1) return reply(res, { ...progress('done', '安排实现和回归', 'AUTHOR_PLANNING'), tasks: assignments })
+    if (number === 2) return reply(res, { ...progress('working', '实现共享运费'), runTest: true, readFiles: ['shipping.mjs'],
+      edits: [{ path: 'shipping.mjs', beforeSha256: null, text: fixed }] })
+    if (number === 3) {
+      firstTest = input.lastRealTest
+      assert.equal(firstTest.passed, true)
+      assert.equal(input.code.contents[0].text, fixed)
+      return reply(res, { ...progress('working', '单独检查开始续重边界'), runCommand: tool, readFiles: ['shipping.mjs'] })
+    }
+    if (number === 4) {
+      firstTool = input.lastCommand
+      assert.equal(firstTool.exitCode, 0)
+      assert.match(firstTool.output, /first-task boundary 800/)
+      assert.equal(input.lastRealTest.id, firstTest.id)
+      return reply(res, { ...progress('done', '第一项已完成', 'AUTHOR_FIRST_ANSWER'), evidence: 'AUTHOR_FIRST_EVIDENCE' })
+    }
+    const descriptions = input.plan.tasks.map(task => task.description)
+    assert.deepEqual(descriptions, assignments.map(task => task.description))
+    const first = input.plan.tasks[0]
+    assert.equal(first.revision, 0)
+    assert.deepEqual(first.execution.editedFiles, ['shipping.mjs'])
+    assert.deepEqual(first.execution.checks.map(check => check.id), [firstTest.id, firstTool.id])
+    assert.deepEqual(first.execution.checks.map(check => [check.purpose, check.exitCode]), [['model', 0], ['tool', 0]])
+    if (number === 5) {
+      assert.equal(input.plan.task.title, assignments[1].title)
+      assert.equal(first.result, 'AUTHOR_FIRST_ANSWER')
+      assert.equal(first.evidence, 'AUTHOR_FIRST_EVIDENCE')
+      return reply(res, { ...progress('working', '核对回归入口'), readFiles: ['shipping.mjs', 'check.mjs'] })
+    }
+    if (number === 6) return reply(res, { ...progress('working', '补上结算回归并验收'), edits: [boundary],
+      runTest: true, readFiles: ['boundary.mjs'] })
+    if (number === 7) {
+      secondTest = input.lastRealTest
+      assert.equal(secondTest.passed, true)
+      assert.notEqual(secondTest.id, firstTest.id)
+      assert.equal(input.code.contents[0].text, boundary.text)
+    }
+    if (number <= 13) return reply(res, { ...progress('working', '核对回归关联的第 ' + (number - 6) + ' 项'), ...readings[number - 7] })
+    if (number === 14) return reply(res, { ...progress('done', '第二项已完成', 'AUTHOR_SECOND_ANSWER'), evidence: 'AUTHOR_SECOND_EVIDENCE' })
+    const second = input.plan.tasks[1]
+    assert.deepEqual(second.execution.editedFiles, [boundary.path])
+    assert.deepEqual(second.execution.checks.map(check => check.id), [secondTest.id])
+    assert.ok(!input.recentProgress.some(step => step.number === 4))
+    if (number === 15) {
+      assert.equal(input.plan.stage, 'summarizing')
+      assert.equal(first.result, 'AUTHOR_FIRST_ANSWER')
+      assert.equal(first.evidence, 'AUTHOR_FIRST_EVIDENCE')
+      assert.equal(second.result, 'AUTHOR_SECOND_ANSWER')
+      assert.equal(second.evidence, 'AUTHOR_SECOND_EVIDENCE')
+      assert.equal(input.lastRealTest.id, secondTest.id)
+      return reply(res, progress('done', '汇总实现与测试', 'AUTHOR_SUMMARY_ANSWER'))
+    }
+    assert.equal(input.quality.stage, 'reviewing')
+    assert.deepEqual(input.code.toolCommands, [])
+    assert.ok(input.plan.tasks.every(task => !('result' in task) && !('evidence' in task) && !('state' in task)))
+    assert.doesNotMatch(JSON.stringify(messages), /AUTHOR_/)
+    if (number === 16) {
+      assert.equal(messages.length, 2)
+      assert.equal(input.lastProgress, null)
+      assert.deepEqual(input.recentProgress, [])
+      assert.equal(input.lastRealTest.passed, true)
+      assert.notEqual(input.lastRealTest.id, secondTest.id)
+      return reply(res, { ...progress('working', '独立核对结算边界与原测试'),
+        readFiles: ['shipping.mjs', 'checkout.mjs', 'boundary.mjs', 'check.mjs'] })
+    }
+    assert.equal(number, 17)
+    assert.equal(input.code.contents.find(file => file.path === 'shipping.mjs').text, fixed)
+    assert.equal(input.code.contents.find(file => file.path === boundary.path).text, boundary.text)
+    reply(res, review({ ...passed, expected: '运费 800 分，结算 900 分', actual: '共享函数向上取整，结算边界断言及原验收均通过。',
+      paths: ['shipping.mjs', 'checkout.mjs', boundary.path] }))
+  })
+  const goal = await f.submit('实现并独立复核结算边界', '--plan', '--rounds', '2', '--allow-command', JSON.stringify(tool))
+  for (let number = 1; number <= 17; number++) await f.request(number)
+  const result = await f.state(goal.id, 'review')
+  assert.equal(result.quality.stage, 'passed')
+  assert.equal(result.plan.stage, 'done')
+  assert.deepEqual(result.plan.tasks.map(task => task.completedStep), [4, 14])
+  const secondRequests = f.requests.slice(4, 14)
+  assert.equal(new Set(secondRequests.map(request => request.input.session.id)).size, 5)
+  assert.deepEqual(secondRequests.map(request => request.input.guard.round), [1, 2, 1, 2, 1, 2, 1, 2, 1, 2])
+  assert.deepEqual(result.checkpoints.filter(step => step.check).map(step => step.check.id),
+    [firstTest.id, firstTool.id, secondTest.id, f.requests[15].input.lastRealTest.id])
+  assert.equal(readFileSync(join(goal.workspace, boundary.path), 'utf8'), boundary.text)
+  assert.equal(existsSync(join(f.repo, 'shipping.mjs')), false)
+  const finished = await f.run('finish', goal.id)
+  assert.equal(finished.state, 'completed')
+  const reports = (await f.run('checks', goal.id)).checks.toReversed()
+  assert.deepEqual(reports.map(check => [check.purpose, check.exitCode]),
+    [['model', 0], ['tool', 0], ['model', 0], ['model', 0], ['finish', 0]])
+  for (const expected of [firstTest, firstTool, secondTest]) {
+    const saved = await f.run('check', goal.id, expected.id)
+    assert.equal(saved.output, expected.output)
+    assert.deepEqual(saved.argv, expected.argv)
+  }
+})
+
 test('复核拒绝写文件、运行已授权命令、重跑验收和缺少依据的通过结论', async t => {
   const tool = ['node', '-e', "require('node:fs').writeFileSync('extra.txt','unexpected')"]
   const attempts = {

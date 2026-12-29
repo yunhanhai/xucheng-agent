@@ -4,7 +4,7 @@
 
 本机正式开发根目录为 `D:\Projects\xucheng-agent`。[项目开发约定](AGENTS.md) 记录 D 盘路径与验证规则，[新对话提示词](PROMPTS.md) 可直接复制。
 
-## 从对话开始（0.3.3）
+## 从对话开始（0.3.4）
 
 1. 打开便携版 `Xucheng Agent.exe` 或按下方 M4 步骤从源码启动。首次在“模型与后台设置”选择“Magpie · Codex”或 Chat Completions。先保存配置，发送首条消息时会启动后台。使用旧版后台时，先停止旧版，再用新版连接同一数据目录。
 2. 点“新对话”，输入问题后按 Enter 发送，Shift+Enter 换行。普通对话只处理文字。要编程，点“选择项目”选已有提交的 Git 项目，或从“最近项目”点选目录。
@@ -60,6 +60,12 @@
 4. 要改变一项分工，点该项的“修改”，编辑名称或要求。面板收起时也可以在顶栏点“修改子任务”。保存后，待执行项按新要求启动。修改当前项时，后台会丢弃仍在等待的旧答复。已经开始写文件或跑命令时，后台先记录实际结果，再按新要求继续。已完成的子任务可通过整体追问要求返工。
 5. 输入框面向整个目标。在这里补充要求会让主会话重新核对安排。已完成的工作、原有工作树和历史对话可继续查阅。若只想调整查看范围，直接点右侧目录。
 6. 代码任务中，主会话只读分析和汇总。子任务可以修改文件、调用本对话允许的工具命令，也可提前执行验收。主会话汇总后，后台再做整体验收。失败时交给修复任务，受重试预算约束。启用独立复核时，整体验收通过后才开始复核。复核记录列在任务计划的“主会话 · 规划、汇总与复核”下。
+
+每项任务的完整描述与修订号都会进入后续子任务、汇总和独立复核，描述承载范围、接口、交付物和验收要求。完成任务还会交接其成果说明，以及后台记录的编辑文件和命令结果。各项按任务 ID、修订号和完成时点关联，早期任务的命令报告可以单独核对。
+
+在“任务计划”展开“要求与执行记录”，可查看完整要求、编辑路径和报告。点击报告按 ID 打开相应命令、退出码和输出，窄屏下会关闭计划抽屉并进入报告页。展开选择在刷新和重新打开窗口后保留。“执行详情”列出当轮收到的任务要求、最新用户补充、读到的项目规则和可用命令，帮助核对会话交接的内容。
+
+`plan.tasks[].execution` 从持久化的检查点派生，含 `editedFiles`、`totalFiles`、`checks` 和 `totalChecks`，最多返回 16 个不同编辑路径和最近 8 份命令报告。每份记录含报告 `id`、发起记录的 `step`、`purpose`、`argv`、`passed`、`exitCode`、`reason`。普通执行与汇总还接收完成项的 `completedStep`、`result` 和 `evidence`。独立复核接收任务约定和实际执行记录。上下文紧张时缩减成果说明与正文，保留任务要求、修订、文件和报告信息。
 
 ### 设置轮数和上下文守护
 
@@ -186,7 +192,7 @@ $current.plan.tasks | Format-Table id, state, revision, title
 
 在 `status` 中，`session.turns` 为当前段的已答复轮数，`session.requests` 为后台派发次数，包含重试。每个模型检查点的 `input.guard` 记录当时轮次、上限及是否提示准备交接。新段第一条进度的 `input.handoff` 指向来源会话。Magpie 下可对照 `checkpoints[].native.threadId` 与 `turnId`，网关请求数和计价以实际路由记录为准。旧记录保留原有字段。
 
-0.3.3 可读取格式 1 至 7 的 `goals.json`。规划目标或自定义上下文上限从格式 5 开始支持，终端权限和按行读取从格式 6 开始支持。数据目录内有启用独立复核的目标时，存档使用格式 7，需用 0.3.3 或更高版本读取。升级时先停止旧后台，再用新版连接原数据目录。
+0.3.4 可读取格式 1 至 7 的 `goals.json`。规划目标或自定义上下文上限从格式 5 开始支持，终端权限和按行读取从格式 6 开始支持。数据目录内有启用独立复核的目标时，存档使用格式 7，需用 0.3.3 或更高版本读取。升级时先停止旧后台，再用新版连接原数据目录。
 
 ## 执行代码目标与审查（M3）
 
@@ -367,7 +373,7 @@ Electron 44 的 npm 包需单独安装桌面运行文件，`setup:desktop` 下�
 npm.cmd run dist:win
 ```
 
-输出在 `artifacts\Xucheng-Agent-0.3.3-win-x64\`，同目录另有 Windows ZIP、源码 ZIP 和 SHA-256 文件。构建需要本机 Node 发行目录包含 npm 和许可文件，脚本不会覆盖已有输出，可在命令末尾指定新的 `artifacts` 子目录。便携版包含 Node/npm，解压到可写目录后运行 `Xucheng Agent.exe`。代码任务另需 Git for Windows 和项目本身依赖。`agent.cmd` 可在便携目录操作同一后台。
+输出在 `artifacts\Xucheng-Agent-0.3.4-win-x64\`，同目录另有 Windows ZIP、源码 ZIP 和 SHA-256 文件。构建需要本机 Node 发行目录包含 npm 和许可文件，脚本不会覆盖已有输出，可在命令末尾指定新的 `artifacts` 子目录。便携版包含 Node/npm，解压到可写目录后运行 `Xucheng Agent.exe`。代码任务另需 Git for Windows 和项目本身依赖。`agent.cmd` 可在便携目录操作同一后台。
 
 便携版默认在 EXE 同级 `data\` 保存目标与桌面数据。若要继续源码版的目标，启动前设置 `XUCHENG_AGENT_HOME` 为原数据目录。目标工作树路径保存在记录中，移动目录前应停止后台并核对路径。当前包是未签名预览版。本机模拟端点和 Magpie 真实编程样例的记录见[交接记录](HANDOFF.md)。
 
@@ -376,7 +382,7 @@ npm.cmd run dist:win
 npm.cmd test
 npm.cmd run test:desktop
 # 验证便携版，使用同一套真实窗口测试：
-node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.3.3-win-x64\Xucheng Agent.exe'
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.3.4-win-x64\Xucheng Agent.exe'
 ```
 
 本项目采用 [MIT 许可](LICENSE)，原型及依赖来源见 [依赖许可说明](LICENSES/DEPENDENCIES.md)。源码与发布包排除运行数据、密钥、测试现场及开发缓存。当前工作名为“续程 Agent”，源代码同步至私有 GitHub 仓库。

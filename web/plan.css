@@ -70,6 +70,20 @@
 .task-row:has([aria-pressed=true]) :is(p, .task-title) { -webkit-line-clamp: unset; }
 .task-meta { margin-left: 29px; gap: 8px; justify-content: space-between; min-height: 24px; color: var(--muted); font-size: 12px; }
 .task-row[data-state=done] .task-meta { color: var(--good); }
+.task-details { margin: 5px 3px 5px 29px; }
+.task-details summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-height: 28px; margin: 0; font-size: 12px; color: var(--accent); }
+.task-details summary span { color: var(--muted); }
+.task-details summary::before { content: '›'; font-size: 15px; }
+.task-details[open] summary::before { transform: rotate(90deg); }
+.task-row:has(.task-details[open]) > p { display: none; }
+.task-row .task-details p { display: block; margin: 7px 0; white-space: pre-wrap; }
+.task-row .task-details .task-requirements { color: var(--ink); }
+.task-row .task-details .task-limit { font-size: 12px; }
+#plan-panel .task-checks button { display: flex; gap: 6px; align-items: center; width: 100%; text-align: left; color: var(--accent); font-size: 12px; }
+.task-checks button > span { min-width: 0; flex: 1; }
+#plan-tree .task-checks { padding: 0; margin: 7px 0 0; list-style: none; }
+.task-checks small { display: block; margin-top: 3px; color: var(--muted); overflow-wrap: anywhere; }
+.task-checks .icon { width: 14px; height: 14px; flex: none; }
 .task-row[data-state=running] .task-meta { color: var(--accent); font-weight: 600; }
 #plan-panel [data-action=edit-task], #plan-panel [data-action=guards] { color: var(--accent); padding: 3px 6px; gap: 5px; min-height: 26px; }
 #plan-panel [data-action=edit-task] .icon, #plan-panel [data-action=guards] .icon { width: 14px; }
