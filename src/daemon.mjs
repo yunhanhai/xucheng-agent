@@ -150,7 +150,7 @@ async function modelTurn(id, signal) {
   try {
     prepared = await validateEdits(active, actions.edits)
     // Resolve every requested path before performing any writes.
-    if (actions.reads.length) await codeContext({ ...active, readFiles: actions.reads, readChecks: [] })
+    if (actions.reads.length) await codeContext({ ...active, readFiles: actions.reads, readChecks: [], listChecks: null })
   } catch (error) {
     signal.throwIfAborted()
     if (current()) complete({ reads: [], error: error.message })
@@ -158,7 +158,7 @@ async function modelTurn(id, signal) {
   }
   signal.throwIfAborted()
   if (!current()) return
-  const run = { reads: actions.reads, readChecks: actions.checks || [] }
+  const run = { reads: actions.reads, readChecks: actions.checks || [], listChecks: actions.listChecks }
   try {
     if (command) authorizedCommand(store.get(id), command)
     if (prepared.edits.length) {
@@ -240,7 +240,7 @@ async function modelTurn(id, signal) {
     return
   }
   run.readChanged = !isDeepStrictEqual(active.readFiles, run.reads) || !isDeepStrictEqual(active.search, run.search) ||
-    !isDeepStrictEqual(active.readChecks || [], run.readChecks)
+    !isDeepStrictEqual(active.readChecks || [], run.readChecks) || !isDeepStrictEqual(active.listChecks, run.listChecks)
   complete({ ...run, check })
 }
 
@@ -315,13 +315,18 @@ function desktopGoal(goal) {
     if (code?.checks?.length) input.code = { checks: code.checks.map(check => ({ ...report(check),
       ...(check.argv && { argv: check.argv }), ...(check.outputTruncated && { outputTruncated: true }),
       ...(check.error && { error: check.error }) })) }
+    if (code?.checkHistory) {
+      input.code ||= {}
+      input.code.checkHistory = { ...code.checkHistory, checks: code.checkHistory.checks?.map(check => ({ ...report(check),
+        startedAt: check.startedAt, ...(check.argv && { argv: check.argv }), ...(check.error && { error: check.error }) })) }
+    }
     input.context = {
       noteCount: step.input.notes.length,
       rules: code?.contents?.filter(file => file.text !== null && (!file.startLine || file.startLine <= file.endLine) &&
         /(^|\/)AGENTS\.md$/i.test(file.path)).map(file => file.path) || [],
       toolCommands: code?.toolCommands || [],
       partial: Boolean(code?.files?.length < code?.totalFiles || code?.search?.truncated ||
-        code?.checks?.some(check => check.outputTruncated) ||
+        code?.checks?.some(check => check.outputTruncated) || code?.checkHistory?.truncated ||
         step.input.quality?.changes?.truncated || step.input.quality?.changes?.referencesTruncated ||
         plan?.tasks?.some(task => task.summary != null || task.evidenceTruncated ||
           task.execution?.editedFiles.length < task.execution?.totalFiles || task.execution?.checks.length < task.execution?.totalChecks))

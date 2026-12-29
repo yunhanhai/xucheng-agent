@@ -101,6 +101,13 @@ export function fitContext(messages, limit, taskSummaries = []) {
       tokens = measure()
     }
   }
+  const history = input.code?.checkHistory
+  while (tokens > limit && history?.checks?.length > 1) {
+    history.checks.length = Math.floor(history.checks.length / 2)
+    history.truncated = true
+    history.nextBefore = history.checks.at(-1).id
+    tokens = measure()
+  }
   for (const report of recent.toReversed()) {
     while (tokens > limit && report.diagnostics?.length > 1) {
       report.diagnostics.length = Math.floor(report.diagnostics.length / 2)

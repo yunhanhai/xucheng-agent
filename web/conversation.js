@@ -175,7 +175,7 @@ function assistant(g, step, index, check) {
     if (context.noteCount) details.push('已收到 ' + context.noteCount + ' 条补充\n' + g.notes[context.noteCount - 1].text)
     if (context.rules.length) details.push('已读项目规则\n' + context.rules.join('、'))
     if (context.toolCommands.length) details.push('本轮可用命令\n' + context.toolCommands.map(commandLabel).join('\n'))
-    if (context.partial) details.push('本轮文件目录、检索、差异或任务成果只包含部分内容。')
+    if (context.partial) details.push('本轮目录、检索、差异或任务成果只包含部分内容。')
   }
   if (search?.locations?.length) details.push('匹配位置\n' + search.locations.join('\n'))
   if (search?.skipped) details.push(`${search.skipped} 个文件含超长行或无法读取，检索结果可能不完整。`)
@@ -191,6 +191,22 @@ function assistant(g, step, index, check) {
       : `读取历史报告 ${report.id.slice(0, 8)} · ${purpose} · ${commandLabel(report.argv || g.testCmd)} · ${status}${report.outputTruncated ? '（本轮输出有省略）' : ''}`
     return operation('file-text', label, 'checks', 'history-report', report.id)
   }).join('')
+  const listing = step.input.code?.checkHistory
+  let directory = ''
+  if (listing) {
+    const heading = listing.error ? '命令报告目录查询失败 · ' + listing.error
+      : `命令报告目录 · 共 ${listing.totalChecks} 份 · 本轮 ${listing.checks.length} 份${listing.truncated ? '（本轮目录有省略）' : ''}`
+    const pagination = [listing.before && '本页游标 ' + listing.before, listing.nextBefore && '下一页游标 ' + listing.nextBefore,
+      !listing.error && !listing.nextBefore && !listing.truncated && '本页已到目录末尾'].filter(Boolean).join('\n')
+    const entries = (listing.checks || []).map(report => {
+      const status = report.reason === 'cancelled' ? '已中断' : report.passed ? '通过' : `未通过${report.exitCode == null ? '' : ' · 退出码 ' + report.exitCode}`
+      const purpose = report.purpose === 'tool' ? '工具命令' : report.purpose === 'finish' ? '完成前复验' : '验收'
+      const label = report.error ? `目录报告 ${report.id.slice(0, 8)} · 无法读取 · ${report.error}`
+        : `目录报告 ${report.id.slice(0, 8)} · ${purpose} · ${commandLabel(report.argv || g.testCmd)} · ${status}`
+      return operation('list-checks', label, 'checks', 'history-entry', report.id)
+    }).join('')
+    directory = `<div class="operations check-history">${operation('list-checks', heading)}${entries}${pagination ? `<p class="prose">${esc(pagination)}</p>` : ''}</div>`
+  }
   return `<article class="assistant-message" aria-label="续程 Agent" ${progress ? 'data-progress' : ''}>
     <div class="byline"><img src="icon.png" alt="">续程${timestamp(at)}${round}</div>
     ${actions.length ? `<div class="operations">${actions.join('')}</div>` : ''}
@@ -198,7 +214,8 @@ function assistant(g, step, index, check) {
     ${text === step.review?.impact ? '' : `<div class="reply">${markdown.render(text)}</div>`}
     ${result.status === 'blocked' && result.next ? `<p class="prose">${esc(result.next)}</p>` : ''}
     <div class="message-controls"><button type="button" data-action="copy" data-step="${index}" aria-label="复制回复" title="复制回复">${icon('copy')}</button>
-    ${details.length || history ? `<details data-detail="${index}"><summary>执行详情</summary>${details.length ? `<p class="prose">${esc(details.join('\n'))}</p>` : ''}${history ? `<div class="operations">${history}</div>` : ''}</details>` : ''}</div>
+    ${details.length || history || directory ? `<details data-detail="${index}"><summary>执行详情</summary>
+      ${details.length ? `<p class="prose">${esc(details.join('\n'))}</p>` : ''}${history ? `<div class="operations">${history}</div>` : ''}${directory}</details>` : ''}</div>
   </article>`
 }
 

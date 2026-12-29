@@ -91,7 +91,7 @@ function loadGoals(file) {
     throw error
   }
   const data = JSON.parse(text)
-  if (![1, 2, 3, 4, 5, 6, 7, 8].includes(data?.schema) || !Array.isArray(data.goals)) {
+  if (![1, 2, 3, 4, 5, 6, 7, 8, 9].includes(data?.schema) || !Array.isArray(data.goals)) {
     throw new Error('无法识别 goals.json 的数据格式。')
   }
   return data.goals
@@ -143,7 +143,8 @@ export class GoalStore {
     }
 
     // Snapshot replacement adapted from Xucheng Desk (MIT, see LICENSES/xucheng-desk.txt).
-    const schema = goals.some(goal => goal.readChecks?.length || goal.checkpoints.some(step => step.input?.code?.checks?.length)) ? 8 :
+    const schema = goals.some(goal => goal.listChecks || goal.checkpoints.some(step => step.input?.code?.checkHistory)) ? 9 :
+      goals.some(goal => goal.readChecks?.length || goal.checkpoints.some(step => step.input?.code?.checks?.length)) ? 8 :
       goals.some(goal => goal.quality) ? 7 :
       goals.some(goal => goal.toolCommands || goal.readFiles?.some(item => typeof item !== 'string')) ? 6 :
       goals.some(goal => goal.plan || goal.contextTokens && goal.contextTokens !== defaultContext) ? 5 :

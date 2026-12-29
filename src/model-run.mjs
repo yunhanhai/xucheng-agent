@@ -21,7 +21,9 @@ const codeSystem = '你是续程 Agent 的代码执行器，在目标专属 Git 
   '用 working 和 readFiles 数组读取，最多16项。每项为路径字符串，或 {path,startLine,endLine}（1起含末行，最多400行）。' +
   '下轮 code.contents 返回 UTF-8 文本和整文件 sha256。有 error 时按提示重新读取。单次整读或片段上限128KiB，搜索、分段和局部替换支持2MiB文件。' +
   '需要查阅早期命令时，用 working 和 readChecks:[报告ID]，每轮最多4个不同ID。下轮 code.checks 返回这些历史报告的命令、退出码、输出和诊断，' +
-  '读取失败时带 error，outputTruncated 表示正文有省略。ID 可从计划的 execution.checks 和实际报告取得。历史报告对应执行当时的文件，请核对当前代码与最近验收。'
+  '读取失败时带 error，outputTruncated 表示正文有省略。ID 可从计划的 execution.checks 和实际报告取得。历史报告对应执行当时的文件，请核对当前代码与最近验收。' +
+  '需要定位报告ID时，用 working 和 listChecks:true 查询目录。下轮 code.checkHistory 返回 checks、totalChecks，按报告ID倒序，每页最多20份。' +
+  '有 nextBefore 时，照抄它给 listChecks:{before:nextBefore} 接续。truncated 表示本轮目录有省略。目录带 error 时用 listChecks:true 重新查询，查看新记录也从首页开始。'
 const editing = '修改用 edits 数组（最多16项）。先读后改，每项含 path、beforeSha256。局部补丁用 replacements:[{before,after}]，' +
   '每文件1到32处，before 必须是原文件内非空、唯一且互不重叠的原文。跨文件修改可一次提交。整写用 text（最多128KiB），新增文件摘要为 null，删除文件 text 为 null。' +
   '遵守子目录 AGENTS.md，保留用户编辑。仅当 code.toolCommands 有可用命令时，用 working 和 runCommand 逐项照抄一个完整参数数组；' +
@@ -75,6 +77,7 @@ function changeRole(goal, reason) {
   if (goal.executor === 'code') {
     goal.readFiles = []
     delete goal.readChecks
+    delete goal.listChecks
     delete goal.search
   }
   rotate(goal, reason)
@@ -224,7 +227,8 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
     last.input.plan?.stage === input.plan?.stage && last.input.plan?.task?.id === input.plan?.task?.id &&
     last.input.plan?.task?.revision === input.plan?.task?.revision &&
     isDeepStrictEqual(last.input.workspace, input.workspace) && last.input.notes.length === input.notes.length &&
-    isDeepStrictEqual(last.input.code?.checks, input.code?.checks)
+    isDeepStrictEqual(last.input.code?.checks, input.code?.checks) &&
+    isDeepStrictEqual(last.input.code?.checkHistory, input.code?.checkHistory)
   const stalled = () => failTurn(goal, Object.assign(new Error('进度、工作区与用户补充均未变化，请核对上次结果再推进。'), { code: 'NO_PROGRESS' }), usage)
   // A repeated command still produced a new report. Commit it before applying the retry policy.
   if (repeated && !codeRun?.check) return stalled()
@@ -252,6 +256,8 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
     goal.readFiles = codeRun.reads
     if (codeRun.readChecks?.length) goal.readChecks = codeRun.readChecks
     else delete goal.readChecks
+    if (codeRun.listChecks) goal.listChecks = codeRun.listChecks
+    else delete goal.listChecks
     if (codeRun.search) {
       goal.search = codeRun.search
       const { query, matches, truncated, skipped, mode, path, offset } = codeRun.search

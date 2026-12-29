@@ -1,7 +1,7 @@
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { digest, git, regularPath, validPath } from './code-workspace.mjs'
-import { readCheck, reportId } from './check-history.mjs'
+import { listChecks, readCheck, reportId } from './check-history.mjs'
 
 const maxFile = 128 * 1024
 const maxSource = 2 * 1024 * 1024
@@ -143,6 +143,10 @@ export async function codeContext(goal, { tolerateReadErrors = false } = {}) {
     } catch (error) { checks.push({ id, error: error.message }) }
   }
   const history = checks.length ? { checks } : {}
+  if (goal.listChecks) {
+    try { history.checkHistory = await listChecks(goal, goal.listChecks) }
+    catch (error) { history.checkHistory = { ...(goal.listChecks.before && { before: goal.listChecks.before }), error: error.message } }
+  }
   // Repository instructions are part of the code task's context.
   if (files.includes('AGENTS.md') && !requested.includes('AGENTS.md')) contents.push(await fileValue(goal.workspace, 'AGENTS.md'))
   if (files.length <= 1000) return { files, totalFiles: files.length, contents, ...history }
@@ -172,6 +176,17 @@ function checkEdit(edit) {
 export function codeActions(raw) {
   const data = JSON.parse(raw)
   const reads = data.readFiles ?? []
+  let listChecks
+  if (data.listChecks != null && data.listChecks !== false) {
+    const request = data.listChecks === true ? {} : data.listChecks
+    const before = request?.before
+    if (!request || typeof request !== 'object' || Array.isArray(request) ||
+        Object.keys(request).some(key => key !== 'before') ||
+        before !== undefined && (typeof before !== 'string' || !reportId.test(before)) || data.status !== 'working') {
+      throw new Error('请用 working 和 listChecks:true 查询报告目录，续页使用 {before:报告UUID}。')
+    }
+    listChecks = before === undefined ? {} : { before: before.toLowerCase() }
+  }
   const checks = data.readChecks ?? []
   if (!Array.isArray(checks) || checks.length > 4 ||
       checks.some(id => typeof id !== 'string' || !reportId.test(id)) ||
@@ -199,7 +214,7 @@ export function codeActions(raw) {
     paths.push(key)
   }
   if (data.status === 'done' && reads.length) throw new Error('请先读取所需文件，再报告完成。')
-  return { reads, edits, search, ...(checks.length && { checks: checks.map(id => id.toLowerCase()) }),
+  return { reads, edits, search, ...(checks.length && { checks: checks.map(id => id.toLowerCase()) }), ...(listChecks && { listChecks }),
     runTest: data.status === 'working' && data.runTest === true, runCommand: data.runCommand }
 }
 

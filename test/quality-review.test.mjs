@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { digest } from '../src/code-workspace.mjs'
@@ -457,6 +457,324 @@ test('历史报告待取请求跨轮数上限、暂停和重启保留，核对�
   assert.equal(result.readChecks?.length ?? 0, 0)
   assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 8)
   assert.deepEqual(new GoalStore(f.home).get(goal.id).checkpoints.at(-1).input.code.checks, resumed.code.checks)
+})
+
+test('命令目录让单个子任务超过八份报告后在新复核会话自主找回首次失败', async t => {
+  const tool = ['node', '-e', "import('./shipping.mjs').then(({ shippingCents }) => { if (shippingCents(1001) !== 800) process.exit(7); console.log('catalog boundary passed') })"]
+  let discoveredId
+  const f = await project(t, (res, { input }, number) => {
+    if (number === 1) return reply(res, { ...progress('done', '安排实现和构建检查', '完成运费实现后核对结算边界'),
+      tasks: [{ title: '实现运费并检查边界', description: criteria }] })
+    if (number === 2) return reply(res, { ...progress('working', '先复现结算边界'),
+      edits: deliver().edits, runTest: true, readFiles: ['shipping.mjs'] })
+    if (number === 3) {
+      assert.equal(input.lastRealTest.passed, false)
+      return reply(res, { ...progress('working', '修正边界并执行第一次构建检查'),
+        edits: repair.edits, runCommand: tool })
+    }
+    if (number <= 10) return reply(res, { ...progress('working', '执行第 ' + (number - 2) + ' 次构建检查'), runCommand: tool })
+    if (number === 11) return reply(res, progress('done', '子任务已完成', '结算边界已修正，八次构建检查通过'))
+    if (number === 12) return reply(res, progress('done', '汇总运费实现和构建检查', '运费函数已修正，交给后台整体验收'))
+    if (number === 13) {
+      assert.equal(input.quality.stage, 'reviewing')
+      assert.equal(input.plan.tasks[0].execution.totalChecks, 9)
+      assert.equal(input.plan.tasks[0].execution.checks.length, 8)
+      assert.ok(input.plan.tasks[0].execution.checks.every(check => check.passed && check.purpose === 'tool'))
+      assert.deepEqual(input.recentProgress, [])
+      assert.deepEqual(input.recentErrors, [])
+      assert.ok(!input.quality.failedTest)
+      return reply(res, { ...progress('working', '列出实现期命令目录'), listChecks: true, readFiles: ['shipping.mjs'] })
+    }
+    if (number === 14) {
+      const history = input.code.checkHistory
+      assert.ok(history, '独立复核应收到可自主定位早期报告的命令目录')
+      assert.equal(history.totalChecks, 10)
+      assert.equal(history.checks.length, 10)
+      const failed = history.checks.find(check => check.passed === false)
+      assert.ok(failed, '模型须从目录发现首次失败报告')
+      discoveredId = failed.id
+      return reply(res, { ...progress('working', '核对目录中的早期失败和当前实现'), listChecks: true,
+        readChecks: [failed.id], readFiles: ['shipping.mjs', 'checkout.mjs'] })
+    }
+    assert.equal(number, 15)
+    assert.equal(input.code.checks[0].id, discoveredId)
+    assert.equal(input.code.checks[0].passed, false)
+    assert.match(input.code.checks[0].output, /700 !== 900/)
+    assert.equal(input.code.contents.find(file => file.path === 'shipping.mjs').text, fixed)
+    reply(res, review({ ...passed, paths: ['shipping.mjs', 'checkout.mjs'] }))
+  }, [
+    "import assert from 'node:assert/strict'",
+    "assert.equal(total(1001), 900)"
+  ])
+  const goal = await f.submit('自主发现长子任务的早期失败', '--plan', '--rounds', '2', '--allow-command', JSON.stringify(tool))
+  for (let number = 1; number <= 15; number++) {
+    const { input } = await f.request(number)
+    if (number === 14) assert.ok(input.code.checkHistory, '查询后应返回 code.checkHistory')
+  }
+  const result = await f.state(goal.id, 'review')
+  const firstCheck = result.checkpoints.find(step => step.check?.passed === false).check
+  const initialReview = f.requests[12].input
+  assert.ok(!JSON.stringify(initialReview).includes(firstCheck.id), '复核首轮不能预先获知被省略的失败 ID')
+  assert.equal(discoveredId, firstCheck.id)
+  assert.equal(result.quality.stage, 'passed')
+  assert.equal(result.plan.stage, 'done')
+  assert.deepEqual(result.lastRealTest, initialReview.lastRealTest)
+  assert.deepEqual(result.lastCommand, initialReview.lastCommand)
+  assert.equal(result.checkpoints.filter(step => step.check).length, 10)
+  assert.equal((await f.run('checks', goal.id)).checks.length, 10)
+  assert.ok(!Object.hasOwn(result, 'listChecks'))
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 9)
+})
+
+test('命令目录分页跨段遍历二十一份真实报告，查询期间新增命令后仍找回首份成功', async t => {
+  const tool = ['node', '-e', "console.log('catalog build passed')"]
+  let firstPageIds, selectedId
+  const f = await project(t, (res, { input }, number) => {
+    if (number <= 21) return reply(res, { ...progress('working', '执行第 ' + number + ' 次构建'),
+      ...(number === 1 && { edits: deliver(fixed).edits }), runCommand: tool })
+    if (number === 22) return reply(res, { ...progress('working', '按页列出已执行的命令'),
+      listChecks: true, readFiles: ['shipping.mjs'] })
+    if (number === 23) {
+      const history = input.code.checkHistory
+      assert.ok(history, '长直接编码任务应收到第一页命令目录')
+      assert.equal(history.totalChecks, 21)
+      assert.equal(history.checks.length, 20)
+      firstPageIds = history.checks.map(check => check.id)
+      assert.deepEqual(firstPageIds, [...firstPageIds].sort((a, b) => b.localeCompare(a)))
+      assert.equal(history.nextBefore, firstPageIds.at(-1))
+      assert.equal(history.truncated, true)
+      const oldest = history.checks.toSorted((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))[0]
+      return reply(res, { ...progress('working', '保留首份报告候选并继续查询下一页'),
+        evidence: JSON.stringify({ id: oldest.id, startedAt: oldest.startedAt }),
+        listChecks: { before: history.nextBefore.toUpperCase() }, runCommand: tool, readFiles: ['shipping.mjs'] })
+    }
+    if (number === 24) {
+      const history = input.code.checkHistory
+      assert.ok(history, '游标查询应返回下一页命令目录')
+      assert.equal(history.before, firstPageIds.at(-1))
+      assert.equal(history.totalChecks, 22)
+      assert.ok(history.checks.length >= 1 && history.checks.length <= 2)
+      assert.ok(history.checks.every(check => check.id < history.before && !firstPageIds.includes(check.id)))
+      assert.ok(!history.nextBefore)
+      assert.ok(!history.truncated)
+      const previous = JSON.parse(input.lastProgress.evidence)
+      const oldest = [previous, ...history.checks].toSorted((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))[0]
+      selectedId = oldest.id
+      return reply(res, { ...progress('working', '读取目录中最早执行的成功报告'),
+        readChecks: [oldest.id], listChecks: true, readFiles: ['shipping.mjs'] })
+    }
+    if (number === 25) {
+      assert.equal(input.code.checks[0].id, selectedId)
+      assert.equal(input.code.checks[0].passed, true)
+      assert.match(input.code.checks[0].output, /catalog build passed/)
+      assert.equal(input.code.checkHistory.totalChecks, 22)
+      const checks = input.code.checkHistory.checks.filter(check => check.id !== selectedId).slice(0, 4)
+      return reply(res, { ...progress('working', '补查目录中的四份成功报告'),
+        readChecks: checks.map(check => check.id), listChecks: true, readFiles: ['shipping.mjs'] })
+    }
+    if (number === 26) {
+      assert.equal(input.code.checks.length, 4)
+      assert.ok(input.code.checks.every(check => check.id !== selectedId && check.passed && check.purpose === 'tool'))
+      assert.ok(input.code.checks.every(check => /catalog build passed/.test(check.output)))
+      return reply(res, progress('done', '已找回首份成功并核对当前实现', '运费模块和二十二份构建报告已核对'))
+    }
+    assert.equal(number, 27)
+    assert.equal(input.quality.stage, 'reviewing')
+    assert.ok(!Object.hasOwn(input.code, 'checkHistory'), '角色切换应清理目录请求')
+    assert.ok(!Object.hasOwn(input.code, 'checks'))
+    reply(res, review(passed))
+  })
+  const goal = await f.submit('长直接编码自主分页定位报告', '--rounds', '1', '--allow-command', JSON.stringify(tool))
+  for (let number = 1; number <= 27; number++) {
+    const { input } = await f.request(number)
+    if (number === 23 || number === 24) assert.ok(input.code.checkHistory, '查询后应返回 code.checkHistory')
+  }
+  const result = await f.state(goal.id, 'review')
+  const firstPage = f.requests[22].input.code.checkHistory.checks
+  const secondPage = f.requests[23].input.code.checkHistory.checks
+  const observed = new Set([...firstPage, ...secondPage].map(check => check.id))
+  const initialChecks = result.checkpoints.slice(0, 21).map(step => step.check.id)
+  assert.ok(initialChecks.every(id => observed.has(id)), '分页期间新增报告不能跳过原来的任何报告')
+  assert.equal(selectedId, initialChecks[0])
+  const readIds = new Set(f.requests.slice(24, 26).flatMap(request => request.input.code.checks.map(check => check.id)))
+  assert.equal(readIds.size, 5, '超过四份正文应根据目录分轮读取')
+  assert.ok(!JSON.stringify(f.requests[21].input).includes(selectedId), '目录查询前不能预知首份报告 ID')
+  assert.notEqual(f.requests[22].input.session.id, f.requests[23].input.session.id)
+  assert.equal(result.quality.stage, 'passed')
+  assert.equal(result.checkpoints.filter(step => step.check).length, 23)
+  assert.equal((await f.run('checks', goal.id)).checks.length, 23)
+  assert.equal(result.checkpoints.filter(step => step.check?.purpose === 'tool').length, 22)
+  assert.ok(!Object.hasOwn(result, 'listChecks'))
+})
+
+test('命令目录参数在写文件和运行命令前校验，拒绝错误形状、游标和非 working 请求', async t => {
+  const attempts = {
+    '目录请求为字符串': { listChecks: 'true' },
+    '目录请求为数字': { listChecks: 1 },
+    '目录请求为零': { listChecks: 0 },
+    '目录请求为空字符串': { listChecks: '' },
+    '目录请求为数组': { listChecks: [] },
+    '目录游标不是字符串': { listChecks: { before: 7 } },
+    '目录游标为空值': { listChecks: { before: null } },
+    '目录游标为空字符串': { listChecks: { before: '' } },
+    '目录游标越界': { listChecks: { before: '../goals' } },
+    '完成时查询目录': { status: 'done', listChecks: true },
+    '阻断时查询目录': { status: 'blocked', listChecks: true }
+  }
+  const tool = ['node', '-e', "require('node:fs').writeFileSync('extra.txt','unexpected')"]
+  const f = await project(t, (res, { input }) => {
+    const attempt = attempts[input.title]
+    const status = attempt.status ?? 'working'
+    reply(res, { ...progress(status, '写入前核对命令目录', '核对参数后交付'), ...attempt,
+      edits: deliver(fixed).edits, ...(status === 'working' && { runCommand: tool }) })
+  })
+  for (const title of Object.keys(attempts)) {
+    const previous = f.requests.length
+    const goal = await f.submit(title, '--allow-command', JSON.stringify(tool), '--retries', '0')
+    const blocked = await f.state(goal.id, 'blocked')
+    assert.equal(blocked.errors.at(-1).code, 'INVALID_PROGRESS', title)
+    assert.deepEqual(blocked.checkpoints, [], title)
+    assert.equal(f.requests.length, previous + 1, title)
+    assert.equal(existsSync(join(goal.workspace, 'shipping.mjs')), false, title)
+    assert.equal(existsSync(join(goal.workspace, 'extra.txt')), false, title)
+    assert.equal(blocked.lastRealTest, null, title)
+    assert.ok(!blocked.lastCommand, title)
+    assert.deepEqual((await f.run('checks', goal.id)).checks, [], title)
+  }
+})
+
+test('命令目录请求跨轮数上限和暂停重启保留，核对后继续复核并保存格式九', async t => {
+  let pending
+  const f = await project(t, (res, _, number) => {
+    if (number === 1) return reply(res, deliver(fixed))
+    if (number === 2) return reply(res, { ...progress('working', '列出实际验收目录'), listChecks: true, readFiles: ['shipping.mjs'] })
+    if (number === 3) { pending = res; return }
+    assert.equal(number, 4)
+    reply(res, review(passed))
+  })
+  const goal = await f.submit('重启后继续查询命令目录', '--rounds', '1')
+  const { input: interrupted } = await f.request(3)
+  assert.ok(interrupted.code.checkHistory, '暂停前应收到命令目录')
+  assert.equal(interrupted.code.checkHistory.totalChecks, 1)
+  assert.equal(interrupted.code.contents[0].text, fixed)
+  const reportFile = join(goal.runtime, 'checks', interrupted.lastRealTest.id + '.json')
+  const reportBytes = readFileSync(reportFile)
+  const paused = await f.run('pause', goal.id)
+  reply(pending, review(issue))
+  assert.ok(paused.inFlight.dispatchedAt)
+  assert.deepEqual(paused.listChecks, {})
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 9)
+  await f.stop()
+  const saved = new GoalStore(f.home).get(goal.id)
+  assert.deepEqual(saved.listChecks, {})
+  assert.equal(saved.state, 'paused')
+  await f.run('start')
+  await assert.rejects(f.run('resume', goal.id), { code: 1, stderr: /核对/ })
+  await f.run('resume', goal.id, '--checked', '已核对旧请求停止，继续读取原目录和当前源码。')
+  const { input: resumed } = await f.request(4)
+  assert.notEqual(resumed.session.id, paused.session.id)
+  assert.equal(resumed.guard.round, 1)
+  assert.deepEqual(resumed.code.checkHistory, interrupted.code.checkHistory)
+  assert.equal(resumed.code.contents[0].text, fixed)
+  assert.deepEqual(resumed.lastRealTest, interrupted.lastRealTest)
+  const result = await f.state(goal.id, 'review')
+  assert.equal(result.quality.stage, 'passed')
+  assert.deepEqual(result.lastRealTest, interrupted.lastRealTest)
+  assert.ok(!result.lastCommand)
+  assert.equal((await f.run('checks', goal.id)).checks.length, 1)
+  assert.deepEqual(readFileSync(reportFile), reportBytes)
+  assert.ok(!Object.hasOwn(result, 'listChecks'))
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 9)
+  assert.deepEqual(new GoalStore(f.home).get(goal.id).checkpoints.at(-1).input.code.checkHistory, resumed.code.checkHistory)
+})
+
+test('命令目录变化允许相同请求继续，空页和错误页保存格式九，重复相同页面仍拒绝无进展', async t => {
+  const reading = { ...progress('working', '核对同一命令目录'), listChecks: true, readFiles: ['check.mjs'] }
+  let pending
+  const f = await project(t, (res, _, number) => {
+    if (number === 2) { pending = res; return }
+    assert.ok(number <= 4, '重复目录读取应按重试预算停止')
+    reply(res, reading)
+  })
+  const goal = await f.submit('相同目录请求核对实际变化', '--rounds', '10', '--retries', '0')
+  const { input: empty } = await f.request(2)
+  assert.ok(empty.code.checkHistory, '空目录应返回明确的目录结果')
+  assert.equal(empty.code.checkHistory.totalChecks, 0)
+  assert.deepEqual(empty.code.checkHistory.checks, [])
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 9)
+  const badId = randomUUID()
+  mkdirSync(join(goal.runtime, 'checks'), { recursive: true })
+  writeFileSync(join(goal.runtime, 'checks', badId + '.json'), '{ incomplete')
+  reply(pending, reading)
+  const { input: changed } = await f.request(3)
+  assert.equal(changed.code.checkHistory.totalChecks, 1)
+  assert.equal(changed.code.checkHistory.checks[0].id, badId)
+  assert.match(changed.code.checkHistory.checks[0].error, /JSON.*损坏/)
+  const blocked = await f.state(goal.id, 'blocked')
+  assert.equal(blocked.errors.length, 1)
+  assert.equal(blocked.errors[0].code, 'NO_PROGRESS')
+  assert.equal(blocked.checkpoints.length, 3, '目录变化应先被接受，下一次相同页面才拒绝')
+  assert.equal(f.requests.length, 4)
+  assert.deepEqual(blocked.listChecks, {})
+  assert.equal(blocked.lastRealTest, null)
+  assert.ok(!blocked.lastCommand)
+  assert.equal(blocked.checkpoints.filter(step => step.check).length, 0)
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 9)
+  const saved = new GoalStore(f.home).get(goal.id)
+  assert.deepEqual(saved.checkpoints[1].input.code.checkHistory, empty.code.checkHistory)
+  assert.deepEqual(saved.checkpoints[2].input.code.checkHistory, changed.code.checkHistory)
+  assert.equal((await f.run('checks', goal.id)).checks.length, 1)
+})
+
+test('命令目录删除和未知游标返回错误，重新列出后收到空目录并保留原验收结果', async t => {
+  const missingId = randomUUID()
+  let pending, relisted
+  const f = await project(t, (res, _, number) => {
+    if (number === 1) return reply(res, deliver(fixed))
+    if (number === 2) return reply(res, { ...progress('working', '定位验收目录'), listChecks: true, readFiles: ['shipping.mjs'] })
+    if (number === 3) { pending = res; return }
+    if (number === 4) return reply(res, { ...progress('working', '重新定位命令目录'),
+      listChecks: { before: missingId.toUpperCase() }, readFiles: ['shipping.mjs'] })
+    if (number === 5) return reply(res, { ...progress('working', '重新定位命令目录'), listChecks: true, readFiles: ['shipping.mjs'] })
+    assert.equal(number, 6)
+    relisted = res
+  })
+  const goal = await f.submit('删除游标后重新定位目录', '--rounds', '1', '--retries', '0')
+  const { input: first } = await f.request(3)
+  assert.ok(first.code.checkHistory, '应先从目录取得有效游标')
+  const cursor = first.code.checkHistory.checks[0].id
+  const reportFile = join(goal.runtime, 'checks', cursor + '.json')
+  const reportBytes = readFileSync(reportFile)
+  unlinkSync(reportFile)
+  try {
+    reply(pending, { ...progress('working', '重新定位命令目录'),
+      listChecks: { before: cursor.toUpperCase() }, readFiles: ['shipping.mjs'] })
+    for (const [number, before] of [[4, cursor], [5, missingId]]) {
+      const { input } = await f.request(number)
+      const history = input.code.checkHistory
+      assert.ok(history, '游标失效时应返回目录读取结果')
+      assert.equal(history.before, before)
+      assert.equal(typeof history.error, 'string')
+      assert.ok(history.error.length)
+      assert.ok(!Object.hasOwn(history, 'checks'), '失效游标应明确报错')
+      assert.deepEqual(input.lastRealTest, first.lastRealTest)
+    }
+    const { input: empty } = await f.request(6)
+    assert.equal(empty.code.checkHistory.totalChecks, 0)
+    assert.deepEqual(empty.code.checkHistory.checks, [])
+    assert.ok(!empty.code.checkHistory.error)
+    assert.ok(!empty.code.checkHistory.nextBefore)
+    writeFileSync(reportFile, reportBytes)
+    reply(relisted, review(passed))
+    const result = await f.state(goal.id, 'review')
+    assert.equal(result.quality.stage, 'passed')
+    assert.deepEqual(result.lastRealTest, first.lastRealTest)
+    assert.ok(!result.lastCommand)
+    assert.equal(result.errors.length, 0)
+    assert.equal(result.checkpoints.filter(step => step.check).length, 1)
+    assert.equal((await f.run('checks', goal.id)).checks.length, 1)
+    assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 9)
+  } finally { writeFileSync(reportFile, reportBytes) }
 })
 
 test('复核拒绝写文件、运行已授权命令、重跑验收和缺少依据的通过结论', async t => {

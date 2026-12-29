@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync } from 'node:fs'
-import { lstat, readdir, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { lstat, readdir, readFile, stat } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { isCompilerDiagnostic, maxDiagnostics } from './compiler-diagnostics.mjs'
 
@@ -107,7 +107,7 @@ export function recoverCheck(goal) {
   return true
 }
 
-export async function listChecks(goal) {
+export async function listChecks(goal, page) {
   codeGoal(goal)
   const dir = join(goal.runtime, 'checks')
   let entries
@@ -115,18 +115,46 @@ export async function listChecks(goal) {
     checkDirectory(await lstat(dir))
     entries = await readdir(dir)
   } catch (error) {
-    if (error.code === 'ENOENT') return { checks: [] }
-    throw error
+    if (error.code !== 'ENOENT') throw error
+    if (page) {
+      let parent = goal.runtime
+      while (true) {
+        try {
+          if (!(await stat(parent)).isDirectory()) throw new ReportError('命令报告目录所在路径不是目录。')
+          break
+        } catch (parentError) {
+          if (parentError.code !== 'ENOENT') throw parentError
+          const ancestor = dirname(parent)
+          if (ancestor === parent) throw parentError
+          parent = ancestor
+        }
+      }
+    }
+    entries = []
+  }
+  entries = entries.filter(name => name.endsWith('.json') && reportId.test(name.slice(0, -5)))
+  const totalChecks = entries.length
+  let start = 0
+  if (page) {
+    // The report ID keeps its place when a transcript is damaged, repaired or rewritten.
+    entries.sort((a, b) => b.toLowerCase().localeCompare(a.toLowerCase()))
+    if (page.before) {
+      const cursor = entries.findIndex(name => name.slice(0, -5).toLowerCase() === page.before.toLowerCase())
+      if (cursor < 0) throw new ReportError('命令报告目录游标不存在，请用 listChecks:true 重新查询。')
+      start = cursor + 1
+    }
+    entries = entries.slice(start, start + 20)
   }
   const checks = []
   for (const name of entries) {
-    if (!name.endsWith('.json') || !reportId.test(name.slice(0, -5))) continue
-    const id = name.slice(0, -5)
+    const id = page ? name.slice(0, -5).toLowerCase() : name.slice(0, -5)
     try {
       const { startedAt, finishedAt, passed, exitCode, reason, purpose, argv } = await readCheck(goal, id)
       checks.push({ id, startedAt, finishedAt, passed, exitCode, reason, purpose, ...(purpose === 'tool' && { argv }) })
     } catch (error) { checks.push({ id, error: error.message }) }
   }
+  if (page) return { checks, totalChecks, ...(page.before && { before: page.before.toLowerCase() }),
+    ...(start + checks.length < totalChecks && { nextBefore: checks.at(-1).id, truncated: true }) }
   checks.sort((a, b) => (Date.parse(b.startedAt) || 0) - (Date.parse(a.startedAt) || 0) || a.id.localeCompare(b.id))
   return { checks }
 }

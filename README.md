@@ -6,7 +6,7 @@
 
 本机正式开发根目录为 `D:\Projects\xucheng-agent`。[项目开发约定](AGENTS.md) 记录 D 盘路径与验证规则，[新对话提示词](PROMPTS.md) 可直接复制。
 
-## 从对话开始（0.3.5）
+## 从对话开始（0.3.6）
 
 1. 打开便携版 `Xucheng Agent.exe` 或按下方 M4 步骤从源码启动。首次在“模型与后台设置”选择“Magpie · Codex”或 Chat Completions。先保存配置，发送首条消息时会启动后台。使用旧版后台时，先停止旧版，再用新版连接同一数据目录。
 2. 点“新对话”，输入问题后按 Enter 发送，Shift+Enter 换行。普通对话只处理文字。要编程，点“选择项目”选已有提交的 Git 项目，或从“最近项目”点选目录。
@@ -66,6 +66,8 @@
 每项任务的完整描述与修订号都会进入后续子任务、汇总和独立复核，描述承载范围、接口、交付物和验收要求。完成任务还会交接其成果说明，以及后台记录的编辑文件和命令结果。各项按任务 ID、修订号和完成时点关联，早期任务的命令报告可以单独核对。
 
 模型可按报告 ID 主动读取早期命令的输出与诊断，后续子任务和独立复核都可使用。每轮最多请求 4 份不同报告，跨轮数上限和后台重启保留待读取请求。执行详情显示该轮收到的历史报告及读取错误，点击链接打开对应的完整报告。
+
+当早期报告已退出任务的最近 8 份记录时，Agent 可用 `listChecks` 查询命令报告目录，从返回的条目选择 ID。目录每页最多 20 份，按小写报告 UUID 倒序排列，后续页沿用 `nextBefore`。执行详情展示当轮收到的目录、查询错误和报告入口。
 
 在“任务计划”展开“要求与执行记录”，可查看完整要求、编辑路径和报告。点击报告按 ID 打开相应命令、退出码和输出，窄屏下会关闭计划抽屉并进入报告页。展开选择在刷新和重新打开窗口后保留。“执行详情”列出当轮收到的任务要求、最新用户补充、读到的项目规则和可用命令，帮助核对会话交接的内容。
 
@@ -196,7 +198,7 @@ $current.plan.tasks | Format-Table id, state, revision, title
 
 在 `status` 中，`session.turns` 为当前段的已答复轮数，`session.requests` 为后台派发次数，包含重试。每个模型检查点的 `input.guard` 记录当时轮次、上限及是否提示准备交接。新段第一条进度的 `input.handoff` 指向来源会话。Magpie 下可对照 `checkpoints[].native.threadId` 与 `turnId`，网关请求数和计价以实际路由记录为准。旧记录保留原有字段。
 
-0.3.5 可读取格式 1 至 8 的 `goals.json`。规划目标或自定义上下文上限从格式 5 开始支持，终端权限和按行读取从格式 6 开始支持。数据目录内有启用独立复核的目标时，存档使用格式 7，需用 0.3.3 或更高版本读取。待读取历史报告的请求或已经保存的历史报告输入使用格式 8，需用 0.3.5 或更高版本读取。升级时先停止旧后台，再用新版连接原数据目录。
+0.3.6 可读取格式 1 至 9 的 `goals.json`。规划目标或自定义上下文上限从格式 5 开始支持，终端权限和按行读取从格式 6 开始支持。数据目录内有启用独立复核的目标时，存档使用格式 7，需用 0.3.3 或更高版本读取。待读取历史报告的请求或已经保存的历史报告输入使用格式 8，需用 0.3.5 或更高版本读取。待查询目录或已保存的目录输入使用格式 9，需用 0.3.6 或更高版本读取，空目录及查询错误也会保存。升级时先停止旧后台，再用新版连接原数据目录。
 
 ## 执行代码目标与审查（M3）
 
@@ -246,6 +248,7 @@ $goal = node .\src\cli.mjs submit '按锁文件安装依赖，修复构建错误
 | 搜索 `search` | 传入单行原文查内容，也可传对象，`query` 最长 200 字符，`path` 可限定文件或目录。将 `mode` 设为 `files` 可按路径名查找并忽略大小写。每页最多 20 个匹配行或路径，下一页把 `nextOffset` 作为 `offset`。搜索和编辑分轮进行。 |
 | 读取 `readFiles` | 每轮最多 16 项。用路径读取整文件，或用 `{path,startLine,endLine}` 按行读取，行号从 1 开始，含末行，每段最多 400 行。两种方式均返回整文件的 SHA-256。 |
 | 历史报告 `readChecks` | 用 `working` 和报告 UUID 数组请求，每轮最多 4 个不同 ID。下一轮 `code.checks` 返回命令、用途、退出码、输出和诊断，单份读取失败返回 `{id,error}`。 |
+| 报告目录 `listChecks` | 用 `working` 和 `listChecks:true` 查询首页，或用 `listChecks:{before:报告UUID}` 接续。下一轮 `code.checkHistory` 返回每页最多 20 个 `checks`、目录总数 `totalChecks` 和可选的 `nextBefore`，条目按小写 UUID 倒序排列。 |
 | 编辑 `edits` | 每轮最多 16 个不同文件。整写用 `text`，新增时 `beforeSha256` 为 `null`，删除时 `text` 为 `null`。局部补丁用 `replacements`，每个文件提供 1 至 32 组 `{before,after}`。各段原文须非空、唯一、互不重叠，均按同一份原文件定位。 |
 | 工具命令 `runCommand` | 从 `code.toolCommands` 选一条完整的参数数组。后台在启动前再核对权限，下一轮从 `lastCommand` 读取结果。 |
 | 验收 `runTest` | 可提前运行 `testCmd` 复现错误或验证修复，结果记入 `lastRealTest`。直接编程交付或主会话汇总完成时，后台自动运行 `testCmd`。通过后按设置进入独立复核或等待用户审查。 |
@@ -254,7 +257,9 @@ $goal = node .\src\cli.mjs submit '按锁文件安装依赖，修复构建错误
 
 文件工具处理普通 UTF-8 文本。读写整个文件时，文件上限为 128 KiB。按行读取时，单个片段上限为 128 KiB。内容搜索、分段读取和局部替换支持最大 2 MiB 的文件，替换结果也受此限制。搜索会跳过超过 128 KiB 的匹配行。编辑已有文件须提供整文件 `beforeSha256`，写入前再次核对。后台拒绝链接、越界路径、二进制文件、过期摘要以及对 Git 忽略文件的修改。
 
-历史报告 ID 可从 `plan.tasks[].execution.checks` 和实际报告取得。后台复用 CLI 的目标、命令及结果校验，逐份读取磁盘报告。上下文不足时优先给请求的报告分配正文空间，保留关键尾部、诊断和结果，省略正文标记 `outputTruncated`。读取动作计入该轮答复，最近命令与验收继续对应实际执行。历史报告反映命令执行当时的代码，核对当前文件后再形成结论。
+历史报告 ID 可从 `code.checkHistory.checks`、`plan.tasks[].execution.checks` 和实际报告取得。后台复用 CLI 的目标、命令及结果校验，逐份读取磁盘报告。上下文不足时优先给请求的报告分配正文空间，保留关键尾部、诊断和结果，省略正文标记 `outputTruncated`。读取动作计入该轮答复，最近命令与验收继续对应实际执行。历史报告反映命令执行当时的代码，核对当前文件后再形成结论。
+
+目录查询只解析本页报告，单份损坏或非普通文件保留带 `error` 的条目。照抄 `nextBefore` 查询下一页，更多条目或上下文压缩会标记 `truncated`。压缩后游标对应实际送达的末条，后续页可读到省略的条目。未知或被删除的游标、目录整体读取失败会返回查询错误，重新用 `listChecks:true` 列举。查询期间新增报告可能插入已读部分，需要查看新记录时重新查询首页。待查询请求跨轮数上限、暂停和重启保留，角色切换清理请求。
 
 直接编程和执行中的子任务可在 `working` 阶段调用 `runCommand` 或 `runTest`，每轮至多选一项。同一轮还要求编辑时，后台先写入再执行命令。工具或自动验收失败会消耗 `--retries` 预算，下一轮可根据退出码、输出和编译诊断修复。若报告附带工作树摘要，`code.lastCommandMatches` 和 `code.lastTestMatches` 分别表示当前差异与该次命令结束时是否一致。忽略文件和外部环境的变化需实际复测。
 
@@ -380,7 +385,7 @@ Electron 44 的 npm 包需单独安装桌面运行文件，`setup:desktop` 下�
 npm.cmd run dist:win
 ```
 
-输出在 `artifacts\Xucheng-Agent-0.3.5-win-x64\`，同目录另有 Windows ZIP、源码 ZIP 和 SHA-256 文件。构建需要本机 Node 发行目录包含 npm 和许可文件，脚本不会覆盖已有输出，可在命令末尾指定新的 `artifacts` 子目录。便携版包含 Node/npm，解压到可写目录后运行 `Xucheng Agent.exe`。代码任务另需 Git for Windows 和项目本身依赖。`agent.cmd` 可在便携目录操作同一后台。
+输出在 `artifacts\Xucheng-Agent-0.3.6-win-x64\`，同目录另有 Windows ZIP、源码 ZIP 和 SHA-256 文件。构建需要本机 Node 发行目录包含 npm 和许可文件，脚本不会覆盖已有输出，可在命令末尾指定新的 `artifacts` 子目录。便携版包含 Node/npm，解压到可写目录后运行 `Xucheng Agent.exe`。代码任务另需 Git for Windows 和项目本身依赖。`agent.cmd` 可在便携目录操作同一后台。
 
 便携版默认在 EXE 同级 `data\` 保存目标与桌面数据。若要继续源码版的目标，启动前设置 `XUCHENG_AGENT_HOME` 为原数据目录。目标工作树路径保存在记录中，移动目录前应停止后台并核对路径。当前包是未签名预览版。本机模拟端点和 Magpie 真实编程样例的记录见[交接记录](HANDOFF.md)。
 
@@ -389,7 +394,7 @@ npm.cmd run dist:win
 npm.cmd test
 npm.cmd run test:desktop
 # 验证便携版，使用同一套真实窗口测试：
-node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.3.5-win-x64\Xucheng Agent.exe'
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.3.6-win-x64\Xucheng Agent.exe'
 ```
 
 本项目采用 [MIT 许可](LICENSE)，原型及依赖来源见 [依赖许可说明](LICENSES/DEPENDENCIES.md)。源码与发布包排除运行数据、密钥、测试现场及开发缓存。当前工作名为“续程 Agent”，源码同步至 GitHub 与 Gitee 的同名公开仓库。

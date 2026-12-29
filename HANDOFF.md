@@ -4,6 +4,9 @@
 
 ## 当前已完成
 
+- **0.3.6 模型分页查询命令报告目录。** `working` 与 `listChecks:true` 查询首页，`listChecks:{before:报告UUID}` 接续。下轮 `code.checkHistory` 返回最多 20 个条目、目录总数、游标和省略状态或查询错误，按小写 UUID 倒序排列。`src/check-history.mjs` 先过滤并取页，再复用报告校验读取本页；`src/code-files.mjs` 校验请求并交付结果。单个长任务超出最近 8 份报告时，后续编码与独立复核可自主发现早期报告 ID，再用 `readChecks` 读取正文。[使用说明](README.md)
+- `src/model-run.mjs`、`src/daemon.mjs`、`src/context.mjs` 和 `src/goals.mjs` 保存目录请求与输入，换段、暂停和重启保留请求，角色切换清理。预算压缩更新实际末条游标，格式 9 保留空目录和查询错误，兼容格式 1 至 8。桌面 `web/conversation.js` 展示当轮目录、查询错误、报告及内联入口。回归覆盖 21／42 份分页、坏报告、查询中新记录、无效游标、父路径文件、原文复核与恢复。
+
 - **0.3.5 模型主动读取历史命令报告。** 后续子任务、主会话和独立复核可用 `working` 与 `readChecks` 请求每轮最多 4 份不同报告，下一轮在 `code.checks` 收到真实输出、结果和诊断或逐份错误。`src/check-history.mjs` 复用 CLI 校验并绑定早期自动验收的检查点结果，`src/code-files.mjs` 读取报告，`src/context.mjs` 在小预算下分配正文空间、保留尾部及省略标记。`src/model-run.mjs`、`src/daemon.mjs` 和 `src/goals.mjs` 管理换段、中断恢复、重复进度与格式 8。兼容格式 1 至 7，角色切换清理待取请求。[使用说明](README.md)
 - 桌面 `web/conversation.js` 在执行详情显示该轮收到的历史报告及读取错误，沿用按 ID 打开全文和内联预览。`src/daemon.mjs` 只投影有界摘要与省略状态。新增回归覆盖伪改结果、小预算、跨段、暂停重启、坏报告恢复、角色切换、原文复核及窄屏入口。
 
@@ -87,6 +90,30 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.6 长任务的报告目录与自主发现（2026-12-30）
+
+**复现与专项验证**
+
+- 旧版正常入口复现了长子任务首失败及 8 次成功命令后进入复核，模型无法查询未知报告 ID。`index-review-before.log` 在查询后缺少 `code.checkHistory` 处失败。目录与上下文旧版专项 13 项有 10 项失败，缺少目录字段和分页压缩。[旧版编码复现](artifacts/index-review-before.log) · [旧版目录与上下文](artifacts/index-context-before.log)
+- 初次目录与上下文专项 31 项有 29 项通过，新增质量专项 6 项有 4 项通过。随后统一动作字段 `listChecks`、显式无效游标校验、分页省略标记和 Windows 父路径类型识别。修正专项 2/2 与 3/3 通过，额外父路径文件及合法未创建目录用例 1/1 通过。目录只解析当前页，坏报告占位，报告损坏／修复和时间变化保持 UUID 位置，21／42 份报告及新增记录可遍历。小预算保留实际页末游标、错误及当前源码，原始记录保持一致。[初次目录与上下文](artifacts/index-core-after.log) · [初次质量专项](artifacts/index-review-after.log) · [目录修正](artifacts/index-core-fixed.log) · [质量修正](artifacts/index-review-fixed.log) · [父路径修正](artifacts/index-parent-fixed.log)
+
+**持续编码与桌面**
+
+- `. .\scripts\project-env.ps1` 后运行 `node scratch/index-case.mjs`，源码 0.3.6 的目标 `f3182b69-0392-44d3-a67a-0b9b9dd7b487` 完成 29 个答复、30 次请求、17 段，每段上限 2 轮。一个长任务先复现 1250／1500 的单价错误并构建修复，再逐项增加 18 个数量边界。复核前共 21 份报告，首失败和首构建已退出最近 8 条执行预览，初次复核消息也未包含其 ID。独立复核以 20+1 页列全目录，按实际条目选择两份报告，第 30 次请求跨轮数上限读取全文。续页等答时暂停、重启并核对后保留原游标和同页内容。目录与正文均匹配 CLI、磁盘，当前命令和验收持续匹配。完成前复验后 22 份报告，独立验算 12 组、36 项通过，原项目干净，后台已退出。模型答复为本机模拟，CLI、Git、Node 与重启实际运行。本次目标报告均位于首页，完整遍历了末页。[源码演练](artifacts/index-case-dev.json) · [日志](artifacts/index-case-dev.log)
+- `npm.cmd run test:desktop` 源码完整 Electron 回归通过，55 次本机模拟请求。正常代码对话中，独立复核先查目录，再从条目选出早期失败与成功报告，跨每段 2 轮收到正文与无效游标错误，重新列举后通过。目录与正文入口、内联输出、刷新、重开和 390px 均通过。[源码桌面](artifacts/index-desktop-dev.log)
+- `npm.cmd test` **142/142 通过**，包含旧格式、工具调用、计划、复核、报告目录与上下文回归。额外父路径文件的针对性验证通过。[完整回归](artifacts/index-full.log)
+- `npm.cmd run dist:win` 生成 Windows 0.3.6 便携目录、两个 ZIP 与 SHA-256。解压比对 2,057 个文件一致。包版完整 Electron 回归通过，55 次模拟请求。[打包](artifacts/index-build.log) · [解压比对](artifacts/index-copy.json) · [包版桌面](artifacts/index-desktop-win.log)
+- `node scratch/index-case.mjs '<解压目录>'` 使用包内 Node 与 CLI 完成 29 个答复、30 次请求、17 段，目标 `8fed3912-9a1d-4f3a-b36d-fd5e373ecbff`。目录 20+1 页、续页暂停重启、未知 ID 发现、跨段读全文均通过，21 份报告与 CLI／磁盘匹配，`finish` 后 22 份。独立验算 12 组、36 项通过，原项目干净。首次包版演练的外层日志与脚本日志同名，Windows 返回 `EBUSY`，已核实首次后台退出，改用 `index-win-case-console.log` 完整重跑通过。首次现场和日志保留。[包版演练](artifacts/index-case-win.json) · [通过的控制台日志](artifacts/index-win-case-console.log) · [首次日志锁冲突](artifacts/index-win-first-console.log)
+- `node scratch/index-view.mjs` 与附加解压目录的包版回看通过。两边 29 条回复、17 段含暂停错误、单任务总 20 条执行及最近 8 条预览、目录 20+1 页、实际原件读取均正确。目录详情、内联输出、390px、重开与关窗重连通过，各有六张截图，存档与 22 份报告字节一致，新增模型请求为 0。[源码回看](artifacts/index-view-dev.json) · [包版回看](artifacts/index-view-win.json) · [源码首目录页](artifacts/index-views/dev-index-first-page.png) · [源码续页](artifacts/index-views/dev-index-next-page.png) · [源码390px](artifacts/index-views/dev-index-directory-narrow.png)
+- 包内 `GoalStore` 只读加载十个示例目录、十二个目标，格式 3、5、6、7、8、9 与原记录一致。`& .\scratch\check-index-start.ps1` 实际打开 [29 轮目录演练](artifacts/Open-Index-0.3.6.cmd)，确认 0.3.6 窗口、包内后台、29 轮与 17 段，关窗后重连和存档一致，本次后台已停止。[兼容验证](artifacts/index-legacy.json) · [启动验证](artifacts/index-launch.json)
+- 目录总数包含错误条目，随本次查询变化；新增报告可重列首页发现。最终交接与依赖版本说明用 `& .\artifacts\verify-0.3.6.ps1 -SyncDocs` 同步到便携目录和两个 ZIP，再逐文件核对与重新计算 SHA-256。结果见 `artifacts/index-release.json`。Windows 包为未签名预览版。
+- 确认解压副本与便携目录 2,057 个文件一致，核对进程、Git 与可执行路径引用后，标记 `scratch/portable-check-0.3.6_可删除+2026-12-30`。本轮仅标记该普通校验副本，编码工程、工作树、首次日志冲突现场及真实模型现场保留。回看入口使用 `artifacts/Xucheng-Agent-0.3.6-win-x64` 便携目录。[标记核对](artifacts/index-cleanup.json)
+
+**真实线路状态**
+
+- 新一轮先在 0.3.5 已提交基线上复查指定 Magpie。北京时间 2026-12-30 03:09 的目标 `e3440956-8a6f-417f-bb56-106bc3e253f1` 通过正常 CLI 与官方 Codex 派发，首次与两次重试均返回 HTTP 502，错误为 `api.xingchiapi.com/v1/responses` 的 `EOF`。后台记录 3 次请求、0 次答复，三份原生 rollout 已核实，未进入编程或复核。已停止本次后台，原 0.3.5 脚本和旧报告字节一致。[本轮初始复测](artifacts/index-real-baseline.json) · [基线日志](artifacts/index-real-baseline.log)
+- 修正新复测脚本复制时遗留的固定 0.3.5 版本断言与日志，用实际版本记录；提示与追问先查目录，再按命令、用途和退出码选择报告 ID。北京时间 03:55 在 0.3.6 的目标 `a86bca44-f3cf-4bb3-a470-4ba3ae96072e` 再次实测，指定供应商、地址及完整模型 ID 均匹配，列表 38 条中指定 ID 未列出。仍按授权实际派发，首次与两次重试全部 502／EOF，3 次请求、0 次答复、三份原生 rollout，状态 `coding / blocked`，未产生检查点、报告或目录读取。原项目与工作树保持基线，验算仍有八组偏差，后台已正常退出。真实模型的编码、目录与独立复核仍待指定服务恢复后验证。[当前0.3.6实测](artifacts/history-real-036.json) · [日志](artifacts/history-real-036.log)
 
 ### 0.3.5 跨段读取历史报告（2026-12-30）
 
@@ -837,7 +864,7 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 
 ## 下一步可直接执行
 
-0.3.5 接手时核对 `git status -sb`、版本、当前提交、GitHub 与 Gitee 的 `main` 和本节实际验证。可用 `node scratch/history-case.mjs` 重做本机编码演练，包版附加便携目录。`node scratch/history-view.mjs` 回看已保存的报告，`artifacts/Open-History-0.3.5.cmd` 打开包版演练。最终文件及 SHA 可用 `& .\artifacts\verify-0.3.5.ps1` 复查。真实模型测试仍限指定 Magpie 线路，当前明确阻塞为上游 502／EOF。服务恢复后用 `node scratch/history-real.mjs` 在隔离工程重新做真实调用，核对原生轮次、按 ID 读取、跨段继续、局部修改及复核，结果与独立验算对照。原有模拟和真实现场继续保留。
+0.3.6 接手时核对 `git status -sb`、版本、当前提交、GitHub 与 Gitee 的 `main` 和本节实际验证。`node scratch/index-case.mjs` 重做长编码目录演练，包版附加便携目录；`node scratch/index-view.mjs` 回看已保存的目录与报告，`artifacts/Open-Index-0.3.6.cmd` 打开包版 29 轮演练。最终文件及 SHA 可用 `& .\artifacts\verify-0.3.6.ps1` 复查。真实模型测试仍限指定 Magpie 线路，当前明确阻塞为上游 502／EOF。服务恢复后用 `node scratch/history-real-036.mjs` 在隔离工程实测当前版本，核对原生轮次、主动查询目录、按 ID 读取、跨段继续、局部修改与独立复核，结果与验算对照。原有模拟和真实现场继续保留。
 
 0.3.3 的真实复核实测须等指定供应商重新列出模型。恢复时先检查唯一模型及网关范围。在 `scratch/` 另建隔离工程，沿用 `scratch/engineering-032` 的起点、锁文件、验算器。通过新版桌面新建编程对话，选择项目、`npm test`、按锁安装、构建、每段 2 轮并启用独立复核。先观察模型能否自主发现大整数边界和受影响调用方，逐条核对 Magpie 请求及原生线程回执。检查退回后是否补测、局部修复、复审并复验。将结果与独立验算器对照。原有对话使用原设置，保留样例和记录。
 

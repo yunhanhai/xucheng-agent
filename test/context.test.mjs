@@ -190,6 +190,109 @@ test('损坏历史报告的读取错误在压缩后可查，其他验收信息�
   assert.deepEqual(messages, before)
 })
 
+test('报告目录预算充足时保留整页、总数和游标，原始消息与最近报告保持一致', () => {
+  const checkHistory = {
+    checks: [
+      { id: 'e0000000-0000-4000-8000-000000000002', purpose: 'model', passed: true, exitCode: 0, reason: null,
+        startedAt: '2026-12-30T00:00:00.000Z', finishedAt: '2026-12-30T00:00:01.000Z' },
+      { id: 'e0000000-0000-4000-8000-000000000001', error: '命令报告 JSON 已损坏。' }
+    ], totalChecks: 42, before: 'f0000000-0000-4000-8000-000000000001',
+    nextBefore: 'e0000000-0000-4000-8000-000000000001'
+  }
+  const input = {
+    title: '查看早期命令目录', code: { checkHistory },
+    lastCommand: { id: 'build', passed: false, exitCode: 2, output: 'build failed' },
+    lastRealTest: { id: 'latest', passed: true, exitCode: 0, output: 'latest acceptance passed' }
+  }
+  const messages = [system, handoff(input)]
+  const unchanged = structuredClone(messages)
+  const tokens = estimateTokens(messages)
+  assert.deepEqual(fitContext(messages, tokens), { messages, tokens })
+  assert.deepEqual(JSON.parse(messages.at(-1).content).code.checkHistory, checkHistory)
+  assert.deepEqual(messages, unchanged)
+})
+
+test('报告目录小预算缩短页并按实际末项续取，原末页压缩后也生成游标', () => {
+  const checks = Array.from({ length: 20 }, (_, index) => ({
+    id: 'd0000000-0000-4000-8000-' + (32 - index).toString(16).padStart(12, '0'),
+    purpose: 'model', passed: index % 3 !== 0, exitCode: index % 3 === 0 ? 2 : 0, reason: null,
+    startedAt: '2026-12-30T00:00:00.000Z', finishedAt: '2026-12-30T00:00:01.000Z'
+  }))
+  checks[0] = { id: checks[0].id, error: '命令报告 JSON 已损坏，请核对文件。' }
+  const diagnostic = { path: 'src/cart.ts', line: 5, column: 9, severity: 'error', code: 'TS2322', message: '需要整数' }
+  for (const finalPage of [false, true]) {
+    const checkHistory = { checks, totalChecks: finalPage ? 40 : 60,
+      before: 'e0000000-0000-4000-8000-000000000001',
+      ...(!finalPage && { nextBefore: checks.at(-1).id }) }
+    const input = {
+      title: '继续核对历史构建', criteria: '保留结算接口', notes: [{ text: '核对最早失败的报告' }],
+      code: { checkHistory, contents: [{ path: 'src/cart.ts', sha256: 'a'.repeat(64), text: 'export const total = 120\n' }] },
+      lastCommand: { id: 'build', purpose: 'tool', argv: ['npm', 'run', 'build'], passed: false, exitCode: 2,
+        reason: null, diagnostics: [diagnostic], output: 'TS2322 at src/cart.ts:5:9', finishedAt: '2026-12-30T00:00:01.000Z' },
+      lastRealTest: { id: 'latest', purpose: 'model', argv: ['node', 'check.mjs'], passed: true, exitCode: 0,
+        reason: null, output: 'latest acceptance passed', finishedAt: '2026-12-30T00:00:02.000Z' }
+    }
+    const messages = [system, handoff(input)]
+    const unchanged = structuredClone(messages)
+    const packed = fitContext(messages, 768)
+    const sent = JSON.parse(packed.messages.at(-1).content)
+    const page = sent.code.checkHistory
+    assert.ok(packed.tokens <= 768)
+    assert.equal(packed.tokens, estimateTokens(packed.messages))
+    assert.ok(page.checks.length >= 1 && page.checks.length < checks.length)
+    assert.equal(page.truncated, true)
+    assert.equal(page.totalChecks, checkHistory.totalChecks)
+    assert.equal(page.before, checkHistory.before)
+    assert.equal(page.nextBefore, page.checks.at(-1).id)
+    assert.deepEqual(page.checks, checks.slice(0, page.checks.length))
+    assert.deepEqual(page.checks[0], checks[0])
+    assert.deepEqual(sent.code.contents, input.code.contents)
+    assert.deepEqual(sent.notes, input.notes)
+    assert.deepEqual(sent.lastCommand.diagnostics, [diagnostic])
+    for (const key of ['lastCommand', 'lastRealTest']) {
+      for (const field of ['id', 'purpose', 'argv', 'passed', 'exitCode', 'reason']) {
+        assert.deepEqual(sent[key][field], input[key][field])
+      }
+    }
+    assert.deepEqual(messages, unchanged)
+  }
+})
+
+test('报告目录单条必要错误仍超预算时明确停止，调高后保留原报告', () => {
+  const error = { id: 'd0000000-0000-4000-8000-000000000001', error: '命令报告 JSON 已损坏，请核对文件和执行记录。'.repeat(12) }
+  const input = { code: { checkHistory: { checks: [error], totalChecks: 1 } } }
+  const messages = [system, handoff(input)]
+  const unchanged = structuredClone(messages)
+  assert.ok(estimateTokens(messages) > 128)
+  assert.throws(() => fitContext(messages, 128), failure => {
+    assert.equal(failure.code, 'CONTEXT_BUDGET')
+    assert.equal(disposition(failure), 'stop')
+    return true
+  })
+  assert.deepEqual(messages, unchanged)
+  const resumed = fitContext(messages, estimateTokens(messages))
+  assert.deepEqual(resumed.messages, unchanged)
+  assert.deepEqual(JSON.parse(resumed.messages.at(-1).content).code.checkHistory.checks, [error])
+})
+
+test('报告目录整体读取错误在压缩后保留，最近验收结果与原记录可继续核对', () => {
+  const checkHistory = { checks: [], totalChecks: 0, error: '无法读取命令报告目录，请核对后重新列举。' }
+  const input = {
+    title: '重新列举报告', code: { checkHistory },
+    lastProgress: { status: 'working', summary: '继续核对报告目录', next: '重新请求目录', answer: '历史说明'.repeat(1000) },
+    lastRealTest: { id: 'latest', passed: true, exitCode: 0, output: 'current acceptance passed' }
+  }
+  const messages = [system, handoff(input)]
+  const unchanged = structuredClone(messages)
+  const packed = fitContext(messages, 256)
+  const sent = JSON.parse(packed.messages.at(-1).content)
+  assert.ok(packed.tokens <= 256)
+  assert.equal(packed.tokens, estimateTokens(packed.messages))
+  assert.deepEqual(sent.code.checkHistory, checkHistory)
+  assert.deepEqual(sent.lastRealTest, input.lastRealTest)
+  assert.deepEqual(messages, unchanged)
+})
+
 test('子任务交接小预算先精简作者成果，保留完整任务约定、源码和真实报告位置', () => {
   const build = { id: 'e5c2b3fd-74ce-4ec3-a341-9d9252bea201', step: 4, passed: false, exitCode: 2,
     reason: null, purpose: 'tool', argv: ['npm', 'run', 'build'] }
