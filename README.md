@@ -1,6 +1,8 @@
 # 续程 Agent（工作名）
 
-准备独立开源的 Windows 个人编程 Agent。桌面以对话为入口，后台在独立 Git 工作树里读写代码、运行获准的工具命令并验收。关闭窗口后可以从同一条对话继续，或通过 CLI 查看进度。当前实现进度见 [交接记录](HANDOFF.md)。
+面向 Windows 的开源个人编程 Agent。桌面以对话为入口，后台在独立 Git 工作树里读写代码、运行获准的工具命令并验收。关闭窗口后可以从同一条对话继续，或通过 CLI 查看进度。当前实现进度见 [交接记录](HANDOFF.md)。
+
+公开源码同步到 [GitHub](https://github.com/yunhanhai/xucheng-agent) 和 [Gitee](https://gitee.com/yunhanhai/xucheng-agent)，两边的默认分支均为 `main`。
 
 本机正式开发根目录为 `D:\Projects\xucheng-agent`。[项目开发约定](AGENTS.md) 记录 D 盘路径与验证规则，[新对话提示词](PROMPTS.md) 可直接复制。
 

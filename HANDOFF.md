@@ -4,6 +4,8 @@
 
 ## 当前已完成
 
+- **GitHub 与 Gitee 均为公开仓库（2026-12-30）。** GitHub 已从私有改为公开，Gitee 已创建同名公开仓库并同步源码。默认分支均为 `main`，匿名接口核对两边均可读取，实际远端提交与本地一致。本机新增 `gitee` remote，GitHub 的 `origin` 继续用于主工作树。项目源码和许可公开，运行目录通过现有 Git 忽略规则管理。[GitHub](https://github.com/yunhanhai/xucheng-agent) · [Gitee](https://gitee.com/yunhanhai/xucheng-agent)
+
 - **0.3.4 完整任务要求与执行记录交接。** 参考用户指定的 Pirten Orchestrator 公开设计。`src/plan.mjs` 按任务 ID、修订和完成时点派生执行记录，后续子任务、汇总与独立复核都收到完整要求。`src/context.mjs` 小预算时精简作者成果，保留任务要求、实际报告与已读源码。沿用格式 1 至 7 的存档，从已有检查点重建信息。[使用说明](README.md)
 - `src/daemon.mjs` 把当轮实际发送的要求、补充序号、已读规则、命令权限与省略提示投影给桌面。`web/plan.js`、`web/plan.css` 展示完整要求、编辑文件和可逐次打开的命令报告。`web/conversation.js` 展示当轮收到的材料。`web/app.js` 在窄屏打开报告时关闭计划抽屉，刷新后恢复任务详情及指定报告的焦点。新的回归位于 `test/plan.test.mjs`、`test/context.test.mjs`、`test/quality-review.test.mjs` 和 `scripts/check-desktop.mjs`。
 
@@ -23,7 +25,7 @@
 
 - **0.2.8 增加跨会话查找、收起旧会话和历史复验回看。** `Ctrl+K` 搜索标题与项目，可结合状态筛选。`Ctrl+F` 查找当前对话，匹配时打开折叠段及执行详情。侧栏亮底和圆环跟随阅读位置，实心圆标出“最新”。顶栏支持收起全部旧段和展开全部。新对话列出最近三个项目，沿用窗口内该目录的草稿和会话设置。入口与交互见 [使用说明](README.md) 和 [界面规则](DESIGN.md)。
 - `web/find.js` 使用浏览器 Range 和自定义高亮查找显示文本。`web/app.js`、`web/index.html`、`web/style.css` 和 `web/vendor/lucide.svg` 更新导航、输入区、执行记录和窄窗口交互。`web/conversation.js` 合并检查点保存的上次报告与当前报告，按 ID 去重并关联到原会话。新用例在 `scripts/check-desktop.mjs`。本版沿用既有后台协议、存档和依赖版本。
-- 本机只有主工作树，`main` 跟踪私有仓库 `origin/main`。原来只有项目初始化提交 `18e97b0`。已核对 0.2.7 源码包与工作区的 58 个文件一致，单独提交并推送基线 `be8150d`。0.2.8 在该基线上开发。运行数据、实测项目、窗口截图和交付包在本机保留，以下 `artifacts/` 链接相对项目根目录。[GitHub 仓库](https://github.com/yunhanhai/xucheng-agent)
+- 本机只有主工作树，`main` 跟踪 GitHub 公开仓库的 `origin/main`，Gitee 公开仓库的 `gitee/main` 同步当前源码。原来只有项目初始化提交 `18e97b0`。已核对 0.2.7 源码包与工作区的 58 个文件一致，单独提交并推送基线 `be8150d`。0.2.8 在该基线上开发。运行数据、实测项目、窗口截图和交付包在本机保留，以下 `artifacts/` 链接相对项目根目录。[GitHub 仓库](https://github.com/yunhanhai/xucheng-agent) · [Gitee 仓库](https://gitee.com/yunhanhai/xucheng-agent)
 - **0.2.7 已跑通 Magpie 真实连续编程和可折叠的会话导航。** 用户指定本项目后续真实模型测试只用本机 Magpie 的“xingchiapi-测试”，对应 `api.xingchiapi.com` 和 `xingchiapi/gpt-6.3-astra`。先核对供应商 ID、地址及模型，使用该单模型的临时网关密钥。该项授权用于本项目测试，测试资料放在隔离示例目录内。若该路不可用，保留现场并排查。其他模型与路由组均不参与真实测试。
 - `src/magpie.mjs` 调用本机 Magpie 和官方 Codex CLI 的 `app-server`，每轮以临时会话提交续程整理的文本或编程输入，复用原有工作树、编辑、验收与错误处理。`src/chat-completions.mjs`、`src/daemon.mjs`、`src/ipc.mjs`、`src/cli.mjs` 按已选连接方式、网关和模型核对请求。`src/desktop.cjs`、`src/preload.cjs`、`src/diagnostics.mjs` 和 `web/app.js` 支持选择本机模型及检查设置。普通 Chat 保留旧配置格式。安装前置与用法见 [README](README.md) 和 [依赖说明](LICENSES/DEPENDENCIES.md)。
 - `web/app.js`、`web/conversation.js`、`web/index.html`、`web/style.css` 在新对话设置中提供每会话轮数（默认 100）。接力后，侧栏显示有时间和摘要的连续会话目录。可跳转、折叠目录或单独收起一段，按对话保存选择。首次交接时上翻阅读位置不动。按实际 sessionId 分段，包含仅有错误的会话。回归见 `test/model.test.mjs`、`test/code.test.mjs` 和 `scripts/check-desktop.mjs`。
