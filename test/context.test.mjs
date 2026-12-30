@@ -404,6 +404,31 @@ test('Chat 仅在成功返回有效用量时调用回调，缺失和错误用量
   assert.deepEqual(measured, [1244])
 })
 
+test('Chat 空白和缺少正文没有答复，非空截断仍标记答复，旧双参用量回调只收到成功用量', async t => {
+  const connection = { name: 'fixture-chat', baseUrl: 'http://127.0.0.1:1/v1', key: sampleKey }
+  const signal = new AbortController().signal
+  const choice = { finish_reason: 'stop', message: {} }
+  const data = { choices: [choice], usage: { total_tokens: 700 } }
+  const measured = []
+  const onUsage = (count, receipt) => measured.push([count, receipt])
+  t.mock.method(globalThis, 'fetch', async () => Response.json(data))
+  for (const content of ['', ' \n ', undefined, null, [], {}]) {
+    choice.message.content = content
+    await assert.rejects(chatCompletion(connection, [system], signal, onUsage), {
+      code: 'INVALID_PROGRESS', answered: false
+    })
+  }
+  choice.finish_reason = 'length'
+  choice.message.content = ' \n '
+  await assert.rejects(chatCompletion(connection, [system], signal, onUsage), { answered: false })
+  choice.message.content = '非空但已截断的答复'
+  await assert.rejects(chatCompletion(connection, [system], signal, onUsage), { answered: true })
+  assert.deepEqual(measured, [])
+  choice.finish_reason = 'stop'
+  assert.equal(await chatCompletion(connection, [system], signal, onUsage), choice.message.content)
+  assert.deepEqual(measured, [[700, undefined]])
+})
+
 test('Codex 取最近一次上下文用量，续接线程不把跨轮总量当作本轮上下文', () => {
   const last = { totalTokens: 123, cachedInputTokens: 20 }, total = { totalTokens: 456 }
   assert.equal(codexTokenCount({ last, total }), 123)
@@ -413,6 +438,21 @@ test('Codex 取最近一次上下文用量，续接线程不把跨轮总量当�
   assert.equal(codexTokenCount({ last: { totalTokens: 0 }, total }), 456)
   assert.equal(codexTokenCount({ total: { totalTokens: -1 } }), undefined)
   assert.equal(codexTokenCount(null), undefined)
+})
+
+test('Codex 续接累计用量未前进时拒绝旧量，相同有效用量、仅last和旧双参接口保持兼容', () => {
+  const last = { totalTokens: 10000 }
+  assert.equal(codexTokenCount({ last, total: { totalTokens: 20000 } }, true, 10000), 10000)
+  for (const totalTokens of [10000, 9999, 0]) {
+    assert.equal(codexTokenCount({ last, total: { totalTokens } }, true, 10000), undefined)
+  }
+  assert.equal(codexTokenCount({ last }, true, 10000), 10000)
+  assert.equal(codexTokenCount({ last, total: { totalTokens: '20000' } }, true, 10000), 10000)
+  assert.equal(codexTokenCount({ last, total: { totalTokens: 10000 } }, true), 10000)
+  assert.equal(codexTokenCount({ total: { totalTokens: 10000 } }, false, 10000), 10000)
+  for (const totalTokens of [undefined, 0, -1, 0.5, '10000', Number.MAX_SAFE_INTEGER + 1, NaN, Infinity]) {
+    assert.equal(codexTokenCount({ last: { totalTokens }, total: { totalTokens: 20000 } }, true, 10000), undefined)
+  }
 })
 
 test('旧版普通对话重启后按重放估算和服务用量分别换段，保留原答复和两次追问', async t => {

@@ -426,8 +426,7 @@ test('已核对报告绑定派发时的旧修订，在途更新后不计入新�
   const f = await service(t, (res, _, number) => {
     if (number === 1) return reply(res, { ...progress('done', '安排登记任务', '保存旧要求对应的文件'), tasks: [initial] })
     if (number === 2) return reply(res, { ...progress('working', '保存旧要求并执行工具'), runCommand: slow,
-      edits: [{ path: 'old.txt', beforeSha256: null, text: 'old requirement' },
-        { path: '.gitignore', beforeSha256: null, text: 'tool.pid\n' }] })
+      readFiles: ['old.txt'], listChecks: true, search: { query: 'old requirement', path: 'old.txt' } })
     if (number === 3) { resumedRequest = res; return }
     if (number === 4) { directoryRequest = res; return }
     if (number === 5) { evidenceRequest = res; return }
@@ -438,7 +437,10 @@ test('已核对报告绑定派发时的旧修订，在途更新后不计入新�
         actual: 'old.txt 与 new.txt 内容符合要求，自动验收通过', impact: '两份登记内容均可继续读取', paths: ['old.txt', 'new.txt'] } })
   })
   const verify = "import assert from 'node:assert/strict'\nimport { readFileSync } from 'node:fs'\nassert.equal(readFileSync('old.txt', 'utf8'), 'old requirement')\nassert.equal(readFileSync('new.txt', 'utf8'), 'new requirement')\nconsole.log('current revision passed')\n"
-  const { repo } = orderProject(f.home, verify)
+  const { repo, git } = orderProject(f.home, verify)
+  writeFileSync(join(repo, '.gitignore'), 'tool.pid\n')
+  git('add', '.gitignore')
+  git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'ignore tool marker')
   const goal = await f.run('submit', '暂停核对保留派发时的修订', '--executor', 'code', '--plan', '--quality-review',
     '--project', repo, '--criteria', '保留旧文件并完成新的登记要求', '--test', '["node","verify.mjs"]',
     '--rounds', '1', '--allow-command', JSON.stringify(slow))
@@ -463,8 +465,14 @@ test('已核对报告绑定派发时的旧修订，在途更新后不计入新�
   assert.equal(reconciled.check.id, pending.id)
   assert.equal(reconciled.afterStep, 1)
   assert.equal(reconciled.cycle, 1)
+  assert.deepEqual(reconciled.readRequests, pending.readRequests)
+  assert.deepEqual(resumed.readFiles, ['old.txt'])
+  assert.deepEqual(resumed.pendingSearch, { query: 'old requirement', path: 'old.txt' })
   const { input: current } = await until('恢复后的新修订请求', () => f.requests[2])
   assert.equal(current.plan.task.revision, 1)
+  assert.equal(current.code.contents.find(file => file.path === 'old.txt').text, 'old requirement')
+  assert.ok(current.code.checkHistory.checks.some(check => check.id === pending.id))
+  assert.deepEqual(current.code.search.matches, [{ path: 'old.txt', line: 1, text: 'old requirement' }])
   assert.equal(current.plan.tasks[0].execution.totalChecks, 0)
   assert.deepEqual(current.plan.tasks[0].execution.editedFiles, [])
   reply(resumedRequest, { ...progress('working', '定位旧修订的实际报告'), listChecks: true, readFiles: ['old.txt'] })
@@ -650,5 +658,31 @@ test('文件核对保留最近十六个实际路径与完整总数，无效报�
   assert.equal(actual.totalFiles, 20)
   assert.deepEqual(actual.editedFiles, Array.from({ length: 16 }, (_, index) => 'file-' + (index + 4) + '.txt'))
   assert.deepEqual(actual.checks, [])
+  assert.equal(actual.totalChecks, 0)
+})
+
+test('任务交接按最后一次编辑保留最近文件，早期文件重新修改后进入预览', () => {
+  const task = { id: 'recent', revision: 0, completedStep: 3 }
+  const paths = Array.from({ length: 16 }, (_, index) => 'b' + (index + 1) + '.txt')
+  const step = (number, editedFiles) => ({ number, editedFiles, input: { plan: { task } } })
+  const goal = { checkpoints: [step(1, ['a.txt']), step(2, paths), step(3, ['a.txt'])], errors: [] }
+  const before = structuredClone(goal)
+  const actual = taskExecution(goal, task)
+  assert.equal(actual.totalFiles, 17)
+  assert.deepEqual(actual.editedFiles, [...paths.slice(1), 'a.txt'])
+  assert.deepEqual(goal, before)
+})
+
+test('已核对的再次编辑更新最近文件顺序，完成边界外的记录保留原归属', () => {
+  const task = { id: 'recent', revision: 0, completedStep: 3 }
+  const paths = Array.from({ length: 16 }, (_, index) => 'b' + (index + 1) + '.txt')
+  const step = (number, editedFiles) => ({ number, editedFiles, input: { plan: { task } } })
+  const goal = { checkpoints: [step(1, ['a.txt']), step(2, paths), step(3, [])], errors: [
+    { action: 'reconciled', task, afterStep: 2, editedFiles: ['a.txt'], editStates: [{ path: 'a.txt', applied: true }] },
+    { action: 'reconciled', task, afterStep: 3, editedFiles: ['later.txt'], editStates: [{ path: 'later.txt', applied: true }] }
+  ] }
+  const actual = taskExecution(goal, task)
+  assert.equal(actual.totalFiles, 17)
+  assert.deepEqual(actual.editedFiles, [...paths.slice(1), 'a.txt'])
   assert.equal(actual.totalChecks, 0)
 })

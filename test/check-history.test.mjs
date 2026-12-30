@@ -535,3 +535,93 @@ test('暂停期间缺失的报告在核对时补读，不重启也能将实际�
   assert.deepEqual(f.requests[1].input.lastRealTest, late)
   assert.deepEqual(f.requests[1].input.recentErrors.map(item => item.action), ['reconciled'])
 })
+
+test('重新规划清理已核对的读取与待检索，恢复事件保留原任务和请求', async t => {
+  const { f, store, initial, task, check } = await pendingReportFixture(t)
+  const requests = { readFiles: ['old.txt'], readChecks: [check.id], listChecks: {}, search: 'old artifact' }
+  store.change(initial.id, goal => {
+    goal.inFlight.readRequests = requests
+    goal.plan.needsReplan = true
+  })
+  const resumed = store.control(initial.id, 'resume', '旧工具已退出，已核对原要求，按整体补充重新规划')
+  assert.equal(resumed.plan.stage, 'planning')
+  assert.equal(resumed.plan.cycle, 2)
+  assert.deepEqual(resumed.readFiles, [])
+  for (const field of ['readChecks', 'listChecks', 'pendingSearch', 'search']) assert.equal(resumed[field], undefined)
+  const reconciled = resumed.errors.find(error => error.action === 'reconciled')
+  assert.deepEqual(reconciled.readRequests, requests)
+  assert.deepEqual(reconciled.task, task)
+  assert.equal(reconciled.cycle, 1)
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 10)
+})
+
+test('旧中断记录没有读取快照时沿用已有请求，核对不添加待检索字段', async t => {
+  const { store, initial } = await pendingReportFixture(t)
+  const search = { query: 'check', offset: 0, mode: 'files', matches: [{ path: 'check.mjs' }], skipped: 0, truncated: false }
+  store.change(initial.id, goal => {
+    goal.readFiles = ['check.mjs']
+    goal.readChecks = [initial.lastRealTest.id]
+    goal.listChecks = {}
+    goal.search = search
+  })
+  const resumed = store.control(initial.id, 'resume', '按旧版请求继续核对已有材料')
+  assert.deepEqual(resumed.readFiles, ['check.mjs'])
+  assert.deepEqual(resumed.readChecks, [initial.lastRealTest.id])
+  assert.deepEqual(resumed.listChecks, {})
+  assert.deepEqual(resumed.search, search)
+  assert.equal(resumed.pendingSearch, undefined)
+  assert.ok(resumed.errors.every(error => !error.readRequests))
+})
+
+test('读取快照、待检索和已核对请求使用格式10，普通代码记录沿用原格式', async t => {
+  const { f, submit } = await historyFixture(t)
+  const submitted = await submit('核对读取请求格式')
+  const initial = await f.state(submitted.id, 'review')
+  await f.stop()
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 3)
+  const store = new GoalStore(f.home)
+  store.change(initial.id, goal => { goal.pendingSearch = 'check' })
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 10)
+  assert.equal(new GoalStore(f.home).get(initial.id).pendingSearch, 'check')
+  const requests = { readFiles: ['check.mjs'], readChecks: [] }
+  store.change(initial.id, goal => {
+    delete goal.pendingSearch
+    goal.state = 'paused'
+    goal.inFlight = { id: randomUUID(), sessionId: goal.session.id, answered: true, readRequests: requests }
+  })
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 10)
+  const resumed = store.control(initial.id, 'resume', '已核对中断前的读取请求，继续读取文件')
+  const reconciled = resumed.errors.find(error => error.action === 'reconciled')
+  assert.deepEqual(reconciled.readRequests, requests)
+  assert.deepEqual(reconciled.session, initial.session)
+  assert.equal(reconciled.task, undefined)
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 10)
+})
+
+test('暂停的待检索请求跨后台重启保留，手工继续后读取当前工作树并清理', async t => {
+  const { f, submit } = await historyFixture(t)
+  const submitted = await submit('跨重启保留待检索')
+  const initial = await f.state(submitted.id, 'review')
+  await f.stop()
+  const search = { query: 'real history', path: 'check.mjs' }
+  const store = new GoalStore(f.home)
+  store.change(initial.id, goal => {
+    goal.state = 'paused'
+    goal.pendingSearch = search
+  })
+  await f.run('start')
+  const paused = await f.run('status', initial.id)
+  assert.equal(paused.state, 'paused')
+  assert.deepEqual(paused.pendingSearch, search)
+  assert.equal(f.requests.length, 1)
+  await f.stop()
+  await f.run('start')
+  assert.deepEqual((await f.run('status', initial.id)).pendingSearch, search)
+  await f.run('resume', initial.id)
+  const result = await f.state(initial.id, 'review')
+  assert.equal(f.requests.length, 2)
+  assert.equal(f.requests[1].input.code.search.query, search.query)
+  assert.deepEqual(f.requests[1].input.code.search.matches, [{ path: 'check.mjs', line: 1, text: "console.log('real history check')" }])
+  assert.equal(result.pendingSearch, undefined)
+  assert.equal(result.lastRealTest.passed, true)
+})

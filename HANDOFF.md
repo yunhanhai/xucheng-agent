@@ -4,6 +4,9 @@
 
 ## 当前已完成
 
+- **0.3.9 操作中断后接续读取与检索。** 文件预检和命令授权通过后保存本轮读取请求，暂停重启并核对后接续文件、历史报告、报告目录和搜索。检索在下一次模型请求前读取当前工作树，结果保存与清理请求同事务完成，失败沿现有重试预算处理。核对详情展示已保留请求，角色切换清理上一角色材料。
+- Chat空字符串、纯空白及缺少正文按未取得答复处理。原生续接核对累计用量基线，旧用量重复发布进入本地估算，估算保留当前段已确认的客户端开销。任务文件记录按最后一次编辑排序，最近修改的早期文件进入最近16条预览。新可选持久字段沿用格式10。
+
 - **0.3.8 中断确认计轮与编辑交接。** 原生轮次成功且有非空终答时立即保存回执、已计标记与用量，网关收尾期间暂停或重启保留已收到的答复。空输出、纯空白与仅进度消息沿重试路径处理。正常完成与失败处理跳过已计的答复。补充要求与修订任务保留原生来源及独立会话计数快照。
 - 写文件前保存各项修改前后摘要，逐文件成功后持久记录结果。核对时用受保护的同步有界读取确认实际文件状态，已完成记录保留历史依据，摘要补认限于首个未回执项。确认的文件编辑进入原任务执行记录与新段交接。暂停时阻止后续批写，停止后台待已有任务结束后释放单写者管道。新增信息复用格式 10。
 
@@ -96,6 +99,40 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.9 操作中断后接续读取与检索（2026-12-30）
+
+从 main 的 `53979c5` 接续。修改前读取了README、HANDOFF及项目约定，工作树干净。所有可控脚本、案例和输出留在D盘项目工作区，测试与构建先加载项目环境。
+
+**正常入口复现与修复**
+
+- 同一编程答复请求文件、历史报告、报告目录、检索和工具命令，长命令暂停、停止后台、重启、`resume --checked` 后，下轮四类材料全部缺失。工具实际只产生一份取消报告，已计2轮。现在预检与授权成功后保存 `inFlight.readRequests`，核对后接续读取，检索保留为 `pendingSearch` 并在下次模型请求前执行。请求与实际结果分开保存，成功／失败的保存及请求清理同事务完成，角色切换与重新规划清请求。[修改前读取遗漏](artifacts/audit-039-pending.json) · [修改后CLI](artifacts/audit-039-pending-after.json)
+- 长任务先写a，再写16个其他文件，最后重改a时，旧版最近16路径仍排除a。路径改为按最后出现顺序去重，保留17个不同路径总数，最近16为b2至b16和a。[修改前路径](artifacts/audit-039-file-order.json) · [修改后CLI](artifacts/audit-039-file-order-after.json)
+- Chat的stop加空字符串、纯空白或缺少正文被多计1轮，上限1时重试提前换段。现在按实际非空正文判断答复，非空格式错误保持计轮。[修改前Chat](artifacts/audit-039-chat.json) · [修改后Chat](artifacts/audit-039-chat-after.json)
+- 官方Codex0.180.0在续接时，缺少本轮usage会在当前turnId下再次发布上一轮last值，累计total未增长。现读取匹配前一回执的累计基线，当前累计未增长时采用估算，保留仅last、无可证基线和新线程总量的既有接口。缺失用量时估算保留当前段客户端开销，新的有效用量重新校准。[修改前原生](artifacts/audit-039-native.json) · [修改后原生](artifacts/audit-039-native-after.json)
+
+**专项验收**
+
+- 恢复读取10／10通过，覆盖文件／报告／目录／检索的同轮工具暂停重启、用户更改文件、逐项读取失败、搜索失败预算、无工具读取、授权／预检拒绝、任务修订、重新规划、旧字段、格式及pendingSearch两次重启。原命令没有重放。首次测试有片段末尾换行断言与非法search加edits夹具，修正后完整专项通过。[恢复专项](artifacts/audit-039-read-requests-final.log)
+- 用量与计轮9／9通过，含新增Chat4目标、Codex连续5轮的相同有效量／缺失／零量、原用量双参接口、线程重建、暂停与停机既有回归。两个详细CLI after分别保留4目标8请求和4轮4请求，全部后台及app-server退出，供应商请求0。[原生专项](artifacts/audit-039-native-after.log)
+- 最近文件与完成边界2／2通过，重新编辑及已核对再次编辑均更新最近路径，原数据不变。[文件顺序专项](artifacts/reads-039-file-order.log)
+- 本轮原Magpie及D盘副本仍为0.1.7900，供应商／地址／指定完整ID和Responses元数据相同，原GUI运行，副本停止。旧038报告逐字节保留，本轮模型请求0。最近真实编码仍为HTTP404／model_not_found、0答复，本轮以本机固定模型和真实CLI／Git／Node／官方Codex验证恢复能力。[真实线路预检](artifacts/provider-039-precheck.json)
+
+**完整入口与交付验收**
+
+- `npm.cmd test` **186／186通过，0跳过**。源码与Windows完整Electron桌面各56次模拟请求通过，新增保留读取请求的活动及核对详情、报告入口、刷新／重开与390px均通过。[全量](artifacts/reads-039-full.log) · [源码桌面](artifacts/reads-039-desktop-dev.log) · [Windows桌面](artifacts/reads-039-desktop-win.log)
+- `node scratch/reads-case.mjs` 只读核对两个源码after现场，保留24答复／22检查点／23段、5报告，原状态review、轮上限2／1，未新增finish。传入0.3.9解压包实际执行两个Win目标，统一每段2轮，24模拟答复／22检查点／15段、7份真实报告，均完成finish、独立Node验算及原项目干净检查。读取目标 `cdc40aa0-a81e-4335-8d75-d94c1b63a0a8` 为3答复／2检查点／2段／4报告，核对后新段送达全部请求材料。两任务17文件目标 `34369505-e150-46e0-bb40-071743d3fcfe` 为21答复／20检查点／13段／3报告，最近16包含最后重改的a，全部17文件验算通过。后台已停止，原现场与所有报告保留。[源码场景](artifacts/reads-case-dev.json) · [Win双场景](artifacts/reads-case-win.json)
+- `node scratch/reads-metering.mjs` 无参只读导出既有源码4Chat目标／8请求及原生文本4轮证据，新增请求0。传入解压包，4Chat目标／8请求通过空答复计轮对照，Native直接编码目标 `a4463c6d-d827-457f-af1f-181e0a1327df` 完成5请求／5答复／5检查点／1段／1线程。前两轮10000token实测，缺失和0量估算为10749与11647，保留overhead7674，最后1200实测校准为0。第二轮局部修复并调用Node工具，第四轮预设验收、第五轮自动验收、finish复验，共4报告全部退出0，结果0／199／597。两个后台、5app-server退出，测试网关签发／清理5／5，真实供应商请求0。源码五轮有效同量另由公开专项验证。[源码计量证据](artifacts/reads-metering-dev.json) · [Win计量编码](artifacts/reads-metering-win.json)
+- 正式包GoalStore／plan／报告接口只读加载22目录、40目标、24任务，实际格式2、3、5、6、7、8、9、10，旧134文件基线完整保留。22存档、128运行报告、12参考及6原生证据共168文件逐字节一致，目录清单相同。103报告归属、48输入归属、2读取快照、9轮原生计量及最近文件顺序核对通过。源码旧review／round1／未finish如实读取。初次报告分类把重复引用存档计入证据，已修正统计，字节核验通过。[历史兼容](artifacts/reads-039-legacy.json)
+- `npm.cmd run dist:win` 生成0.3.9便携目录、WindowsZIP、源码ZIP及SHA，解压副本2,057文件与正式包逐项SHA一致。初步包校验核对52产品源码／说明与79源码包条目。最终HANDOFF和依赖说明用 `& .\artifacts\verify-0.3.9.ps1 -SyncDocs` 同步并重算SHA，Windows为未签名预览包。[构建](artifacts/reads-039-build.log) · [解压对照](artifacts/reads-039-copy.json) · [初步包校验](artifacts/reads-039-release-before.json)
+
+- 比较解压副本与正式包全部2,057文件，并核对330进程、498脚本及12项目／32注册工作树后，标记 `scratch/portable-check-0.3.9_可删除+2026-12-30`。副本相关进程、有效执行引用、差异、链接及.git均为0，18份新旧proof哈希稳定，所有案例、Node输出、源工程和原工作树保留。[清理预览](artifacts/reads-039-cleanup-preview.json) · [标记结果](artifacts/reads-039-cleanup.json)
+
+- `node scratch/reads-view.mjs` 使用正式0.3.9包回看两个读取／文件目标和一个原生计量目标，共2数据目录、3场景、6截图。读取恢复的2检查点／2段／4报告、17文件的20检查点／13段／3报告及原生5检查点／1段／4报告逐条匹配正文、内联和详情。最近16为b2至b16和a，总数17；三个目标Node独立复验通过。原生界面与投影显示10000／10000实测、10749／11647估算、1200实测，开销保留后重新校准。390px重开、展开详情及关窗后后台重连通过，两个存档、11报告与工作树逐字节一致，Chat4目标目录额外只读核对，新增模型请求0。原生回看通过临时chat空密钥读取已完成存档，原Magpie配置保留；读取两个场景的整体存档摘要因新增第二目标而改变，按最终整档与逐目标事实核对。自己的后台和全部窗口退出。[持久回看](artifacts/reads-039-view.json) · [读取恢复](artifacts/reads-views/reads-recovery.png) · [17文件](artifacts/reads-views/files17-recent.png) · [原生计量](artifacts/reads-views/native-metering.png)
+- `& .\scratch\check-reads-start.ps1` 实际打开正式包 `artifacts/Open-Reads-0.3.9.cmd`，确认两目标、24模拟答复／22检查点／15段和7报告。关窗后同一后台重连，存档及报告字节一致，本次后台退出。[启动器](artifacts/Open-Reads-0.3.9.cmd) · [启动验收](artifacts/reads-039-launch.json)
+- 最终 `& .\artifacts\verify-0.3.9.ps1 -SyncDocs` 同步HANDOFF与依赖版本到正式包及两个ZIP，核对2,057便携文件、52产品源码／说明、79源码包条目与SHA-256。GitHub和Gitee公开main同步本轮提交，匿名读取核对两边与当前提交一致。[最终发行验收](artifacts/reads-039-release.json) · [公开同步记录](artifacts/public-release-0.3.9.json)
+
+旧真实线路、源码after现场和全部旧包／报告继续保留。本轮供应商元数据未出现可用性变化，模型请求0，最近真实代码失败仍以0.3.8指定完整ID的model_not_found记录为依据。
 
 ### 0.3.8 中断确认后的计轮与文件交接（2026-12-30）
 
@@ -938,6 +975,8 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 项目环境脚本将临时目录、npm 缓存和默认数据目录分别指向 `scratch\tmp`、`scratch\npm-cache` 和 `data\`。M1 的进程与磁盘测试使用两步演示执行器，M2 的模拟服务覆盖跨会话与限流，M3 已运行真实代码验收命令。线上模型质量、机器并发能力和与 Hermes 的同条件对比仍待后续验证。
 
 ## 下一步可直接执行
+
+0.3.9接手时核对Git状态、版本、两个公开仓库main与本节实际验收。先加载项目环境。`node scratch/reads-case.mjs` 和 `node scratch/reads-metering.mjs` 只读核对已保存源码案例，附加正式 `artifacts/Xucheng-Agent-0.3.9-win-x64` 可分别重做工具中断读取／17文件与Chat空答复／原生计量的包版演练。`node scratch/reads-view.mjs` 从正式包回看当前持久记录，`artifacts/Open-Reads-0.3.9.cmd` 打开已完成读取和文件演练。`& .\artifacts\verify-0.3.9.ps1` 复查包内容与SHA。真实线路仍限 `xingchiapi/gpt-6.3-astra`，原Magpie0.1.7900／指定供应商元数据与0.3.8相同，最近真实编码目标 `29f2dc0b-9d7c-44be-9799-bfafce2a63b4` 的model_not_found阻塞待新可用性证据后接续。
 
 0.3.8 接手时核对当前 Git 状态、版本、公开仓库 main 与本节实际验收。先加载项目环境。`node scratch/confirmation-files.mjs` 读取源码已保存的文件核对案例，附加 `artifacts/Xucheng-Agent-0.3.8-win-x64` 可重做包版；`node scratch/confirmation-native.mjs 'artifacts/Xucheng-Agent-0.3.8-win-x64'` 重做官方 Codex 加本机固定响应的10场景。两脚本生成新的隔离案例，原记录继续保留。`node scratch/confirmation-view.mjs` 使用正式包回看当前文件与原生计轮案例，`artifacts/Open-Confirmation-0.3.8.cmd` 打开已完成的文件核对案例。`& .\artifacts\verify-0.3.8.ps1` 可复查最终源码、便携文件和SHA。真实编码目标 `29f2dc0b-9d7c-44be-9799-bfafce2a63b4` 使用指定完整ID，在新版Magpie0.1.7900上仍受供应商model_not_found阻塞。指定路由可用后可通过正常代码入口继续已有目标，核对请求、原生轮次、工具报告、自动交接与独立验算。
 

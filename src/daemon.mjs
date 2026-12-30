@@ -56,8 +56,32 @@ async function modelTurn(id, signal) {
         checkCandidate(saved, view.hash)
         changes = await qualityEvidence(saved, view, signal)
       }
+      let search = saved.search
+      if (saved.pendingSearch != null) {
+        signal.throwIfAborted()
+        if (saved.session.id !== store.get(id).session.id) return
+        try {
+          search = await searchCode(saved.workspace, saved.pendingSearch, signal)
+        } catch (error) {
+          signal.throwIfAborted()
+          if (saved.session.id === store.get(id).session.id &&
+              isDeepStrictEqual(saved.pendingSearch, store.get(id).pendingSearch)) store.change(id, goal => {
+            delete goal.pendingSearch
+            delete goal.search
+            failTurn(goal, Object.assign(error, { code: 'INVALID_PROGRESS' }))
+          })
+          return
+        }
+        signal.throwIfAborted()
+        if (saved.session.id !== store.get(id).session.id ||
+            !isDeepStrictEqual(saved.pendingSearch, store.get(id).pendingSearch)) return
+        store.change(id, goal => {
+          goal.search = search
+          delete goal.pendingSearch
+        })
+      }
       code = await codeContext(saved, { tolerateReadErrors: true })
-      if (saved.search) code.search = saved.search
+      if (search) code.search = search
       if (saved.lastRealTest?.workspaceHash) code.lastTestMatches = view.hash === saved.lastRealTest.workspaceHash
       if (saved.lastCommand?.workspaceHash) code.lastCommandMatches = view.hash === saved.lastCommand.workspaceHash
     }
@@ -85,7 +109,8 @@ async function modelTurn(id, signal) {
   let progress, actions, usage, tasks, native, command, verdict
   const responseUsage = (raw, count) => {
     const estimate = active.inFlight.inputTokens + estimateTokens([{ content: raw }])
-    return { tokens: count ?? estimate, estimated: !count, overhead: Math.max(0, (count || 0) - estimate) }
+    const overhead = count == null ? active.session.overhead || 0 : Math.max(0, count - estimate)
+    return { tokens: count ?? estimate + overhead, estimated: count == null, overhead }
   }
   try {
     const request = connection.transport === 'magpie' ? magpieCompletion : chatCompletion
@@ -181,6 +206,13 @@ async function modelTurn(id, signal) {
   const run = { reads: actions.reads, readChecks: actions.checks || [], listChecks: actions.listChecks }
   try {
     if (command) authorizedCommand(store.get(id), command)
+    if (actions.reads.length || actions.checks?.length || actions.listChecks || actions.search != null) {
+      store.change(id, goal => {
+        goal.inFlight.readRequests = { readFiles: actions.reads, readChecks: actions.checks || [],
+          ...(actions.listChecks && { listChecks: actions.listChecks }),
+          ...(actions.search != null && { search: actions.search }) }
+      })
+    }
     if (prepared.edits.length) {
       store.change(id, goal => {
         goal.inFlight.phase = 'editing'

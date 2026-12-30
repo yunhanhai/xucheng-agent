@@ -30,6 +30,7 @@ if (import.meta.url.endsWith('?gateway')) {
 } else {
   test('Codex 同段复用原生线程，换段使用新线程，缺失或错位时只重建已确认的历史', nativeThreads)
   const skip = !module.registerHooks ? '需要支持 registerHooks 的 Node.js' : !codexBin && '需要安装 Windows Codex CLI'
+  test('Codex 原生续接区分相同有效用量与缺失旧量，零用量估算保留开销并持续计轮', { skip }, nativeUsage)
   test('原生空答复、仅进度消息或断流仅计请求，非空格式错误计一轮并自动换段', { skip }, countReplies)
   test('已收到原生终答，网关清理中暂停重启，核对保留回执并在新段编码验收', { skip }, pauseAfterReply)
   test('网关清理中补充要求和修订子任务，保留原生回执与原任务，丢弃过期操作', { skip }, supersedeReply)
@@ -37,7 +38,8 @@ if (import.meta.url.endsWith('?gateway')) {
   test('停止后台期间持有管道直到网关清理结束，重启后核对原生回执并继续', { skip }, stopDuringCleanup)
 }
 
-function stream(res, id, { text, phase = 'final_answer', disconnect }) {
+function stream(res, id, { text, phase = 'final_answer', disconnect,
+  usage = { input_tokens: 600, output_tokens: 100, total_tokens: 700 } }) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
   function event(type, data) {
     res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n')
@@ -52,8 +54,7 @@ function stream(res, id, { text, phase = 'final_answer', disconnect }) {
     event('response.output_item.done', { output_index: 0, item })
     output.push(item)
   }
-  if (!disconnect) event('response.completed', { response: { id, status: 'completed', output,
-    usage: { input_tokens: 600, output_tokens: 100, total_tokens: 700 } } })
+  if (!disconnect) event('response.completed', { response: { id, status: 'completed', output, ...(usage && { usage }) } })
   res.end()
 }
 
@@ -126,6 +127,39 @@ async function nativeThreads(t) {
   assert.doesNotMatch(JSON.stringify(calls[2]), /第 2 笔/)
   assert.match(JSON.stringify(calls[4]), /第 4 笔/)
   assert.match(JSON.stringify(calls[5]), /第 5 笔/)
+}
+
+async function nativeUsage(t) {
+  const usage = total_tokens => ({ input_tokens: Math.max(0, total_tokens - 100),
+    output_tokens: total_tokens ? 100 : 0, total_tokens })
+  const replies = [10000, 10000, null, 0, 1200].map((count, index) => ({
+    text: JSON.stringify(index === 4 ? delivered : {
+      status: 'working', summary: '已核对计量 ' + (index + 1), next: '继续核对下一项'
+    }),
+    usage: count === null ? null : usage(count)
+  }))
+  const f = await nativeFixture(t, replies)
+  const created = await f.run('submit', '核对原生用量', '--criteria', '返回合计', '--executor', 'model',
+    '--rounds', '100', '--context-tokens', '16000', '--retries', '0')
+  const goal = await f.waitForSteps(created.id, 5)
+  assert.equal(goal.state, 'completed')
+  assert.deepEqual([goal.session.number, goal.session.requests, goal.session.turns], [1, 5, 5])
+  assert.deepEqual(goal.errors, [])
+  assert.equal(new Set(f.requests).size, 1)
+  const steps = goal.checkpoints
+  assert.deepEqual(steps.map(step => step.native.mode), ['started', 'resumed', 'resumed', 'resumed', 'resumed'])
+  assert.equal(new Set(steps.map(step => step.native.turnId)).size, 5)
+  assert.deepEqual(steps.map(step => step.usage.estimated), [false, false, true, true, false])
+  assert.equal(steps[0].usage.tokens, 10000)
+  assert.equal(steps[1].usage.tokens, 10000)
+  const overhead = steps[1].usage.overhead
+  assert.ok(overhead > 0)
+  assert.equal(steps[2].usage.overhead, overhead)
+  assert.equal(steps[3].usage.overhead, overhead)
+  assert.ok(steps[2].usage.tokens > steps[1].usage.tokens)
+  assert.ok(steps[3].usage.tokens > steps[2].usage.tokens)
+  assert.equal(steps[4].usage.tokens, 1200)
+  assert.ok(steps[4].usage.overhead >= 0)
 }
 
 // Only the Magpie adapter's execFile import is stubbed. Keep its normal dispatch and cleanup paths.

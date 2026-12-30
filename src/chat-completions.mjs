@@ -73,12 +73,14 @@ export async function chatCompletion(connection, messages, signal, onUsage, { on
     })
   }
   const choice = data?.choices?.[0]
-  if (choice?.finish_reason !== 'stop' || typeof choice.message?.content !== 'string') {
+  const content = choice?.message?.content
+  const answered = typeof content === 'string' && Boolean(content.trim())
+  if (choice?.finish_reason !== 'stop' || !answered) {
     throw Object.assign(new Error('模型响应不完整或缺少可读取的文本。'), {
-      code: 'INVALID_PROGRESS', answered: Boolean(choice?.message)
+      code: 'INVALID_PROGRESS', answered
     })
   }
   const tokens = data.usage?.total_tokens
   if (Number.isSafeInteger(tokens) && tokens > 0) onUsage?.(tokens)
-  return choice.message.content
+  return content
 }

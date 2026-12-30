@@ -2200,7 +2200,9 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     const confirmedView = { ...afterFinish, id: 'confirmed-native-files-view', title: '核对已确认的原生答复与文件阶段',
       state: 'paused', checkpoints: [], notes: [], errors: [], plan: undefined, quality: undefined,
       lastRealTest: null, lastCommand: null, session: confirmedSession,
-      inFlight: { id: 'confirmed-native-attempt', sessionId: confirmedSession.id, answered: true, native: nativeReceipt } }
+      inFlight: { id: 'confirmed-native-attempt', sessionId: confirmedSession.id, answered: true, native: nativeReceipt,
+        readRequests: { readFiles: [{ path: 'note.txt', startLine: 1, endLine: 2 }],
+          readChecks: ['retained-check-request'], listChecks: {}, search: { query: 'audit', path: 'note.txt' } } } }
     projects.push(confirmedView)
     await click('refresh')
     await until('原生确认视图可查看', () => evaluate(`!!document.querySelector('.goal-link[data-id="${confirmedView.id}"]')`))
@@ -2209,6 +2211,7 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     assert.equal(await evaluate("document.querySelector('.attention h2').textContent"), '模型答复已确认，待核对本轮操作')
     let confirmedText = await evaluate("document.querySelector('.activity').textContent")
     for (const text of ['本段已计 1 轮', nativeReceipt.threadId, nativeReceipt.turnId]) assert.ok(confirmedText.includes(text))
+    for (const text of ['已保留读取请求', 'note.txt', 'retained-check-request', 'listChecks', 'audit']) assert.ok(confirmedText.includes(text))
     assert.equal(await evaluate("document.querySelectorAll('.assistant-message').length"), 0)
     confirmedView.state = 'running'
     await click('refresh')
@@ -2237,6 +2240,8 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
       sessionId: reconciledSession.id, session: reconciledSession,
       native: { ...nativeReceipt, threadId: 'reconciled-native-thread', turnId: 'reconciled-native-turn' },
       attemptId: 'reconciled-native-attempt', message: '已核对文件阶段。', attemptedFiles: ['confirmed-write.txt', 'before.txt', 'changed.txt', 'unavailable.txt'],
+      readRequests: { readFiles: ['note.txt'], readChecks: ['retained-check-request'], listChecks: {},
+        search: { query: 'audit', path: 'note.txt' } },
       editedFiles: ['confirmed-write.txt'], editStates: [
         { path: 'confirmed-write.txt', state: 'after', written: true, applied: true },
         { path: 'before.txt', state: 'before', written: false, applied: false },
@@ -2252,6 +2257,7 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     const fileText = await evaluate(`document.querySelector('[data-detail="reconciled-1"]').textContent`)
     for (const text of ['confirmed-write.txt · 核对确认写入', 'before.txt · 当前与写前内容一致',
       'changed.txt · 当前内容已有变化', 'unavailable.txt · 当前文件无法核对', 'reconciled-native-thread', 'reconciled-native-turn']) assert.ok(fileText.includes(text))
+    for (const text of ['已保留读取请求', 'note.txt', 'retained-check-request', 'listChecks', 'audit']) assert.ok(fileText.includes(text))
     const legacyText = await evaluate(`document.querySelector('[data-detail="reconciled-2"]').textContent`)
     assert.ok(legacyText.includes('尝试编辑（结果需核对）') && legacyText.includes('legacy-attempt.txt'))
     assert.ok(!legacyText.includes('核对确认写入'))

@@ -51,7 +51,8 @@ export function taskExecution(goal, task) {
   // A checked operation precedes the next committed model checkpoint.
   records.sort((a, b) => a.afterStep - b.afterStep || Number(Boolean(b.reconciled)) - Number(Boolean(a.reconciled)) ||
     (a.at || '').localeCompare(b.at || ''))
-  const files = [...new Set(records.flatMap(record => record.editedFiles || []))]
+  const editedPaths = records.flatMap(record => record.editedFiles || [])
+  const files = [...new Set(editedPaths.toReversed())].toReversed()
   const checks = new Map()
   for (const record of records) {
     const { check } = record

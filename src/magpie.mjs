@@ -77,9 +77,13 @@ export function codexError(error, key) {
 }
 
 // A native thread can contain many turns. Only the latest usage describes its active context.
-export function codexTokenCount(usage, resumed = false) {
+export function codexTokenCount(usage, resumed = false, previousTotal) {
+  const total = usage?.total?.totalTokens
+  // A resumed turn without provider usage republishes the prior last count under the new turn ID.
+  if (resumed && Number.isSafeInteger(previousTotal) && previousTotal >= 0 &&
+      Number.isSafeInteger(total) && total >= 0 && total <= previousTotal) return
   const counts = [usage?.last?.totalTokens]
-  if (!resumed) counts.push(usage?.total?.totalTokens)
+  if (!resumed) counts.push(total)
   return counts.find(value => Number.isSafeInteger(value) && value > 0)
 }
 
@@ -110,7 +114,7 @@ export async function codexTurn({ baseUrl, name }, key, messages, signal, onUsag
     developerInstructions: messages[0].content +
       '通过约定的 JSON 字段调用续程后台提供的能力。仅依据最新输入和已确认的执行结果作答。只输出单个 JSON 对象，不要代码围栏。' }
   const start = () => send('thread/start', { ...settings, ephemeral: false }, 2)
-  let answer = '', threadId, turnId, mode, tokens, rebuildReason
+  let answer = '', threadId, turnId, mode, tokens, previousTotal, rebuildReason
   try {
     send('initialize', { clientInfo: { name: '{{PATIENT_NAME_dwg35gc2}}', title: '续程 Agent', version: appInfo.version } }, 1)
     for await (const line of lines) {
@@ -126,6 +130,11 @@ export async function codexTurn({ baseUrl, name }, key, messages, signal, onUsag
       }
       if (error) throw codexError(error, key)
       if (id != null && method) throw new Error('Codex 请求了额外操作，请核对本轮进度。')
+      if (method === 'thread/tokenUsage/updated' && previous?.turnId &&
+          params?.threadId === previous.threadId && (params.turnId ?? params.turn?.id) === previous.turnId) {
+        const total = params.tokenUsage?.total?.totalTokens
+        if (Number.isSafeInteger(total) && total >= 0) previousTotal ??= total
+      }
       if (id === 1) {
         send('initialized', {})
         if (previous?.threadId && previous.turnId) send('thread/resume', { ...settings, threadId: previous.threadId }, 4)
@@ -154,7 +163,7 @@ export async function codexTurn({ baseUrl, name }, key, messages, signal, onUsag
       } else if (!turnId || params?.threadId !== threadId || (params.turnId ?? params.turn?.id) !== turnId) {
         continue
       } else if (method === 'thread/tokenUsage/updated') {
-        tokens = codexTokenCount(params.tokenUsage, mode === 'resumed') ?? tokens
+        tokens = codexTokenCount(params.tokenUsage, mode === 'resumed', previousTotal) ?? tokens
       } else if (method === 'item/completed' && params.item.type === 'agentMessage' && params.item.phase !== 'commentary') {
         answer = params.item.text
       } else if (method === 'turn/completed') {

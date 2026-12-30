@@ -306,6 +306,46 @@ test('限流等待和暂停时追问都沿用原截止时间与剩余重试次�
   assert.equal(blocked.failures, 2)
 })
 
+test('Chat 空白和缺少正文只计请求，非空错误格式仍计轮并交接', async t => {
+  const cases = [
+    { title: '空终答', content: '' },
+    { title: '空白终答', content: ' \n ' },
+    { title: '缺少正文' },
+    { title: '非空错误格式', content: '非 JSON 的终答', turns: 1 }
+  ]
+  const f = await service(t, (res, { input }, n) => {
+    if (n % 2 === 0) return reply(res, progress('done', '收到有效答复', '可交付文本'))
+    const item = cases.find(value => value.title === input.title)
+    assert.ok(item)
+    res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: item.content } }],
+      usage: { total_tokens: 700 } }))
+  })
+  for (const { title, turns = 0 } of cases) {
+    const created = await f.submit(title, '--rounds', '1', '--retries', '1')
+    const goal = await f.state(created.id, 'completed')
+    assert.equal(goal.checkpoints.length, 1, title)
+    assert.equal(goal.errors.length, 1, title)
+    const [error] = goal.errors
+    assert.equal(error.code, 'INVALID_PROGRESS', title)
+    assert.equal(error.session.requests, 1, title)
+    assert.equal(error.session.turns, turns, title)
+    const [step] = goal.checkpoints
+    assert.equal(step.input.guard.round, 1, title)
+    assert.equal(goal.session.turns, 1, title)
+    if (turns) {
+      assert.equal(step.input.session.number, 2, title)
+      assert.equal(step.input.handoff.id, created.session.id, title)
+      assert.equal(step.input.handoff.turns, 1, title)
+      assert.equal(goal.session.requests, 1, title)
+    } else {
+      assert.equal(goal.session.id, created.session.id, title)
+      assert.equal(step.input.handoff, undefined, title)
+      assert.equal(goal.session.requests, 2, title)
+    }
+  }
+  assert.equal(f.requests.length, 8)
+})
+
 test('按轮数与服务要求分别换会话，读取真实 Git 差异、用户补充与既有进度', async t => {
   let repo, requireNewSession
   const f = await service(t, (res, call, n) => {

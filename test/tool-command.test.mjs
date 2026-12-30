@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { verifyCode } from '../src/acceptance.mjs'
@@ -158,7 +158,8 @@ test('工具命令拒绝追加参数、同时验收和规划期间执行，均�
     '规划阶段': { runCommand: build }
   }
   const f = await project(t, (res, { input }) => {
-    reply(res, { ...progress('working', '请求命令'), ...cases[input.title] })
+    reply(res, { ...progress('working', '请求命令'), ...cases[input.title], readFiles: ['check.mjs'],
+      listChecks: true, search: 'check' })
   }, { 'build.mjs': markerScript })
   await assert.rejects(f.submit('重复命令', '--allow-command', JSON.stringify(build)), { code: 1, stderr: /重复/ })
   await assert.rejects(f.submit('命令格式', '--allow-command', '[1]'), { code: 1, stderr: /字符串数组/ })
@@ -167,6 +168,9 @@ test('工具命令拒绝追加参数、同时验收和规划期间执行，均�
     const goal = await f.submit(title, '--retries', '0', ...(title === '规划阶段' ? ['--plan'] : []))
     const blocked = await f.state(goal.id, 'blocked')
     assert.equal(blocked.errors.at(-1).code, 'INVALID_PROGRESS', title)
+    assert.deepEqual(blocked.readFiles, [])
+    assert.equal(blocked.pendingSearch, undefined)
+    assert.ok(blocked.errors.every(error => !error.readRequests))
     assert.equal(existsSync(join(goal.workspace, 'started')), false, title)
     assert.deepEqual((await f.run('checks', goal.id)).checks, [], title)
   }
@@ -204,14 +208,24 @@ test('模型请求在途时替换授权，旧响应不能执行已撤销命令�
   assert.deepEqual((await f.run('checks', goal.id)).checks.map(item => item.purpose), ['model', 'tool'])
 })
 
-test('暂停工具会终止子进程，重启核对后保留上次验收和取消报告，沿用工作树完成', async t => {
+test('暂停工具后重启核对接续同轮读取、报告目录和检索，保留取消报告且不重放命令', async t => {
+  const readFiles = [{ path: 'source.txt', startLine: 1, endLine: 1 }]
+  const search = { query: 'shipping', path: 'source.txt' }
   const f = await project(t, (res, { input }, n) => {
     if (n === 1) return reply(res, { ...progress('working', '先验收'), runTest: true })
-    if (n === 2) return reply(res, { ...progress('working', '运行长命令'), runCommand: build })
+    if (n === 2) return reply(res, { ...progress('working', '读取材料并运行长命令'), runCommand: build,
+      readFiles, readChecks: [input.lastRealTest.id], listChecks: true, search })
     assert.equal(n, 3)
     assert.equal(input.lastCommand.reason, 'cancelled')
+    assert.equal(input.code.contents[0].path, 'source.txt')
+    assert.equal(input.code.contents[0].text, 'updated shipping fee\n')
+    assert.equal(input.code.checks[0].id, input.lastRealTest.id)
+    assert.match(input.code.checks[0].output, /acceptance passed/)
+    assert.ok(input.code.checkHistory.checks.some(check => check.id === input.lastCommand.id))
+    assert.deepEqual(input.code.search.matches, [{ path: 'source.txt', line: 1, text: 'updated shipping fee' }])
     reply(res, progress('done', '已核对中断', '重新交付'))
   }, {
+    'source.txt': 'old shipping fee\n',
     'build.mjs': "import { writeFileSync } from 'node:fs'\nwriteFileSync('child.pid', String(process.pid))\nsetInterval(() => {}, 1000)\n",
     '.gitignore': 'child.pid\n'
   })
@@ -220,10 +234,13 @@ test('暂停工具会终止子进程，重启核对后保留上次验收和取�
   const pid = await until('工具命令启动', () => existsSync(pidFile) && Number(readFileSync(pidFile, 'utf8')))
   const pending = f.onDisk(goal.id)
   assert.equal(pending.lastRealTest.passed, true)
+  assert.deepEqual(pending.inFlight.readRequests, { readFiles, readChecks: [pending.lastRealTest.id], listChecks: {}, search })
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 10)
   await f.run('pause', goal.id)
   await waitForExit(pid)
   await waitForExit(pending.inFlight.workerPid)
   await until('取消报告已保存', () => f.onDisk(goal.id).lastCommand?.reason === 'cancelled')
+  writeFileSync(join(goal.workspace, 'source.txt'), 'updated shipping fee\n')
   await f.stop()
   await f.run('start')
   const paused = await f.run('status', goal.id)
@@ -231,7 +248,14 @@ test('暂停工具会终止子进程，重启核对后保留上次验收和取�
   assert.equal(paused.lastCommand.id, pending.inFlight.id)
   assert.equal(paused.lastCommand.purpose, 'tool')
   await assert.rejects(f.run('resume', goal.id), { code: 1, stderr: /核对/ })
-  await f.run('resume', goal.id, '--checked', '工具已退出，确认工作树可继续')
+  const resumed = await f.run('resume', goal.id, '--checked', '工具已退出，确认工作树可继续')
+  assert.deepEqual(resumed.readFiles, readFiles)
+  assert.deepEqual(resumed.readChecks, [pending.lastRealTest.id])
+  assert.deepEqual(resumed.listChecks, {})
+  assert.deepEqual(resumed.pendingSearch, search)
+  const reconciled = resumed.errors.find(error => error.action === 'reconciled')
+  assert.deepEqual(reconciled.readRequests, pending.inFlight.readRequests)
+  assert.deepEqual(reconciled.session, pending.session)
   const review = await f.state(goal.id, 'review')
   assert.equal(review.workspace, goal.workspace)
   assert.equal(f.requests[2].input.handoff.turns, 2)
@@ -243,4 +267,82 @@ test('暂停工具会终止子进程，重启核对后保留上次验收和取�
   const { checks } = await f.run('checks', goal.id)
   assert.deepEqual(checks.map(item => item.purpose), ['model', 'tool', 'model'])
   assert.equal(checks[1].reason, 'cancelled')
+  assert.equal(review.pendingSearch, undefined)
+})
+
+test('恢复检索失败清理请求并沿重试预算交付错误，文件读取失败保留实际原因', async t => {
+  const missingCheck = randomUUID()
+  const f = await project(t, (res, { input }, n) => {
+    if (n === 1) return reply(res, { ...progress('working', '先验收'), runTest: true })
+    if (n === 2) return reply(res, { ...progress('working', '请求材料并运行长命令'), runCommand: build,
+      readFiles: ['source.txt'], readChecks: [missingCheck], listChecks: { before: missingCheck },
+      search: { query: 'shipping', path: 'ignored' } })
+    assert.equal(n, 3)
+    assert.equal(input.recentErrors.at(-1).code, 'INVALID_PROGRESS')
+    assert.match(input.recentErrors.at(-1).message, /链接/)
+    assert.equal(input.code.search, undefined)
+    assert.match(input.code.contents[0].error, /128 KiB|按行/)
+    assert.equal(input.code.checks[0].id, missingCheck)
+    assert.match(input.code.checks[0].error, /不存在/)
+    assert.match(input.code.checkHistory.error, /游标不存在/)
+    reply(res, progress('blocked', '需要重新按行读取', '按错误提示核对当前文件和检索范围'))
+  }, {
+    'source.txt': 'shipping fee\n',
+    'build.mjs': "import { writeFileSync } from 'node:fs'\nwriteFileSync('child.pid', String(process.pid))\nsetInterval(() => {}, 1000)\n",
+    '.gitignore': 'child.pid\nignored/\n'
+  })
+  const goal = await f.submit('核对恢复读取失败')
+  const pidFile = join(goal.workspace, 'child.pid')
+  const pid = await until('工具命令启动', () => existsSync(pidFile) && Number(readFileSync(pidFile, 'utf8')))
+  const pending = f.onDisk(goal.id)
+  await f.run('pause', goal.id)
+  await waitForExit(pid)
+  await waitForExit(pending.inFlight.workerPid)
+  await until('取消报告保存', () => f.onDisk(goal.id).lastCommand?.reason === 'cancelled')
+  const outside = join(f.home, 'outside')
+  mkdirSync(outside)
+  symlinkSync(outside, join(goal.workspace, 'ignored'), 'junction')
+  writeFileSync(join(goal.workspace, 'source.txt'), 'shipping fee\n' + 'x'.repeat(128 * 1024))
+  await f.run('resume', goal.id, '--checked', '工具已退出，文件已由用户编辑，按当前现场继续读取')
+  const blocked = await f.state(goal.id, 'blocked')
+  assert.equal(f.requests.length, 3)
+  assert.equal(blocked.pendingSearch, undefined)
+  assert.equal(blocked.search, undefined)
+  assert.equal(blocked.lastCommand.id, pending.inFlight.id)
+  assert.equal((await f.run('checks', goal.id)).checks.filter(check => check.purpose === 'tool').length, 1)
+})
+
+test('文件预检失败阻止工具启动，未通过的读取和检索请求不进入后续输入', async t => {
+  const f = await project(t, res => reply(res, { ...progress('working', '预检后运行工具'), runCommand: build,
+    readFiles: ['large.txt'], listChecks: true, search: 'large' }), {
+    'large.txt': 'x'.repeat(128 * 1024 + 1), 'build.mjs': markerScript
+  })
+  const goal = await f.submit('拒绝失败的读取预检', '--retries', '0')
+  const blocked = await f.state(goal.id, 'blocked')
+  assert.equal(f.requests.length, 1)
+  assert.equal(existsSync(join(goal.workspace, 'started')), false)
+  assert.deepEqual(blocked.readFiles, [])
+  assert.equal(blocked.listChecks, undefined)
+  assert.equal(blocked.pendingSearch, undefined)
+  assert.equal(blocked.search, undefined)
+  assert.ok(blocked.errors.every(error => !error.readRequests))
+  assert.deepEqual((await f.run('checks', goal.id)).checks, [])
+})
+
+test('单独的读取和目录检索请求正常接续，后续完成无需重复执行工具', async t => {
+  const f = await project(t, (res, { input }, n) => {
+    if (n === 1) return reply(res, { ...progress('working', '读取文件和空报告目录'),
+      readFiles: ['source.txt'], listChecks: true, search: 'shipping' })
+    assert.equal(n, 2)
+    assert.equal(input.code.contents[0].text, 'shipping fee\n')
+    assert.deepEqual(input.code.checkHistory, { checks: [], totalChecks: 0 })
+    assert.deepEqual(input.code.search.matches, [{ path: 'source.txt', line: 1, text: 'shipping fee' }])
+    reply(res, progress('done', '已核对所读材料', '正常完成并独立验收'))
+  }, { 'source.txt': 'shipping fee\n', 'build.mjs': markerScript })
+  const goal = await f.submit('只读取材料后完成', '--rounds', '1')
+  const review = await f.state(goal.id, 'review')
+  assert.equal(f.requests.length, 2)
+  assert.equal(review.pendingSearch, undefined)
+  assert.equal(existsSync(join(goal.workspace, 'started')), false)
+  assert.deepEqual((await f.run('checks', goal.id)).checks.map(check => check.purpose), ['model'])
 })

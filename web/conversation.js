@@ -143,6 +143,10 @@ function editDetails(record) {
     attempted.length && '尝试编辑（结果需核对）\n' + attempted.join('、')].filter(Boolean)
 }
 
+function readDetails(record) {
+  return record.readRequests ? ['已保留读取请求\n' + JSON.stringify(record.readRequests, null, 2)] : []
+}
+
 function reportExecution(report) {
   const execution = report.execution
   if (!execution) return ''
@@ -281,11 +285,11 @@ export function conversationParts(g) {
     const sessionId = error.sessionId || (error.code === 'CODE_INTERRUPTED' && (errors[i + 1]?.sessionId || g.inFlight?.sessionId))
     const check = error.action === 'reconciled' && error.check
     if (check?.id) reports.delete(check.id)
-    const information = error.action === 'reconciled' || error.native || error.editStates?.length || error.attemptedFiles?.length ? [
+    const information = error.action === 'reconciled' || error.native || error.readRequests || error.editStates?.length || error.attemptedFiles?.length ? [
       (error.task?.title || error.task?.id) && '任务「' + (error.task.title || error.task.id) + '」',
       error.task?.revision != null && '修订 ' + error.task.revision, sessionId && '来源会话 ' + sessionId,
-      error.native && '模型答复已确认', error.native && error.session?.turns != null && '本段已计 ' + error.session.turns + ' 轮',
-      ...nativeDetails(error.native), error.task?.description && '核对时的任务要求\n' + error.task.description, ...editDetails(error)
+      error.native && '模型答复已确认', (error.native || error.readRequests) && error.session?.turns != null && '本段已计 ' + error.session.turns + ' 轮',
+      ...nativeDetails(error.native), error.task?.description && '核对时的任务要求\n' + error.task.description, ...editDetails(error), ...readDetails(error)
     ].filter(Boolean).join('\n') : ''
     events.push({ key: `error:${i}:${check?.id || ''}`, at: error.at, sessionId, error,
       render: () => {
@@ -311,7 +315,7 @@ export function conversationParts(g) {
   else if (g.inFlight?.answered || g.inFlight?.phase === 'editing') activity = g.inFlight.answered
     ? '模型答复已确认，待核对本轮操作' : '待核对本轮操作'
   const activityDetails = g.inFlight && [g.inFlight.answered && '本段已计 ' + g.session.turns + ' 轮',
-    ...nativeDetails(g.inFlight.native), ...editDetails(g.inFlight)].filter(Boolean)
+    ...nativeDetails(g.inFlight.native), ...editDetails(g.inFlight), ...readDetails(g.inFlight)].filter(Boolean)
   events.sort((a, b) => a.at.localeCompare(b.at))
   const parts = new Map()
   function partFor(id) {

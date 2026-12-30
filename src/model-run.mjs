@@ -79,6 +79,7 @@ function changeRole(goal, reason) {
     goal.readFiles = []
     delete goal.readChecks
     delete goal.listChecks
+    delete goal.pendingSearch
     delete goal.search
   }
   rotate(goal, reason)
@@ -224,6 +225,17 @@ function rememberFailedTest(goal, check, addedFiles = goal.quality?.addedFiles) 
 
 export function acknowledgeUnknown(goal, note, edits) {
   const { purpose, argv, workerPid, native, phase, sessionId, answered } = goal.inFlight
+  const requests = goal.inFlight.readRequests
+  if (requests) {
+    goal.readFiles = requests.readFiles
+    if (requests.readChecks?.length) goal.readChecks = requests.readChecks
+    else delete goal.readChecks
+    if (requests.listChecks) goal.listChecks = requests.listChecks
+    else delete goal.listChecks
+    if (requests.search != null) goal.pendingSearch = requests.search
+    else delete goal.pendingSearch
+    delete goal.search
+  }
   const report = purpose === 'tool' ? goal.lastCommand : goal.lastRealTest
   const expected = purpose === 'tool' ? 'tool' : sessionId ? 'model' : 'finish'
   const reportPurpose = report?.purpose === 'legacy' ? expected : report?.purpose
@@ -237,9 +249,10 @@ export function acknowledgeUnknown(goal, note, edits) {
   if (!answered && phase && sessionId === goal.session.id) goal.session.turns++
   goal.errors.push({
     ...(native && { native }),
+    ...(requests && { readRequests: requests }),
     ...(goal.inFlight.edits?.length && { editedFiles: edits ? edits.files : goal.inFlight.edits }),
     ...(edits && { attemptedFiles: goal.inFlight.edits, editStates: edits.states }),
-    ...((goal.plan || goal.quality || native) && { session: { ...goal.session }, task: taskForTurn(goal) }),
+    ...((goal.plan || goal.quality || native || requests) && { session: { ...goal.session }, task: taskForTurn(goal) }),
     ...(goal.inFlight.cycle != null && { cycle: goal.inFlight.cycle }),
     ...(check && { check }),
     ...((check || edits) && { afterStep: goal.checkpoints?.length ?? 0 }),
@@ -287,6 +300,7 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
       }
     }
     goal.readFiles = codeRun.reads
+    delete goal.pendingSearch
     if (codeRun.readChecks?.length) goal.readChecks = codeRun.readChecks
     else delete goal.readChecks
     if (codeRun.listChecks) goal.listChecks = codeRun.listChecks
