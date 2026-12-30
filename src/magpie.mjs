@@ -159,7 +159,10 @@ export async function codexTurn({ baseUrl, name }, key, messages, signal, onUsag
         answer = params.item.text
       } else if (method === 'turn/completed') {
         if (params.turn.status !== 'completed') throw codexError(params.turn.error, key)
-        onUsage?.(tokens, { threadId, turnId, mode, rebuildReason })
+        if (typeof answer !== 'string' || !answer.trim()) {
+          throw Object.assign(new Error('Codex 本轮已结束，但未返回非空最终答复。'), { code: 'INVALID_PROGRESS', answered: false })
+        }
+        onUsage?.(tokens, { threadId, turnId, mode, rebuildReason }, answer)
         return answer
       }
     }

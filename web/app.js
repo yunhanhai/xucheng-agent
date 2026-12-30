@@ -316,7 +316,10 @@ function render(force = false) {
     const label = g.inFlight.purpose === 'tool' ? '工具命令' : '验收'
     attention = `<section class="attention"><h2>${label}中断，结果待核对</h2>${issue}<p>请核对工作目录和命令报告，确认原进程已退出后再继续。</p><p class="path">本次${label} ID：${esc(g.inFlight.id)}</p></section>`
   }
-  else if (g.inFlight && !running(g)) attention = `<section class="attention"><h2>执行中断，结果尚未确认</h2><p>先核对工作目录与最近的验收记录。旧进程退出后，填写核对说明再继续。</p><p class="path">执行阶段：${esc(g.inFlight.phase || '模型请求')}</p></section>`
+  else if (g.inFlight && !running(g)) {
+    const heading = g.inFlight.answered ? '模型答复已确认，待核对本轮操作' : '执行中断，结果尚未确认'
+    attention = `<section class="attention"><h2>${heading}</h2><p>先核对工作目录与最近的验收记录。旧进程退出后，填写核对说明再继续。</p><p class="path">执行阶段：${esc(g.inFlight.phase || '模型请求')}</p></section>`
+  }
   else if (g.state === 'blocked') attention = `<section class="attention"><h2>需要处理后继续</h2><p class="prose">${esc(g.errors?.at(-1)?.message || g.checkpoints.at(-1)?.result.next || '请核对最新进度并补充说明。')}</p></section>`
   const mode = (key, label, symbol) => button('tab', label, `data-tab="${key}" aria-current="${tab === key}"`, symbol)
   const hasTools = g.toolCommands?.length || g.lastCommand

@@ -10,7 +10,7 @@ import { readPlan, taskExecution } from './plan.mjs'
 import { readProgress } from './model-policy.mjs'
 import { inspectWorkspace } from './workspace-evidence.mjs'
 import { ensureWorktree, snapshot } from './code-workspace.mjs'
-import { codeActions, codeContext, searchCode, validateEdits, writeEdits } from './code-files.mjs'
+import { codeActions, codeContext, editHashes, searchCode, validateEdits, writeEdits } from './code-files.mjs'
 import { verifyCode } from './acceptance.mjs'
 import { CodeReview } from './code-review.mjs'
 import { qualityEvidence } from './quality-evidence.mjs'
@@ -24,12 +24,16 @@ let worker
 let review
 let stopping = false
 const shutdown = new AbortController()
+const pendingRequests = new Set()
 
 function stop() {
+  if (stopping) return
   stopping = true
   shutdown.abort()
   worker?.controller.abort()
-  if (server.listening) server.close()
+  Promise.allSettled([...pendingRequests, ...(worker?.finished ? [worker.finished] : [])]).then(() => {
+    if (server.listening) server.close()
+  })
 }
 
 function authorizedCommand(goal, argv) {
@@ -79,6 +83,10 @@ async function modelTurn(id, signal) {
   const controller = new AbortController()
   worker.request = controller
   let progress, actions, usage, tasks, native, command, verdict
+  const responseUsage = (raw, count) => {
+    const estimate = active.inFlight.inputTokens + estimateTokens([{ content: raw }])
+    return { tokens: count ?? estimate, estimated: !count, overhead: Math.max(0, (count || 0) - estimate) }
+  }
   try {
     const request = connection.transport === 'magpie' ? magpieCompletion : chatCompletion
     const requestSignal = AbortSignal.any([signal, controller.signal])
@@ -94,13 +102,25 @@ async function modelTurn(id, signal) {
       })
     }
     let measured
-    const raw = await request(connection, messages, requestSignal, (count, receipt) => {
+    const raw = await request(connection, messages, requestSignal, (count, receipt, answer) => {
       measured = count
       native = receipt
+      if (receipt) {
+        requestSignal.throwIfAborted()
+        const receivedUsage = responseUsage(answer, count)
+        store.change(id, goal => {
+          if (goal.inFlight?.id !== active.inFlight.id || goal.state !== 'running') {
+            throw new Error('当前原生答复所属轮次已变更。')
+          }
+          if (!goal.inFlight.answered) goal.session.turns++
+          goal.inFlight.answered = true
+          goal.inFlight.native = receipt
+          Object.assign(goal.session, receivedUsage)
+        })
+      }
     }, { previous, onDispatch, coding: active.executor === 'code' })
     if (!current()) return
-    const estimate = active.inFlight.inputTokens + estimateTokens([{ content: raw }])
-    usage = { tokens: measured ?? estimate, estimated: !measured, overhead: Math.max(0, (measured || 0) - estimate) }
+    usage = responseUsage(raw, measured)
     progress = readProgress(raw)
     try {
       if (reviewing) verdict = readVerdict(raw, progress, view.files, active, handoff)
@@ -128,9 +148,9 @@ async function modelTurn(id, signal) {
   }
   // A reply counts even if its edit, search or command is interrupted before the checkpoint.
   store.change(id, goal => {
+    if (!goal.inFlight.answered) goal.session.turns++
     goal.inFlight.answered = true
     if (native) goal.inFlight.native = native
-    goal.session.turns++
     Object.assign(goal.session, usage)
   })
   if (verdict) {
@@ -165,6 +185,8 @@ async function modelTurn(id, signal) {
       store.change(id, goal => {
         goal.inFlight.phase = 'editing'
         goal.inFlight.edits = prepared.edits.map(edit => edit.path)
+        goal.inFlight.editHashes = editHashes(prepared.edits)
+        goal.inFlight.writtenFiles = []
         if (goal.quality?.stage === 'repairing' && !goal.quality.failedTest) {
           const added = prepared.edits.filter(edit => edit.beforeSha256 === null).map(edit => edit.path)
           if (added.length) goal.quality.addedFiles = [...new Set([...(goal.quality.addedFiles || []), ...added])]
@@ -172,7 +194,10 @@ async function modelTurn(id, signal) {
         const patches = actions.edits.filter(edit => edit.replacements)
         if (patches.length) goal.inFlight.patches = patches.map(edit => ({ path: edit.path, count: edit.replacements.length }))
       })
-      await writeEdits(active, prepared.edits, active.inFlight.id)
+      await writeEdits(active, prepared.edits, active.inFlight.id, path => {
+        if (!current()) return
+        store.change(id, goal => { goal.inFlight.writtenFiles.push(path) })
+      }, signal)
       run.changed = prepared.changed
       signal.throwIfAborted()
     }
@@ -270,7 +295,7 @@ function schedule() {
   if (!active) return
   const task = { id: active.id, controller: new AbortController() }
   worker = task
-  drive(task.id, task.controller.signal).catch(error => {
+  task.finished = drive(task.id, task.controller.signal).catch(error => {
     if (task.controller.signal.aborted) return
     console.error(error)
     process.exitCode = 1
@@ -442,7 +467,11 @@ const server = createServer(async (req, res) => {
       body += chunk
       if (body.length > 128 * 1024) throw new CommandError('请求过大。')
     }
-    const result = await dispatch(JSON.parse(body))
+    const request = dispatch(JSON.parse(body))
+    pendingRequests.add(request)
+    let result
+    try { result = await request }
+    finally { pendingRequests.delete(request) }
     res.end(JSON.stringify(result))
   } catch (error) {
     res.statusCode = error instanceof CommandError || error instanceof SyntaxError ? 400 : 500

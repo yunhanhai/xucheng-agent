@@ -185,7 +185,10 @@ function turnMessages(goal, workspace, code, changes) {
   const last = recent.at(-1)
   const { previous, ...current } = goal.session
   const freshSession = previous && last?.sessionId !== current.id
-  const editedFiles = reviewing ? changes.files.slice(0, 16) : [...new Set(recent.flatMap(step => step.editedFiles || []))].slice(-16)
+  const checkedFiles = goal.errors.filter(error => error.action === 'reconciled' && error.editStates &&
+    error.sessionId === previous?.id).flatMap(error => error.editedFiles || [])
+  const editedFiles = reviewing ? changes.files.slice(0, 16) :
+    [...new Set([...checkedFiles, ...recent.flatMap(step => step.editedFiles || [])])].slice(-16)
   const errors = reviewing ? goal.errors.slice(quality.errorStart) : goal.errors
   const handoff = {
     goalId: goal.id, title: goal.title, criteria: goal.criteria, notes: goal.notes,
@@ -219,7 +222,7 @@ function rememberFailedTest(goal, check, addedFiles = goal.quality?.addedFiles) 
   delete quality.addedFiles
 }
 
-export function acknowledgeUnknown(goal, note) {
+export function acknowledgeUnknown(goal, note, edits) {
   const { purpose, argv, workerPid, native, phase, sessionId, answered } = goal.inFlight
   const report = purpose === 'tool' ? goal.lastCommand : goal.lastRealTest
   const expected = purpose === 'tool' ? 'tool' : sessionId ? 'model' : 'finish'
@@ -234,10 +237,12 @@ export function acknowledgeUnknown(goal, note) {
   if (!answered && phase && sessionId === goal.session.id) goal.session.turns++
   goal.errors.push({
     ...(native && { native }),
-    ...(goal.inFlight.edits?.length && { editedFiles: goal.inFlight.edits }),
-    ...((goal.plan || goal.quality) && { session: goal.session, task: taskForTurn(goal) }),
+    ...(goal.inFlight.edits?.length && { editedFiles: edits ? edits.files : goal.inFlight.edits }),
+    ...(edits && { attemptedFiles: goal.inFlight.edits, editStates: edits.states }),
+    ...((goal.plan || goal.quality || native) && { session: { ...goal.session }, task: taskForTurn(goal) }),
     ...(goal.inFlight.cycle != null && { cycle: goal.inFlight.cycle }),
-    ...(check && { check, afterStep: goal.checkpoints?.length ?? 0 }),
+    ...(check && { check }),
+    ...((check || edits) && { afterStep: goal.checkpoints?.length ?? 0 }),
     ...(purpose === 'tool' && { purpose, argv, workerPid }),
     at: new Date().toISOString(), sessionId: sessionId || goal.session.id, action: 'reconciled',
     attemptId: goal.inFlight.id, message: note
@@ -360,10 +365,11 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
 export function failTurn(goal, error, usage) {
   const action = disposition(error)
   const at = Date.now()
-  if (error.answered) goal.session.turns++
+  if (error.answered && !goal.inFlight?.answered) goal.session.turns++
   if (usage) Object.assign(goal.session, usage)
   const record = {
     session: { ...goal.session }, ...(goal.plan && { task: taskForTurn(goal) }),
+    ...(goal.inFlight?.native && { native: goal.inFlight.native }),
     ...(goal.inFlight?.threadId && { threadId: goal.inFlight.threadId }),
     at: new Date(at).toISOString(), sessionId: goal.session.id, attemptId: goal.inFlight?.id ?? null,
     action, status: error.status ?? null, code: error.code || null, message: error.message

@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs from 'node:fs'
+import sourceFiles from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import test from 'node:test'
-import { codeActions, codeContext, searchCode, validateEdits, writeEdits } from '../src/code-files.mjs'
+import { codeActions, codeContext, editHashes, inspectEdits, searchCode, validateEdits, writeEdits } from '../src/code-files.mjs'
 import { digest } from '../src/code-workspace.mjs'
 import { progress, reply, service } from './model-support.mjs'
 import { fixture } from './support.mjs'
@@ -250,4 +253,208 @@ test('检索分页、行范围和局部编辑参数校验，限定路径拒绝�
   const signal = new AbortController().signal
   await assert.rejects(searchCode(workspace, { query: 'a', path: 'linked' }, signal), /链接/)
   await assert.rejects(validateEdits(goal, [{ ...patch, path: 'linked/' + path }]), /链接/)
+})
+
+test('文件恢复摘要确认写入、新增和删除，保留未写状态且不制造命令报告', t => {
+  const goal = repo(t)
+  writeFileSync(join(goal.workspace, 'written.txt'), 'new')
+  writeFileSync(join(goal.workspace, 'pending.txt'), 'old')
+  writeFileSync(join(goal.workspace, 'added.txt'), 'added')
+  const edits = [
+    { path: 'written.txt', beforeSha256: digest('old'), text: 'new' },
+    { path: 'added.txt', beforeSha256: null, text: 'added' },
+    { path: 'removed.txt', beforeSha256: digest('removed'), text: null },
+    { path: 'pending.txt', beforeSha256: digest('old'), text: 'new' }
+  ]
+  goal.inFlight = { editHashes: editHashes(edits), writtenFiles: ['written.txt', 'added.txt'] }
+  const before = structuredClone(goal)
+  const inspected = inspectEdits(goal)
+  assert.deepEqual(inspected.files, ['written.txt', 'added.txt', 'removed.txt'])
+  assert.deepEqual(inspected.states.map(({ state, applied }) => ({ state, applied })), [
+    { state: 'after', applied: true }, { state: 'after', applied: true },
+    { state: 'after', applied: true }, { state: 'before', applied: false }
+  ])
+  assert.deepEqual(goal, before)
+  assert.equal(inspected.check, undefined)
+})
+
+test('文件恢复遇到用户再编辑保留当前差异，已记录的成功写入保持历史依据', t => {
+  const goal = repo(t)
+  writeFileSync(join(goal.workspace, 'file.txt'), 'user content')
+  goal.inFlight = { editHashes: editHashes([{ path: 'file.txt', beforeSha256: digest('old'), text: 'new' }]) }
+  const unknown = inspectEdits(goal)
+  assert.deepEqual(unknown.files, [])
+  assert.equal(unknown.states[0].state, 'changed')
+  assert.equal(unknown.states[0].applied, false)
+  goal.inFlight.writtenFiles = ['file.txt']
+  const recorded = inspectEdits(goal)
+  assert.deepEqual(recorded.files, ['file.txt'])
+  assert.equal(recorded.states[0].state, 'changed')
+  assert.equal(recorded.states[0].written, true)
+})
+
+test('文件恢复拒读越界、目录链接及被替换的工作树，超大文件保持未知', t => {
+  const goal = repo(t)
+  mkdirSync(goal.runtime)
+  writeFileSync(join(goal.runtime, 'outside.txt'), 'new')
+  symlinkSync(goal.runtime, join(goal.workspace, 'linked'), 'junction')
+  writeFileSync(join(goal.workspace, 'large.txt'), Buffer.alloc(2 * 1024 * 1024 + 1, 'x'))
+  goal.inFlight = { editHashes: editHashes([
+    { path: '../outside.txt', beforeSha256: null, text: 'new' },
+    { path: 'linked/outside.txt', beforeSha256: null, text: 'new' },
+    { path: 'large.txt', beforeSha256: digest('old'), text: 'new' }
+  ]) }
+  const inspected = inspectEdits(goal)
+  assert.deepEqual(inspected.files, [])
+  assert.ok(inspected.states.every(item => item.state === 'unavailable'))
+  assert.match(inspected.states[0].error, /路径/)
+  assert.match(inspected.states[1].error, /链接/)
+  assert.match(inspected.states[2].error, /2 MiB/)
+  const linkedRoot = { ...goal, workspace: join(goal.workspace, 'linked'),
+    inFlight: { editHashes: editHashes([{ path: 'outside.txt', beforeSha256: null, text: 'new' }]) } }
+  assert.equal(inspectEdits(linkedRoot).states[0].state, 'unavailable')
+})
+
+test('旧文件恢复缺少摘要保持未知，同内容写入只采用成功记录', t => {
+  const goal = repo(t)
+  writeFileSync(join(goal.workspace, 'same.txt'), 'same')
+  goal.inFlight = { edits: ['same.txt'] }
+  assert.equal(inspectEdits(goal), undefined)
+  goal.inFlight.phase = 'editing'
+  assert.deepEqual(inspectEdits(goal), { files: [], states: [{ path: 'same.txt', state: 'unknown', written: false, applied: false }] })
+  goal.inFlight.editHashes = editHashes([{ path: 'same.txt', beforeSha256: digest('same'), text: 'same' }])
+  assert.deepEqual(inspectEdits(goal).files, [])
+  goal.inFlight.writtenFiles = ['same.txt']
+  assert.deepEqual(inspectEdits(goal).files, ['same.txt'])
+  goal.inFlight.editHashes = [{ path: 'same.txt', beforeSha256: 'bad', afterSha256: digest('same') }]
+  assert.deepEqual(inspectEdits(goal).files, [])
+  assert.equal(inspectEdits(goal).states[0].state, 'unavailable')
+})
+
+test('逐文件写入回调在真实写入后保存路径，中断时后续文件保持原内容', async t => {
+  const goal = repo(t)
+  writeFileSync(join(goal.workspace, 'first.txt'), 'old')
+  writeFileSync(join(goal.workspace, 'second.txt'), 'old')
+  const edits = ['first.txt', 'second.txt'].map(path => ({ path, beforeSha256: digest('old'), text: 'new' }))
+  const prepared = await validateEdits(goal, edits)
+  const written = []
+  await assert.rejects(writeEdits(goal, prepared.edits, 'callback-interrupted', path => {
+    written.push(path)
+    assert.equal(readFileSync(join(goal.workspace, path), 'utf8'), 'new')
+    throw new Error('interrupt after successful write')
+  }), /interrupt after successful write/)
+  assert.deepEqual(written, ['first.txt'])
+  assert.equal(readFileSync(join(goal.workspace, 'second.txt'), 'utf8'), 'old')
+  goal.inFlight = { editHashes: editHashes(prepared.edits), writtenFiles: written }
+  assert.deepEqual(inspectEdits(goal).files, ['first.txt'])
+})
+
+test('文件恢复只补认首个未回执项，后续用户写入保持未确认', t => {
+  const goal = repo(t)
+  writeFileSync(join(goal.workspace, 'first.txt'), 'new')
+  writeFileSync(join(goal.workspace, 'second.txt'), 'old')
+  writeFileSync(join(goal.workspace, 'third.txt'), 'new')
+  goal.inFlight = { editHashes: editHashes(['first.txt', 'second.txt', 'third.txt'].map(path => ({
+    path, beforeSha256: digest('old'), text: 'new'
+  }))), writtenFiles: ['first.txt'] }
+  const inspected = inspectEdits(goal)
+  assert.deepEqual(inspected.files, ['first.txt'])
+  assert.deepEqual(inspected.states.map(item => item.applied), [true, false, false])
+  writeFileSync(join(goal.workspace, 'second.txt'), 'new')
+  assert.deepEqual(inspectEdits(goal).files, ['first.txt', 'second.txt'])
+  goal.inFlight.writtenFiles = []
+  assert.deepEqual(inspectEdits(goal).files, ['first.txt'])
+})
+
+test('同步核对在已打开文件消失后保持未知，当前缺失才确认删除', t => {
+  const goal = repo(t)
+  const path = join(goal.workspace, 'removed.txt')
+  writeFileSync(path, 'old')
+  goal.inFlight = { editHashes: editHashes([{ path: 'removed.txt', beforeSha256: digest('old'), text: null }]) }
+  const ino = fs.statSync(path).ino
+  const read = fs.readSync
+  let removed = false
+  t.mock.method(fs, 'readSync', (...args) => {
+    const count = read(...args)
+    if (!removed && fs.fstatSync(args[0]).ino === ino) { fs.unlinkSync(path); removed = true }
+    return count
+  })
+  syncBuiltinESMExports()
+  try {
+    const inspected = inspectEdits(goal)
+    assert.equal(removed, true)
+    assert.deepEqual(inspected.files, [])
+    assert.equal(inspected.states[0].state, 'unavailable')
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports() }
+  assert.deepEqual(inspectEdits(goal).files, ['removed.txt'])
+})
+
+test('同步核对拒绝读取期间同长度重写，文件身份与纳秒时间共同校验', t => {
+  const goal = repo(t)
+  const path = join(goal.workspace, 'changed.txt')
+  writeFileSync(path, 'expected')
+  goal.inFlight = { editHashes: editHashes([{ path: 'changed.txt', beforeSha256: digest('before'), text: 'expected' }]) }
+  const ino = fs.statSync(path).ino
+  const read = fs.readSync
+  let changed = false
+  t.mock.method(fs, 'readSync', (...args) => {
+    const count = read(...args)
+    if (!changed && fs.fstatSync(args[0]).ino === ino) {
+      writeFileSync(path, 'changed!')
+      fs.utimesSync(path, new Date('2020-01-01'), new Date('2020-01-01'))
+      changed = true
+    }
+    return count
+  })
+  syncBuiltinESMExports()
+  try {
+    const inspected = inspectEdits(goal)
+    assert.equal(changed, true)
+    assert.deepEqual(inspected.files, [])
+    assert.equal(inspected.states[0].state, 'unavailable')
+    assert.match(inspected.states[0].error, /变化/)
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports() }
+  assert.equal(readFileSync(path, 'utf8'), 'changed!')
+})
+
+test('文件写入遵守取消信号，单件成功先保存回执再停止后续写入', async t => {
+  const goal = repo(t)
+  const paths = ['first.txt', 'second.txt']
+  for (const path of paths) writeFileSync(join(goal.workspace, path), 'old')
+  const prepared = await validateEdits(goal, paths.map(path => ({ path, beforeSha256: digest('old'), text: 'new' })))
+  const before = new AbortController()
+  before.abort(new Error('cancel before write'))
+  await assert.rejects(writeEdits(goal, prepared.edits, 'cancel-before', null, before.signal), /cancel before write/)
+  assert.equal(readFileSync(join(goal.workspace, paths[0]), 'utf8'), 'old')
+  const during = new AbortController()
+  const written = []
+  await assert.rejects(writeEdits(goal, prepared.edits, 'cancel-after-first', path => {
+    written.push(path)
+    during.abort(new Error('cancel after receipt'))
+  }, during.signal), /cancel after receipt/)
+  assert.deepEqual(written, ['first.txt'])
+  assert.equal(readFileSync(join(goal.workspace, paths[0]), 'utf8'), 'new')
+  assert.equal(readFileSync(join(goal.workspace, paths[1]), 'utf8'), 'old')
+})
+
+test('文件写入在异步原文校验后响应取消，保留整批原内容', async t => {
+  const goal = repo(t)
+  const paths = ['first.txt', 'second.txt']
+  for (const path of paths) writeFileSync(join(goal.workspace, path), 'old')
+  const prepared = await validateEdits(goal, paths.map(path => ({ path, beforeSha256: digest('old'), text: 'new' })))
+  const controller = new AbortController()
+  const read = sourceFiles.readFile
+  const written = []
+  t.mock.method(sourceFiles, 'readFile', async (...args) => {
+    const bytes = await read(...args)
+    if (args[0] === join(goal.workspace, paths[0])) controller.abort(new Error('cancel during source verification'))
+    return bytes
+  })
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(writeEdits(goal, prepared.edits, 'cancel-validation', path => written.push(path), controller.signal),
+      /cancel during source verification/)
+    assert.deepEqual(written, [])
+    for (const path of paths) assert.equal(readFileSync(join(goal.workspace, path), 'utf8'), 'old')
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports() }
 })

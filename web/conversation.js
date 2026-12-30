@@ -123,6 +123,26 @@ function checkLine(g, check) {
   return operation('square-terminal', `${purpose}${commandLabel(check.argv || g.testCmd)} · ${status}`, 'checks', check.passed ? 'success' : 'failed', check.id)
 }
 
+function nativeDetails(native) {
+  if (!native) return []
+  const mode = { started: '新建', resumed: '续接', rebuilt: '重建' }[native.mode]
+  return [native.threadId && `Codex 线程${mode ? '（' + mode + '）' : ''} ${native.threadId}`,
+    native.turnId && '原生轮次 ' + native.turnId, native.rebuildReason].filter(Boolean)
+}
+
+function editDetails(record) {
+  if (record.editStates?.length) {
+    const states = { after: '当前与本次结果一致', before: '当前与写前内容一致',
+      changed: '当前内容已有变化', unavailable: '当前文件无法核对' }
+    return ['文件核对\n' + record.editStates.map(file => [file.path || '路径待核对',
+      file.applied && '核对确认写入', states[file.state] || '当前状态未知', file.error].filter(Boolean).join(' · ')).join('\n')]
+  }
+  const written = record.writtenFiles || []
+  const attempted = (record.attemptedFiles || record.edits || record.editedFiles || []).filter(path => !written.includes(path))
+  return [written.length && '已记录写入\n' + written.join('、'),
+    attempted.length && '尝试编辑（结果需核对）\n' + attempted.join('、')].filter(Boolean)
+}
+
 function reportExecution(report) {
   const execution = report.execution
   if (!execution) return ''
@@ -192,9 +212,7 @@ function assistant(g, step, index, check) {
   if (search?.locations?.length) details.push('匹配位置\n' + search.locations.join('\n'))
   if (search?.skipped) details.push(`${search.skipped} 个文件含超长行或无法读取，检索结果可能不完整。`)
   if (native) {
-    const mode = { started: '新建', resumed: '续接', rebuilt: '重建' }[native.mode]
-    details.push(`Codex 线程（${mode}） ${native.threadId}`, `原生轮次 ${native.turnId}`)
-    if (native.rebuildReason) details.push(native.rebuildReason)
+    details.push(...nativeDetails(native))
   }
   const history = (step.input.code?.checks || []).map(report => {
     const status = report.reason === 'cancelled' ? '已中断' : report.passed ? '通过' : `未通过${report.exitCode == null ? '' : ' · 退出码 ' + report.exitCode}`
@@ -263,10 +281,11 @@ export function conversationParts(g) {
     const sessionId = error.sessionId || (error.code === 'CODE_INTERRUPTED' && (errors[i + 1]?.sessionId || g.inFlight?.sessionId))
     const check = error.action === 'reconciled' && error.check
     if (check?.id) reports.delete(check.id)
-    const information = error.action === 'reconciled' ? [
+    const information = error.action === 'reconciled' || error.native || error.editStates?.length || error.attemptedFiles?.length ? [
       (error.task?.title || error.task?.id) && '任务「' + (error.task.title || error.task.id) + '」',
       error.task?.revision != null && '修订 ' + error.task.revision, sessionId && '来源会话 ' + sessionId,
-      error.task?.description && '核对时的任务要求\n' + error.task.description
+      error.native && '模型答复已确认', error.native && error.session?.turns != null && '本段已计 ' + error.session.turns + ' 轮',
+      ...nativeDetails(error.native), error.task?.description && '核对时的任务要求\n' + error.task.description, ...editDetails(error)
     ].filter(Boolean).join('\n') : ''
     events.push({ key: `error:${i}:${check?.id || ''}`, at: error.at, sessionId, error,
       render: () => {
@@ -288,7 +307,11 @@ export function conversationParts(g) {
   else if (g.state === 'running') activity = g.executor === 'demo' ? '正在执行演示' :
     g.inFlight?.phase === 'check' ? '正在运行 ' + commandLabel(g.inFlight.argv || g.testCmd) :
     g.inFlight?.phase === 'editing' ? '正在编辑文件' : g.quality?.stage === 'reviewing' ? '正在复核边界场景与调用方' :
-    g.inFlight ? '正在等待模型回复' : '正在准备上下文'
+    g.inFlight?.answered ? '模型答复已确认，本轮调用仍在处理' : g.inFlight ? '正在等待模型回复' : '正在准备上下文'
+  else if (g.inFlight?.answered || g.inFlight?.phase === 'editing') activity = g.inFlight.answered
+    ? '模型答复已确认，待核对本轮操作' : '待核对本轮操作'
+  const activityDetails = g.inFlight && [g.inFlight.answered && '本段已计 ' + g.session.turns + ' 轮',
+    ...nativeDetails(g.inFlight.native), ...editDetails(g.inFlight)].filter(Boolean)
   events.sort((a, b) => a.at.localeCompare(b.at))
   const parts = new Map()
   function partFor(id) {
@@ -340,7 +363,8 @@ export function conversationParts(g) {
   }
   current.events.push(...pending)
   current.summary ||= activity || '等待接续'
-  if (activity) current.events.push({ key: `activity:${activity}`, render: () => `<div class="activity" role="status">${icon('circle-dot')}${esc(activity)}</div>` })
+  if (activity) current.events.push({ key: `activity:${activity}:${activityDetails?.join('\n') || ''}`,
+    render: () => `<div class="activity" role="status">${icon('circle-dot')}<span class="prose">${esc([activity, ...(activityDetails || [])].join('\n'))}</span></div>` })
   return [...parts.values()]
 }
 
@@ -485,7 +509,8 @@ export function conversation(log, g, parts) {
       if (g.plan) button.querySelector('.segment-usage').textContent = usage
       button.querySelector('.session-summary').textContent = part.summary
       const errorOnly = !part.replies && part.events.some(event => event.error)
-      button.querySelector('.reply-count').textContent = errorOnly ? '执行记录' : part.replies ? part.replies + ' 条回复' : '等待回复'
+      const waiting = part.id === g.session?.id && g.inFlight?.answered ? '答复已确认' : '等待回复'
+      button.querySelector('.reply-count').textContent = errorOnly ? '执行记录' : part.replies ? part.replies + ' 条回复' : waiting
       section.querySelector('.session-body').hidden = !open
       if (part.transfer && !section.querySelector('.handoff')) {
         section.querySelector('h2').insertAdjacentHTML('afterend', handoffDetails(g, part))

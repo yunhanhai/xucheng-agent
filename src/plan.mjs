@@ -36,13 +36,17 @@ export function taskExecution(goal, task) {
     return assignment?.id === task.id && (assignment.revision ?? 0) === (task.revision ?? 0)
   })
   const committed = new Set(steps.map(step => step.check?.id).filter(Boolean))
-  const recovered = (goal.errors || []).filter(error => error.action === 'reconciled' && error.check?.id &&
-    error.check.id === error.attemptId && !committed.has(error.check.id) &&
-    error.task?.id === task.id && (error.task.revision ?? 0) === (task.revision ?? 0) &&
-    (!task.completedStep || error.afterStep < task.completedStep))
+  const recovered = (goal.errors || []).filter(error => {
+    const checked = error.check?.id && error.check.id === error.attemptId
+    const edited = Array.isArray(error.editStates) && error.editedFiles?.length
+    return error.action === 'reconciled' && (checked || edited) && (!checked || !committed.has(error.check.id)) &&
+      error.task?.id === task.id && (error.task.revision ?? 0) === (task.revision ?? 0) &&
+      (!task.completedStep || error.afterStep < task.completedStep)
+  })
   const records = steps.map(step => ({ number: step.number, afterStep: step.number - 1, at: step.at,
     editedFiles: step.editedFiles, check: step.check })).concat(recovered.map(error => ({
-    number: null, afterStep: error.afterStep, at: error.at, editedFiles: error.editedFiles, check: error.check, reconciled: true
+    number: null, afterStep: error.afterStep, at: error.at, editedFiles: error.editedFiles,
+    check: error.check?.id === error.attemptId ? error.check : undefined, reconciled: true
   })))
   // A checked operation precedes the next committed model checkpoint.
   records.sort((a, b) => a.afterStep - b.afterStep || Number(Boolean(b.reconciled)) - Number(Boolean(a.reconciled)) ||

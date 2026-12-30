@@ -10,6 +10,22 @@ import { progress, reply, sampleKey, service } from './model-support.mjs'
 const system = { role: 'system', content: '按计划推进' }
 const handoff = input => ({ role: 'user', content: JSON.stringify(input) })
 
+test('新段交接合并前段已核对文件，旧尝试与其他会话记录保留原位置', async () => {
+  const { beginTurn } = await import('../src/model-run.mjs')
+  const checked = (sessionId, path) => ({ action: 'reconciled', sessionId,
+    editedFiles: [path], editStates: [{ path, state: 'after', applied: true }] })
+  const goal = { id: 'goal', title: '继续编码', criteria: '保留已确认结果', executor: 'code', rounds: 1,
+    contextTokens: 244000, notes: [], checkpoints: [],
+    session: { id: 'new', number: 2, turns: 0, requests: 0, previous: { id: 'old', number: 1, turns: 1, requests: 1, rounds: 1 } },
+    errors: [checked('old', 'alpha.txt'), checked('old', 'alpha.txt'), checked('other', 'other.txt'),
+      { action: 'reconciled', sessionId: 'old', editedFiles: ['unknown.txt'] }] }
+  const before = structuredClone(goal.errors)
+  const turn = beginTurn(goal, null, { files: [], totalFiles: 0 })
+  assert.deepEqual(turn.handoff.handoff.editedFiles, ['alpha.txt'])
+  assert.equal(turn.handoff.handoff.turns, 1)
+  assert.deepEqual(goal.errors, before)
+})
+
 test('本地按 UTF-8 估算发送文本，刚好够用时保留同段历史，换段后只需本轮交接', () => {
   assert.equal(estimateTokens([system, { role: 'user', content: 'JS中文' }]), 5 + 4 + 3 + 4)
   const latest = handoff({ title: '首问', notes: [{ text: '追加要求' }], lastProgress: { summary: '保留进度' } })

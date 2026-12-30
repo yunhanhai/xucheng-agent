@@ -1,5 +1,6 @@
 // Git worktrees, temporary indexes and guarded patch application adapted from Xucheng Desk (MIT).
 import { createHash } from 'node:crypto'
+import { lstatSync, realpathSync } from 'node:fs'
 import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, lstat, readlink, access } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { command, outputText } from './command.mjs'
@@ -65,6 +66,14 @@ export function validPath(name) {
   return name
 }
 
+function checkPathEntry(stat, name, last, allowDirectory) {
+  const directory = stat.isDirectory() && (allowDirectory || !last)
+  const file = stat.isFile() && last
+  if (stat.isSymbolicLink() || !(directory || file)) {
+    throw new Error('文件路径含链接或特殊文件：' + name)
+  }
+}
+
 export async function regularPath(root, name, { allowDirectory = false } = {}) {
   validPath(name)
   let cursor = root
@@ -73,12 +82,22 @@ export async function regularPath(root, name, { allowDirectory = false } = {}) {
     cursor = join(cursor, part)
     try {
       const stat = await lstat(cursor)
-      const directory = stat.isDirectory() && (allowDirectory || index < parts.length - 1)
-      const file = stat.isFile() && index === parts.length - 1
-      if (stat.isSymbolicLink() || !(directory || file)) {
-        throw new Error('文件路径含链接或特殊文件：' + name)
-      }
+      checkPathEntry(stat, name, index === parts.length - 1, allowDirectory)
     } catch (error) { if (error.code !== 'ENOENT') throw error }
+  }
+  return cursor
+}
+
+export function regularPathSync(root, name) {
+  validPath(name)
+  checkPathEntry(lstatSync(root), name, false, true)
+  if (realpathSync.native(root) !== resolve(root)) throw new Error('工作树路径已改变，请先核对。')
+  let cursor = root
+  const parts = name.split('/')
+  for (const [index, part] of parts.entries()) {
+    cursor = join(cursor, part)
+    try { checkPathEntry(lstatSync(cursor), name, index === parts.length - 1, false) }
+    catch (error) { if (error.code !== 'ENOENT') throw error }
   }
   return cursor
 }

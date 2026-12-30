@@ -6,6 +6,7 @@ import { modelConfig } from './chat-completions.mjs'
 import { acknowledgeUnknown, defaultContext, modelFields, replan, restartCoding, rotate, taskForTurn } from './model-run.mjs'
 import { prepareCodeGoal } from './code-workspace.mjs'
 import { recoverCheck } from './check-history.mjs'
+import { inspectEdits } from './code-files.mjs'
 import { saveJson } from './persistence.mjs'
 
 export class CommandError extends Error {}
@@ -47,6 +48,16 @@ function limits(input, previous = {}) {
   }
 }
 
+function recordSuperseded(goal) {
+  if ((goal.quality || goal.inFlight?.native) && goal.inFlight?.dispatchedAt) {
+    const { id, threadId } = goal.inFlight
+    goal.errors.push({ at: new Date().toISOString(), action: 'superseded', session: { ...goal.session },
+      sessionId: goal.session.id, attemptId: id, threadId, task: taskForTurn(goal),
+      ...(goal.inFlight.native && { native: goal.inFlight.native }),
+      message: '收到新要求，已停止等待上一条请求，按新要求继续。' })
+  }
+}
+
 // Invalidate only a pending model response. A write or check already underway must finish recording its outcome.
 function reconsider(goal) {
   const restart = ['reviewing', 'repairing', 'passed'].includes(goal.quality?.stage)
@@ -55,12 +66,7 @@ function reconsider(goal) {
     if (goal.plan) goal.plan.needsReplan = true
     return
   }
-  if (goal.quality && goal.inFlight?.dispatchedAt) {
-    const { id, threadId } = goal.inFlight
-    goal.errors.push({ at: new Date().toISOString(), action: 'superseded', session: goal.session,
-      sessionId: goal.session.id, attemptId: id, threadId, task: taskForTurn(goal),
-      message: '收到新要求，已停止等待上一条请求，按新要求继续。' })
-  }
+  recordSuperseded(goal)
   goal.inFlight = null
   if (restart) restartCoding(goal)
   else if (goal.plan.stage !== 'planning') replan(goal)
@@ -142,7 +148,8 @@ export class GoalStore {
     }
 
     // Snapshot replacement adapted from Xucheng Desk (MIT, see LICENSES/xucheng-desk.txt).
-    const schema = goals.some(goal => goal.inFlight && Object.hasOwn(goal.inFlight, 'task') || goal.errors?.some(error => error.check?.id) ||
+    const schema = goals.some(goal => goal.inFlight && (Object.hasOwn(goal.inFlight, 'task') || goal.inFlight.editHashes) ||
+      goal.errors?.some(error => error.check?.id || error.editStates) ||
       goal.checkpoints.some(step => step.input?.code?.checks?.some(check => check.execution) ||
         step.input?.code?.checkHistory?.checks?.some(check => check.execution))) ? 10 :
       goals.some(goal => goal.listChecks || goal.checkpoints.some(step => step.input?.code?.checkHistory)) ? 9 :
@@ -250,6 +257,7 @@ export class GoalStore {
       task.description = text
       task.revision++
       if (task.state === 'running' && !goal.inFlight?.phase) {
+        recordSuperseded(goal)
         goal.inFlight = null
         if (goal.session.turns) rotate(goal, '子任务已调整')
       }
@@ -296,7 +304,8 @@ export class GoalStore {
       goal.state = 'blocked'
       goal.errors.push({
         at: new Date().toISOString(), sessionId: goal.session.id, attemptId: goal.inFlight.id,
-        ...((goal.plan || goal.quality) && { session: goal.session, task: taskForTurn(goal) }),
+        ...(goal.inFlight.native && { native: goal.inFlight.native }),
+        ...((goal.plan || goal.quality || goal.inFlight.native) && { session: { ...goal.session }, task: taskForTurn(goal) }),
         action: 'interrupted', code: 'UNKNOWN_OUTCOME', message: goal.inFlight.purpose === 'tool' ?
           '后台中断时工具命令结果尚未确认，请先核对现场。' : goal.inFlight.phase === 'check' ?
             '后台中断时验收结果尚未确认，请先核对现场。' : '后台中断时请求结果未知，请先核对现场。'
@@ -335,7 +344,7 @@ export class GoalStore {
             message: goal.inFlight.reportError + (goal.inFlight.purpose === 'tool' ? '本次工具命令结果未知。' : '本次验收结果未知，不能用以往结果代替。')
           })
         }
-        acknowledgeUnknown(goal, note)
+        acknowledgeUnknown(goal, note, inspectEdits(goal))
       }
       if (current.state === 'blocked') resetRetries(goal)
       goal.state = pause ? 'paused' : 'queued'

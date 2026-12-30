@@ -1,6 +1,7 @@
+import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { digest, git, regularPath, validPath } from './code-workspace.mjs'
+import { digest, git, regularPath, regularPathSync, validPath } from './code-workspace.mjs'
 import { listChecks, readCheck, reportId } from './check-history.mjs'
 import { checkExecution } from './plan.mjs'
 
@@ -264,29 +265,113 @@ export async function validateEdits(goal, edits) {
   return { edits: prepared, changed }
 }
 
+export function editHashes(edits) {
+  return edits.map(({ path, beforeSha256, text }) => ({
+    path, beforeSha256, afterSha256: text === null ? null : digest(text)
+  }))
+}
+
+function sameSource(before, after) {
+  return before.dev === after.dev && before.ino === after.ino && before.size === after.size &&
+    before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs
+}
+
+function sourceHashSync(root, name) {
+  const path = regularPathSync(root, name)
+  let before
+  try { before = lstatSync(path, { bigint: true }) }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    regularPathSync(root, name)
+    return null
+  }
+  if (!before.isFile() || before.isSymbolicLink()) throw new Error('编辑文件不是普通文件：' + name)
+  const file = openSync(path, 'r')
+  try {
+    const opened = fstatSync(file, { bigint: true })
+    if (!opened.isFile() || !sameSource(before, opened)) throw new Error('核对期间文件已变化：' + name)
+    if (opened.size > BigInt(maxSource)) throw new Error('核对文件超过 2 MiB：' + name)
+    regularPathSync(root, name)
+    const bytes = Buffer.alloc(maxSource + 1)
+    let size = 0
+    while (size < bytes.length) {
+      const count = readSync(file, bytes, size, bytes.length - size, null)
+      if (!count) break
+      size += count
+    }
+    if (size > maxSource) throw new Error('核对文件超过 2 MiB：' + name)
+    const after = fstatSync(file, { bigint: true })
+    const current = lstatSync(regularPathSync(root, name), { bigint: true })
+    if (after.size !== BigInt(size) || !sameSource(opened, after) || !sameSource(opened, current)) {
+      throw new Error('核对期间文件已变化：' + name)
+    }
+    return digest(bytes.subarray(0, size))
+  } finally { closeSync(file) }
+}
+
+export function inspectEdits(goal) {
+  const pending = goal.inFlight
+  if (!Array.isArray(pending?.editHashes) || !pending.editHashes.length || pending.editHashes.length > 16) {
+    if (pending?.phase !== 'editing' || !Array.isArray(pending.edits) || !pending.edits.length || pending.edits.length > 16) return
+    return { files: [], states: pending.edits.map(path => ({ path, state: 'unknown', written: false, applied: false })) }
+  }
+  const written = new Set(Array.isArray(pending.writtenFiles) ? pending.writtenFiles : [])
+  const firstUnknown = pending.editHashes.findIndex(edit => !written.has(edit?.path))
+  const files = []
+  const states = pending.editHashes.map((edit, index) => {
+    let applied = false
+    let state, error
+    try {
+      validPath(edit?.path)
+      const validHash = value => value === null || typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+      if (!validHash(edit.beforeSha256) || !validHash(edit.afterSha256)) throw new Error('编辑摘要无效，请核对原始执行记录。')
+      applied = written.has(edit.path)
+      const actual = sourceHashSync(goal.workspace, edit.path)
+      state = actual === edit.afterSha256 ? 'after' : actual === edit.beforeSha256 ? 'before' : 'changed'
+      if (index === firstUnknown && state === 'after' && edit.afterSha256 !== edit.beforeSha256) applied = true
+    } catch (cause) { state = 'unavailable'; error = cause.message }
+    if (applied) files.push(edit.path)
+    return { path: edit?.path, state, written: written.has(edit?.path), applied, ...(error && { error }) }
+  })
+  return { files: [...new Set(files)], states }
+}
+
 async function verifySource(root, edit) {
   const current = await readSource(root, edit.path, maxSource)
   if (current.sha256 !== edit.beforeSha256) throw new Error('写入前发现文件变化，请核对：' + edit.path)
 }
 
-export async function writeEdits(goal, edits, attemptId) {
+export async function writeEdits(goal, edits, attemptId, onWritten, signal) {
+  signal?.throwIfAborted()
   const temporary = join(goal.runtime, 'edits', attemptId)
   await mkdir(temporary, { recursive: true })
+  signal?.throwIfAborted()
   // Prepare all files and recheck the entire batch before touching the worktree.
   for (const [index, edit] of edits.entries()) {
+    signal?.throwIfAborted()
     if (edit.text !== null) await writeFile(join(temporary, String(index)), edit.text, { encoding: 'utf8', flush: true })
+    signal?.throwIfAborted()
   }
   if (edits.length > 1) {
-    for (const edit of edits) await verifySource(goal.workspace, edit)
+    for (const edit of edits) {
+      await verifySource(goal.workspace, edit)
+      signal?.throwIfAborted()
+    }
   }
   for (const [index, edit] of edits.entries()) {
+    signal?.throwIfAborted()
     await verifySource(goal.workspace, edit)
+    signal?.throwIfAborted()
     const target = await regularPath(goal.workspace, edit.path)
+    signal?.throwIfAborted()
     if (edit.text === null) {
       await rm(target)
     } else {
       await mkdir(dirname(target), { recursive: true })
+      signal?.throwIfAborted()
       await rename(join(temporary, String(index)), target)
     }
+    if (onWritten) await onWritten(edit.path)
+    signal?.throwIfAborted()
   }
 }

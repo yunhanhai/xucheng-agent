@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { taskExecution } from '../src/plan.mjs'
 import { progress, reply, service } from './model-support.mjs'
 import { until, waitForExit } from './support.mjs'
 
@@ -616,4 +617,38 @@ test('汇总验收中收到新要求并暂停，重启核对后先重规划再�
   assert.equal(readFileSync(join(review.workspace, 'initial.txt'), 'utf8'), 'ok')
   assert.equal(review.lastRealTest.passed, true)
   assert.equal(f.requests.length, 6)
+})
+
+test('文件阶段核对进入任务执行记录，遵循修订与完成位置并保留旧未知记录', () => {
+  const task = { id: 'files', revision: 0, completedStep: 3 }
+  const checkpoint = (number, editedFiles) => ({ number, editedFiles,
+    input: { plan: { task } } })
+  const recovery = (afterStep, files, assignment = task) => ({ action: 'reconciled', afterStep,
+    task: assignment, editedFiles: files, editStates: files.map(path => ({ path, state: 'after', applied: true })) })
+  const goal = { testCmd: ['node', 'check.mjs'], checkpoints: [checkpoint(1, []), checkpoint(2, ['beta.txt']), checkpoint(3, [])],
+    errors: [
+      recovery(1, ['alpha.txt']),
+      recovery(3, ['later.txt']),
+      recovery(0, ['older.txt'], { id: task.id, revision: 1 }),
+      { action: 'reconciled', task, afterStep: 0, editedFiles: ['unknown.txt'] }
+    ] }
+  const before = structuredClone(goal)
+  assert.deepEqual(taskExecution(goal, task), { editedFiles: ['alpha.txt', 'beta.txt'], totalFiles: 2, checks: [], totalChecks: 0 })
+  assert.deepEqual(goal, before)
+  const active = { ...task, completedStep: undefined }
+  assert.deepEqual(taskExecution(goal, active).editedFiles, ['alpha.txt', 'beta.txt', 'later.txt'])
+})
+
+test('文件核对保留最近十六个实际路径与完整总数，无效报告不会生成命令记录', () => {
+  const task = { id: 'files', revision: 2 }
+  const goal = { checkpoints: [], errors: Array.from({ length: 20 }, (_, index) => ({
+    action: 'reconciled', task, afterStep: 0, at: String(index).padStart(2, '0'),
+    editedFiles: ['file-' + index + '.txt'], editStates: [{ state: 'after', applied: true }],
+    ...(index === 0 && { attemptId: 'real', check: { id: 'wrong', purpose: 'tool', passed: true } })
+  })) }
+  const actual = taskExecution(goal, task)
+  assert.equal(actual.totalFiles, 20)
+  assert.deepEqual(actual.editedFiles, Array.from({ length: 16 }, (_, index) => 'file-' + (index + 4) + '.txt'))
+  assert.deepEqual(actual.checks, [])
+  assert.equal(actual.totalChecks, 0)
 })

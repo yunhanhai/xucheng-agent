@@ -1844,6 +1844,10 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     assert.equal(reconciliation.task.id, taskId)
     assert.equal(reconciliation.task.revision, 0)
     assert.equal(reconciliation.task.description, assignments[0].description)
+    const confirmedEdit = reconciliation.editStates.find(file => file.path === path)
+    assert.equal(confirmedEdit.state, 'after')
+    assert.equal(confirmedEdit.applied, true)
+    assert.equal(confirmedEdit.written, true)
     const recoveredRecord = '[data-reconciled-check="' + cancelled.id + '"]'
     const recoveredDetails = recoveredRecord + ' details'
     await until('核对记录中可查看真实中断工具', () => evaluate(`document.querySelector(${JSON.stringify(recoveredRecord)})?.querySelector('.operation').textContent.includes('已中断')`))
@@ -1852,6 +1856,7 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     await evaluate(`document.querySelector(${JSON.stringify(recoveredDetails)}).querySelector('summary').click();true`)
     const frozen = await evaluate(`document.querySelector(${JSON.stringify(recoveredDetails)}).innerText`)
     assert.ok(frozen.includes(assignments[0].description) && frozen.includes('修订 0') && frozen.includes(repair.input.session.id))
+    assert.ok(frozen.includes('文件核对') && frozen.includes('核对确认写入') && frozen.includes(path))
     await evaluate(`document.querySelector(${JSON.stringify(recoveredRecord)}).querySelector('.operation[data-check="${cancelled.id}"]').click();true`)
     await until('核对记录按 ID 打开原中断报告', () => evaluate(`document.querySelector('[data-check-detail]')?.dataset.checkDetail==='${cancelled.id}'`))
     assert.equal(await evaluate("document.getElementById('check-output').textContent"), cancelled.output.replaceAll('\r\n', '\n'))
@@ -2188,6 +2193,76 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     assert.equal(await evaluate("document.getElementById('check-output').textContent.trim()"), '批发：2 箱合计 120 元')
     assert.deepEqual(await composerState(), ['核对按箱价格', 'node bulk.test.mjs'])
     t.diagnostic('管道延迟零售报告至批发报告显示后再返回，当前验收 ID、真实输出和追问草稿均未被替换')
+
+    // Replay native receipts and file confirmations through the desktop status endpoint.
+    const confirmedSession = { id: 'confirmed-native-source', number: 1, turns: 1, requests: 1 }
+    const nativeReceipt = { threadId: 'confirmed-native-thread', turnId: 'confirmed-native-turn', mode: 'started' }
+    const confirmedView = { ...afterFinish, id: 'confirmed-native-files-view', title: '核对已确认的原生答复与文件阶段',
+      state: 'paused', checkpoints: [], notes: [], errors: [], plan: undefined, quality: undefined,
+      lastRealTest: null, lastCommand: null, session: confirmedSession,
+      inFlight: { id: 'confirmed-native-attempt', sessionId: confirmedSession.id, answered: true, native: nativeReceipt } }
+    projects.push(confirmedView)
+    await click('refresh')
+    await until('原生确认视图可查看', () => evaluate(`!!document.querySelector('.goal-link[data-id="${confirmedView.id}"]')`))
+    await switchChat(confirmedView.id)
+    await until('暂停时显示已确认答复与段内轮数', () => evaluate("document.querySelector('.activity')?.textContent.includes('模型答复已确认，待核对本轮操作')"))
+    assert.equal(await evaluate("document.querySelector('.attention h2').textContent"), '模型答复已确认，待核对本轮操作')
+    let confirmedText = await evaluate("document.querySelector('.activity').textContent")
+    for (const text of ['本段已计 1 轮', nativeReceipt.threadId, nativeReceipt.turnId]) assert.ok(confirmedText.includes(text))
+    assert.equal(await evaluate("document.querySelectorAll('.assistant-message').length"), 0)
+    confirmedView.state = 'running'
+    await click('refresh')
+    await until('确认后显示本轮调用仍在处理', () => evaluate("document.querySelector('.activity')?.textContent.includes('模型答复已确认，本轮调用仍在处理')"))
+    confirmedView.state = 'paused'
+    confirmedView.inFlight.phase = 'editing'
+    confirmedView.inFlight.edits = ['confirmed-write.txt', 'attempt-only.txt']
+    confirmedView.inFlight.writtenFiles = ['confirmed-write.txt']
+    await click('refresh')
+    await until('文件阶段显示记录写入与尝试路径', () => evaluate("document.querySelector('.activity')?.textContent.includes('attempt-only.txt')"))
+    confirmedText = await evaluate("document.querySelector('.activity').textContent")
+    assert.ok(confirmedText.includes('已记录写入') && confirmedText.includes('confirmed-write.txt') && confirmedText.includes('尝试编辑（结果需核对）'))
+    assert.equal(await evaluate("document.querySelector('.attention h2').textContent"), '模型答复已确认，待核对本轮操作')
+    const confirmedAt = new Date().toISOString()
+    confirmedView.inFlight = null
+    confirmedView.errors.push({ at: confirmedAt, action: 'superseded', sessionId: confirmedSession.id,
+      session: { ...confirmedSession }, native: nativeReceipt, attemptId: 'confirmed-native-attempt', message: '已有答复按新要求重新核对。' })
+    confirmedView.session = { id: 'confirmed-native-next', number: 2, turns: 0, requests: 0, reason: '按新要求接续' }
+    await click('refresh')
+    await until('更新要求后保留原生确认详情', () => evaluate(`!!document.querySelector('[data-detail="reconciled-0"]')`))
+    await evaluate(`document.querySelector('[data-detail="reconciled-0"]').open=true;true`)
+    const supersededText = await evaluate(`document.querySelector('[data-detail="reconciled-0"]').textContent`)
+    for (const text of ['模型答复已确认', '本段已计 1 轮', nativeReceipt.threadId, nativeReceipt.turnId]) assert.ok(supersededText.includes(text))
+    const reconciledSession = { ...confirmedView.session, turns: 1, requests: 1 }
+    confirmedView.errors.push({ at: new Date(Date.parse(confirmedAt) + 1000).toISOString(), action: 'reconciled',
+      sessionId: reconciledSession.id, session: reconciledSession,
+      native: { ...nativeReceipt, threadId: 'reconciled-native-thread', turnId: 'reconciled-native-turn' },
+      attemptId: 'reconciled-native-attempt', message: '已核对文件阶段。', attemptedFiles: ['confirmed-write.txt', 'before.txt', 'changed.txt', 'unavailable.txt'],
+      editedFiles: ['confirmed-write.txt'], editStates: [
+        { path: 'confirmed-write.txt', state: 'after', written: true, applied: true },
+        { path: 'before.txt', state: 'before', written: false, applied: false },
+        { path: 'changed.txt', state: 'changed', written: false, applied: false },
+        { path: 'unavailable.txt', state: 'unavailable', written: false, applied: false, error: '当前文件无法读取。' }
+      ] })
+    confirmedView.errors.push({ at: new Date(Date.parse(confirmedAt) + 2000).toISOString(), action: 'reconciled',
+      sessionId: reconciledSession.id, message: '旧尝试路径待核对。', editedFiles: ['legacy-attempt.txt'] })
+    confirmedView.session = { id: 'confirmed-native-latest', number: 3, turns: 0, requests: 0, reason: '核对后接续' }
+    await click('refresh')
+    await until('核对记录与旧尝试详情可查看', () => evaluate(`!!document.querySelector('[data-detail="reconciled-2"]')`))
+    await evaluate("for(const detail of document.querySelectorAll('.reconciled-record details')) detail.open=true;true")
+    const fileText = await evaluate(`document.querySelector('[data-detail="reconciled-1"]').textContent`)
+    for (const text of ['confirmed-write.txt · 核对确认写入', 'before.txt · 当前与写前内容一致',
+      'changed.txt · 当前内容已有变化', 'unavailable.txt · 当前文件无法核对', 'reconciled-native-thread', 'reconciled-native-turn']) assert.ok(fileText.includes(text))
+    const legacyText = await evaluate(`document.querySelector('[data-detail="reconciled-2"]').textContent`)
+    assert.ok(legacyText.includes('尝试编辑（结果需核对）') && legacyText.includes('legacy-attempt.txt'))
+    assert.ok(!legacyText.includes('核对确认写入'))
+    assert.equal(await evaluate("document.querySelectorAll('.assistant-message').length"), 0)
+    assert.deepEqual(readFileSync(f.file), savedGoals)
+    await capture('confirmed-native-files')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 880, deviceScaleFactor: 1, mobile: false })
+    assert.ok(await evaluate("document.documentElement.scrollWidth<=innerWidth && [...document.querySelectorAll('.reconciled-record,.message-controls details')].every(element=>element.scrollWidth<=element.clientWidth)"))
+    await capture('confirmed-native-files-narrow')
+    await cdp('Emulation.clearDeviceMetricsOverride')
+    t.diagnostic('原生确认答复、段内计量、superseded与reconciled保留thread/turn，文件状态与旧尝试含义可核对，原存档字节一致')
 
     // Replay a legacy interruption and the following reconciliation on the same conversation.
     const savedText = f.onDisk(textGoal.id)

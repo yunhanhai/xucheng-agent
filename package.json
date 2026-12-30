@@ -1,7 +1,7 @@
 {
   "name": "xucheng-agent",
   "productName": "续程 Agent",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "private": true,
   "description": "支持独立后台和跨会话续跑的个人代码 Agent",
   "license": "MIT",

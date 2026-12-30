@@ -4,6 +4,9 @@
 
 ## 当前已完成
 
+- **0.3.8 中断确认计轮与编辑交接。** 原生轮次成功且有非空终答时立即保存回执、已计标记与用量，网关收尾期间暂停或重启保留已收到的答复。空输出、纯空白与仅进度消息沿重试路径处理。正常完成与失败处理跳过已计的答复。补充要求与修订任务保留原生来源及独立会话计数快照。
+- 写文件前保存各项修改前后摘要，逐文件成功后持久记录结果。核对时用受保护的同步有界读取确认实际文件状态，已完成记录保留历史依据，摘要补认限于首个未回执项。确认的文件编辑进入原任务执行记录与新段交接。暂停时阻止后续批写，停止后台待已有任务结束后释放单写者管道。新增信息复用格式 10。
+
 - **0.3.7 已核对恢复报告与执行归属。** 计划请求保存任务与周期快照，在途修订后保留原任务要求。`src/model-run.mjs` 在人工核对事务中保存经校验且匹配本次操作的报告摘要；`src/plan.mjs` 合并已提交步骤与核对记录，按报告 ID 去重并遵循任务修订及完成边界。`src/check-history.mjs`、`src/code-files.mjs` 为模型目录和正文派生执行归属，坏报告保留后台来源，磁盘自带归属由后台校准。恢复报告进入后续任务、汇总与独立复核。[使用说明](README.md)
 - `src/goals.mjs` 与 `src/daemon.mjs` 使用冻结的任务信息记录恢复事件并投影桌面，格式 10 保存任务快照、核对摘要和报告归属，兼容格式 1 至 9。`web/plan.js`、`web/conversation.js` 显示“中断后核对”、任务修订、计划周期与来源会话。旧请求按同会话记录及可证明的未修订任务回退，无法可靠恢复的旧归属保留已有信息。
 
@@ -93,6 +96,40 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.8 中断确认后的计轮与文件交接（2026-12-30）
+
+从 main 的 `6116233` 接续。当前源码、测试与开发数据在 D 盘项目工作区，所有构建与测试先加载 `scripts/project-env.ps1`。
+
+**复现与修复**
+
+- 官方 Codex CLI 0.180.0 的本机 Responses 流复现了空原生收尾多计 1 轮，以及有效终答在网关清理期间暂停后漏计 1 轮。`src/magpie.mjs` 在非空终答和成功结束时确认答复，`src/daemon.mjs` 回调按请求 ID、信号与运行状态原子保存计轮、原生回执及用量。`completeTurn`、`failTurn` 和代码操作共用已计标记，格式错误但有内容的答复仍计轮。[原生复现](artifacts/audit-038-native.log)
+- 同段规划补充要求时旧事件计数从 1／1 漂移到 2／2，已使用独立会话快照。修订任务与追问在网关收尾时保留原任务和回执。停止后台期间保留单写者管道，已有任务退出后再释放，第二个后台在此期间得到 `EADDRINUSE`。
+- Windows 文件共享读锁使 alpha 成功写入、beta 的 rename 返回 `EPERM`。旧版核对后后续任务只收到 beta 的路径。现写入前保存摘要，逐文件保存成功结果。核对结果按受保护路径、最大 2 MiB＋1 的文件描述符读取与 bigint 文件身份／时间校验生成，打开后文件变化或消失标为无法确认。摘要补认限于首个无回执项，后续用户自行补成的文件保留未确认状态。已确认编辑按任务修订和完成边界合并，带入后续任务与新段，报告按原有规则产生。[旧文件漏记](artifacts/audit-038-file-recovery-before.json) · [最终CLI复现](artifacts/audit-038-file-recovery.json)
+
+**已经完成的专项**
+
+- 原生公开专项 4／4 通过，10 场景复验通过。空输出、空白、commentary和断流均不计轮，非空格式错计 1 轮。有效终答后暂停重启，核对保留原段 1 轮和回执，新段实际改写 total.mjs并完成 Node 验算 `3×199=597`。模型响应为本机固定测试服务，CLI、后台及官方 app-server实际执行。[公开专项](artifacts/native-038-public-after.log) · [10 场景](artifacts/native-038-cases-after.log)
+- 新同段规划快照、停机与相关暂停 3／3 通过。旧事件计数保持 1／1，同段实际交接为 2／2。清理栅栏释放前第二个后台退出，旧档相同，释放后重启保留原生回执及 UNKNOWN_OUTCOME；旧文件操作没有重放。该测试文件现包含 6 项回归。[测试](test/native-turn.test.mjs)
+- 文件与计划新边界 11／11 通过，异步校验取消 1／1、完整 code-files 18／18 通过。最终 CLI 案例目标 `d363001e-a1cb-435f-bfc7-38a80607e361` 在后台重启后核对 alpha、补写 beta，下一任务收到两个实际文件，`totalFiles=2`、`totalChecks=0`。真实验收、finish及原项目干净状态通过，本次后台退出。[文件边界](artifacts/audit-038-file-boundaries.log) · [取消专项](artifacts/audit-038-file-abort-validation.log) · [18 项回归](artifacts/audit-038-code-files-final.log) · [CLI最终日志](artifacts/audit-038-file-recovery-final.log)
+- 新段交接文件专项 1／1 通过，前段已确认文件去重送达，其他段记录及旧尝试保留原位置。[交接专项](artifacts/handoff-038-files.log)
+
+**完整入口与交付验收**
+
+- `npm.cmd test` 最终 **173／173 通过，0 跳过**，覆盖新增6项原生客户端回归、文件摘要与取消边界、旧格式、命令报告与计划／复核。`npm.cmd run test:desktop` 源码和 `node scripts/check-desktop.mjs '<解压包>\Xucheng Agent.exe'` Windows完整桌面均通过，各56次模拟请求。确认状态、回执、核对文件、旧尝试、刷新与390px按实际数据展示。首版新增桌面选择器的字符串引号已修正，最终脚本语法与桌面均通过。[全量](artifacts/confirmation-038-full.log) · [源码桌面](artifacts/confirmation-038-desktop-dev.log) · [Windows桌面](artifacts/confirmation-038-desktop-win.log)
+- `node scratch/confirmation-files.mjs` 从已完成的源码现场只读生成proof，包版附加目录实际重做一次文件锁与重启核对。两版各6答复／5检查点／5段，段内为1、1、2、1、1，满足2轮上限。第一项两文件部分写入后核对只确认alpha，后续补写beta，第二项接收两个实际路径，保留两项任务及2份通过报告，finish完成、原项目干净。Win目标 `fe1237cb-2b37-4961-aaf1-293f905f94e5` 的文件／报告／CLI原文核对通过，后台停止。首次proof模型字段已改为实际 `goal.model.name`，Win现场按一次执行保留。[源码文件案例](artifacts/confirmation-files-dev.json) · [Windows文件案例](artifacts/confirmation-files-win.json)
+- `node scratch/confirmation-native.mjs '<解压包>'` 使用包内Node／CLI／后台与官方Codex0.180.0，在本机固定Responses服务复测10目标。21派发／13确认答复／11检查点／13段／3交接／20原生线程，9目标完成、1预设模型缺失目标blocked，18份实际Node报告全部退出0。每段1／2轮逐次核对，502所在段为3请求2轮，之后新线程接续。选中暂停案例 `9d877677-76e3-43fd-89fd-0329bdb9129c` 首段1请求／1答复／0检查点，核对保留回执，第二段1请求／1答复／1检查点，自动验收和finish复验均确认0、199、597分。21／21 app-server及两个后台退出，真实供应商调用0，存档与18报告摘要匹配。[原生Windows案例](artifacts/confirmation-native-win.json) · [运行日志](artifacts/confirmation-native-win-console.log)
+- `npm.cmd run dist:win` 生成0.3.8便携目录、Windows ZIP、源码ZIP和SHA。解压副本2,057文件与正式包逐项SHA一致，初次包验收核对52个产品源码／说明文件、79个源码条目和2,057个便携文件。最终交接及依赖说明由 `& .\artifacts\verify-0.3.8.ps1 -SyncDocs` 同步到包目录与两个ZIP。Windows为未签名预览包。[构建](artifacts/confirmation-038-build.log) · [解压比对](artifacts/confirmation-038-copy.json) · [初次包校验](artifacts/confirmation-038-release-before.json)
+- 指定线路的原Magpie已更新0.1.7900。复制当前exe／com到D盘隔离Portable，两个SHA与版本匹配；独立网关、私有direct、原provider ID／主机／凭据与唯一完整 `xingchiapi/gpt-6.3-astra` 核对通过。通过正常代码入口实际派发1次，原生medium／完整ID匹配，首请求HTTP404／model_not_found，当前账户组没有支持该模型的账号。0答复／检查点／报告／成功原生回执，工作树diff为空，12组36断言验算保留初始8组偏差。新测试后台与私有Magpie及父进程退出，临时授权0，原GUI继续运行。真实模型的工具调用、持续编码、交接与独立复核仍待指定供应商路由可用后验证。[预检](artifacts/provider-038-precheck.json) · [新版模型实测](artifacts/confirmation-real-038.json) · [最终清理](artifacts/provider-038-portable-final.json)
+
+- 正式0.3.8包内 GoalStore／plan／报告读取接口只读加载15目录、26目标、20任务，格式3、5、6、7、8、9、10。15份存档、112份运行报告和7份参考报告共134文件逐字节一致，目录清单相同。90份报告归属、42处输入归属、4行文件确认状态以及NativeWin的11检查点和2错误回执与参考计量核对通过，新增模型请求0。[历史兼容](artifacts/confirmation-038-legacy.json)
+
+- `node scratch/confirmation-view.mjs` 使用正式0.3.8包顺序回看文件与原生两组案例，每组3张截图均已逐张检查。文件案例的5已提交回复／5段、alpha已确认与beta写前状态、两任务执行路径及2报告匹配。原生列表10目标可读，选中暂停目标首段1请求／1确认答复／0检查点，第二段1请求／1答复／1检查点，新线程ID和原生回执匹配，Node再次确认0、199、597分。原报告详情／内联、390px、重开和关窗后后台重连通过，两组存档、2＋18份报告及4＋39个工作树文件逐字节一致，新增模型请求0。回看通过启动环境临时选聊天连接与空密钥，原native目标的Magpie配置保留于存档，读取过程由实际字节验收确认。自己的后台和窗口已退出。[持久回看](artifacts/confirmation-038-view.json) · [文件核对截图](artifacts/confirmation-views/files-reconciliation.png) · [原生计轮截图](artifacts/confirmation-views/native-reconciliation.png)
+- `& .\scratch\check-confirmation-start.ps1` 实际打开 `artifacts/Open-Confirmation-0.3.8.cmd`，确认正式包、6模拟答复／5检查点／5段、两任务和2报告。关窗后重连同一后台，存档／报告字节一致，本次后台退出。[回看启动器](artifacts/Open-Confirmation-0.3.8.cmd) · [启动验收](artifacts/confirmation-038-launch.json)
+- 核对解压副本与正式包2,057文件、337进程、5项目／18注册工作树及890脚本后，标记 `scratch/portable-check-0.3.8_可删除+2026-12-30`。实际运行引用和副本相关活进程均为0，所有案例、源工程、首次失败及真实模型证据保留，校验助手默认使用正式包。[清理预览](artifacts/confirmation-038-cleanup-preview.json) · [标记结果](artifacts/confirmation-038-cleanup.json)
+- 最终 `& .\artifacts\verify-0.3.8.ps1 -SyncDocs` 同步交接及依赖说明，并核对源码／便携文件与SHA-256。GitHub、Gitee的公开main同步本轮提交，当前源工作树与两边提交一致。两个公共仓库继续提供源码，运行数据和案例保存在本机项目目录。[最终包验收](artifacts/confirmation-038-release.json) · [公开同步记录](artifacts/public-release-0.3.8.json)
+
+旧真实模型现场和全部0.3.7包／报告继续保留。
 
 ### 0.3.7 暂停恢复后的真实执行记录（2026-12-30）
 
@@ -901,6 +938,8 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 项目环境脚本将临时目录、npm 缓存和默认数据目录分别指向 `scratch\tmp`、`scratch\npm-cache` 和 `data\`。M1 的进程与磁盘测试使用两步演示执行器，M2 的模拟服务覆盖跨会话与限流，M3 已运行真实代码验收命令。线上模型质量、机器并发能力和与 Hermes 的同条件对比仍待后续验证。
 
 ## 下一步可直接执行
+
+0.3.8 接手时核对当前 Git 状态、版本、公开仓库 main 与本节实际验收。先加载项目环境。`node scratch/confirmation-files.mjs` 读取源码已保存的文件核对案例，附加 `artifacts/Xucheng-Agent-0.3.8-win-x64` 可重做包版；`node scratch/confirmation-native.mjs 'artifacts/Xucheng-Agent-0.3.8-win-x64'` 重做官方 Codex 加本机固定响应的10场景。两脚本生成新的隔离案例，原记录继续保留。`node scratch/confirmation-view.mjs` 使用正式包回看当前文件与原生计轮案例，`artifacts/Open-Confirmation-0.3.8.cmd` 打开已完成的文件核对案例。`& .\artifacts\verify-0.3.8.ps1` 可复查最终源码、便携文件和SHA。真实编码目标 `29f2dc0b-9d7c-44be-9799-bfafce2a63b4` 使用指定完整ID，在新版Magpie0.1.7900上仍受供应商model_not_found阻塞。指定路由可用后可通过正常代码入口继续已有目标，核对请求、原生轮次、工具报告、自动交接与独立验算。
 
 0.3.7 接手时核对 `git status -sb`、版本、当前提交、GitHub 与 Gitee 的 `main` 和本节实际验证。`node scratch/recovery-case.mjs` 重做两次工具暂停、重启核对及在途修订的持续编码演练，包版附加正式便携目录。`node scratch/recovery-view.mjs` 回看保存记录，包版传入 `artifacts/Xucheng-Agent-0.3.7-win-x64`，`artifacts/Open-Recovery-0.3.7.cmd` 打开 16 次答复的 Windows 案例。完整文件及 SHA 可用 `& .\artifacts\verify-0.3.7.ps1` 复查。真实模型测试使用上文的项目内 Portable、独立地址与 direct，完整 ID 仍为 `xingchiapi/gpt-6.3-astra`。`node scratch/recovery-real-037.mjs` 可直接通过正常编码入口验证编码、目录／报告读取、跨段、独立复核及独立验算，`node scratch/provider-037-portable.mjs` 用于独立诊断网关和 Codex 请求。当前真实编码目标为 `09dd2cc3-cc6a-4e4f-9d46-751363145348`，明确阻塞是指定供应商的 `model_not_found`，现场与工作树在真实编码报告中。模型目录记录当时状态，实际派发沿用已授权完整 ID。
 
