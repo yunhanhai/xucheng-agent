@@ -328,17 +328,18 @@ export class GoalStore {
     if (!pause && current.inFlight && !checked) {
       throw new CommandError('上次执行结果尚未确认。请核对后使用 resume 目标ID --checked "核对记录"。')
     }
-    if (!pause && current.inFlight?.workerPid) {
-      try {
-        process.kill(current.inFlight.workerPid, 0)
-        throw new CommandError('上次命令的工作进程仍在退出，请稍后再继续。')
-      } catch (error) { if (error.code !== 'ESRCH') throw error }
-    }
     if (checked !== undefined && !current.inFlight) throw new CommandError('该目标没有待核对的请求。')
     return this.change(id, goal => {
       if (!pause && goal.inFlight) {
         const note = requiredText(checked, 4000, '核对记录')
         recoverCheck(goal)
+        // A validated report confirms command completion even after the worker PID is reused.
+        if (goal.inFlight.workerPid && (goal.inFlight.phase !== 'check' || goal.inFlight.reportError)) {
+          try {
+            process.kill(goal.inFlight.workerPid, 0)
+            throw new CommandError('上次命令的工作进程仍在退出，请稍后再继续。')
+          } catch (error) { if (error.code !== 'ESRCH') throw error }
+        }
         if (goal.inFlight.reportError) {
           goal.errors.push({
             at: new Date().toISOString(), sessionId: goal.session.id, attemptId: goal.inFlight.id,

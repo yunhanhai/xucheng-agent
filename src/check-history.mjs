@@ -66,12 +66,10 @@ function expectedCheck(goal, id) {
   // Bind a tool report to the actual launch, even after the user changes permissions.
   const check = goal.checkpoints?.find(step => step.check?.id === id)?.check
   if (check?.purpose === 'tool') return check
-  // The review links must reopen the same outcome that the reviewer received, including a failed test.
-  if (goal.quality) {
-    if (goal.lastRealTest?.id === id) return goal.lastRealTest
-    const prior = goal.checkpoints.find(step => step.input.lastRealTest?.id === id)
-    if (prior) return prior.input.lastRealTest
-  }
+  // Reopen the outcome already received by the model, including an earlier failed finish.
+  if (goal.lastRealTest?.id === id) return goal.lastRealTest
+  const prior = goal.checkpoints?.find(step => step.input?.lastRealTest?.id === id)
+  if (prior) return prior.input.lastRealTest
   return goal.errors?.find(error => error.action === 'reconciled' && error.attemptId === id && error.check?.id === id)?.check ||
     goal.errors?.find(error => error.attemptId === id && error.purpose === 'tool') ||
     check && { ...check, purpose: check.purpose || 'model' }

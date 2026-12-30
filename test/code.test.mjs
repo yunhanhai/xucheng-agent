@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { problem, progress, reply, service } from './model-support.mjs'
@@ -732,6 +732,95 @@ test('审查后补充要求必须先续跑，完成前再次检查文件与真�
   assert.equal((await f.run('finish', goal.id)).state, 'completed')
 })
 
+for (const restart of [false, true]) {
+  test('完成前复验收尾快照异常保留报告，' + (restart ? '重启后核对' : '直接核对') + '可继续完成', async t => {
+    const initial = 'export const answer = 0\n'
+    const fixed = 'export const answer = 42\n'
+    let continuing = false
+    let finishReport
+    const f = await service(t, (res, { input }) => {
+      if (input.quality?.stage === 'reviewing') return reply(res, {
+        ...progress('done', '独立核对42', '源码与Node验收一致'),
+        review: { verdict: 'pass', scenario: '导入calc.mjs', expected: '42', actual: '导出42',
+          impact: 'check.mjs使用该答案', paths: ['calc.mjs'] }
+      })
+      if (!continuing) return reply(res, { ...progress('done', '修正答案', '等待实际验收'),
+        edits: [edit('calc.mjs', initial, fixed)] })
+      assert.equal(input.lastRealTest.id, finishReport.id)
+      assert.equal(input.lastRealTest.purpose, 'finish')
+      assert.equal(input.lastRealTest.passed, true)
+      assert.equal(input.lastRealTest.workspaceHash, undefined)
+      reply(res, progress('done', '核对已恢复的源码', '允许重新验收'))
+    })
+    const check = [
+      "import assert from 'node:assert/strict'",
+      "import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'",
+      "import { answer } from './calc.mjs'",
+      'assert.equal(answer, 42)',
+      "if (existsSync('snapshot.flag')) {",
+      "  rmSync('calc.mjs')",
+      "  mkdirSync('calc.mjs')",
+      "  writeFileSync('calc.mjs/source.mjs', 'export const retained = true\\n')",
+      "  console.log('finish replaced the source file with a directory')",
+      '}',
+      "console.log('verified 42')", ''
+    ].join('\n')
+    const { repo, git } = project(f.home, { 'check.mjs': check, '.gitignore': 'snapshot.flag\n' })
+    const goal = await submit(f, repo, '核对收尾快照异常', '--rounds', '1', '--retries', '0',
+      ...(restart ? ['--quality-review'] : []))
+    for (let count = 1; count <= (restart ? 2 : 1); count++) await until('首次模型请求', () => f.requests[count - 1])
+    const reviewed = await f.state(goal.id, 'review')
+    writeFileSync(join(goal.workspace, 'snapshot.flag'), 'run')
+    await assert.rejects(f.run('finish', goal.id), { code: 1, stderr: /路径含链接或特殊文件/ })
+    const pending = await f.run('status', goal.id)
+    assert.equal(pending.state, 'review')
+    assert.equal(pending.inFlight.phase, 'check')
+    assert.equal(pending.inFlight.sessionId, undefined)
+    assert.deepEqual(pending.lastRealTest, reviewed.lastRealTest)
+    assert.deepEqual(pending.session, reviewed.session)
+    finishReport = await f.run('check', goal.id, pending.inFlight.id)
+    assert.equal(finishReport.purpose, 'finish')
+    assert.equal(finishReport.passed, true)
+    assert.equal(finishReport.workerPid, pending.inFlight.workerPid)
+    assert.equal(finishReport.workspaceHash, undefined)
+    assert.match(finishReport.output, /finish replaced the source/)
+    const reportPath = join(goal.runtime, 'checks', finishReport.id + '.json')
+    const reportBytes = readFileSync(reportPath)
+    await assert.rejects(f.run('resume', goal.id), { code: 1, stderr: /核对/ })
+    await waitForExit(pending.inFlight.workerPid)
+    if (restart) {
+      await f.stop()
+      await f.run('start')
+      const recovered = await f.run('status', goal.id)
+      assert.equal(recovered.state, 'blocked')
+      assert.equal(recovered.inFlight.id, finishReport.id)
+      assert.deepEqual(recovered.lastRealTest, finishReport)
+    }
+    rmSync(join(goal.workspace, 'calc.mjs', 'source.mjs'))
+    rmdirSync(join(goal.workspace, 'calc.mjs'))
+    writeFileSync(join(goal.workspace, 'calc.mjs'), fixed)
+    rmSync(join(goal.workspace, 'snapshot.flag'))
+    continuing = true
+    const countBefore = f.requests.length
+    const resumed = await f.run('resume', goal.id, '--checked', '已核对本次报告与退出进程，源码目录已恢复')
+    const record = resumed.errors.find(error => error.action === 'reconciled' && error.attemptId === finishReport.id)
+    assert.equal(record.check.purpose, 'finish')
+    assert.equal(record.check.passed, true)
+    assert.deepEqual(resumed.checkpoints, reviewed.checkpoints)
+    for (let count = 1; count <= (restart ? 2 : 1); count++) {
+      await until('核对后的模型请求', () => f.requests[countBefore + count - 1])
+    }
+    const stable = await f.state(goal.id, 'review')
+    assert.equal(stable.lastRealTest.passed, true)
+    assert.notEqual(stable.lastRealTest.id, finishReport.id)
+    assert.equal((await f.run('finish', goal.id)).state, 'completed')
+    assert.deepEqual(await f.run('check', goal.id, finishReport.id), finishReport)
+    assert.deepEqual(readFileSync(reportPath), reportBytes)
+    assert.equal(readFileSync(join(repo, 'calc.mjs'), 'utf8'), initial)
+    assert.equal(git('status', '--porcelain').toString(), '')
+  })
+}
+
 for (const planned of [false, true]) {
   const mode = planned ? '主会话汇总' : '直接编码'
 
@@ -1022,4 +1111,88 @@ for (const qualityReview of [false, true]) {
       assert.equal(git('status', '--porcelain').toString(), '')
     })
   }
+}
+
+for (const qualityReview of [false, true]) {
+  test('多次继续后旧完成前复验报告核对原结果，' + (qualityReview ? '开启独立复核' : '直接编程'), async t => {
+    const initial = 'export const answer = 0\n'
+    const fixed = 'export const answer = 42\n'
+    let failedReport
+    let reading = false
+    const f = await service(t, (res, { input }) => {
+      if (input.quality?.stage === 'reviewing') return reply(res, {
+        ...progress('done', '独立核对答案42', '源码与实际验收一致'),
+        review: { verdict: 'pass', scenario: '导入calc.mjs', expected: '42', actual: '导出42',
+          impact: 'check.mjs读取该导出', paths: ['calc.mjs'] }
+      })
+      if (reading) {
+        if (!input.code.checks) return reply(res, { ...progress('working', '读取早期完成报告'), readChecks: [failedReport.id] })
+        assert.equal(input.code.checks.length, 1)
+        assert.equal(input.code.checks[0].id, failedReport.id)
+        assert.match(input.code.checks[0].error, /不匹配/)
+        return reply(res, progress('done', '已核对早期报告读取错误', '当前源码继续通过实际验收'))
+      }
+      const result = progress('done', '核对答案42与最新要求', '实际命令验证当前源码')
+      if (!input.lastRealTest) result.edits = [edit('calc.mjs', initial, fixed)]
+      reply(res, result)
+    })
+    const check = [
+      "import assert from 'node:assert/strict'",
+      "import { existsSync } from 'node:fs'",
+      "import { answer } from './calc.mjs'",
+      'assert.equal(answer, 42)',
+      "if (existsSync('fail.flag')) { console.log('original finish failed'); process.exitCode = 7 }",
+      "console.log('verified 42')", ''
+    ].join('\n')
+    const { repo, git } = project(f.home, { 'check.mjs': check, '.gitignore': 'fail.flag\n' })
+    const goal = await submit(f, repo, '核对旧完成报告', '--rounds', '1', '--retries', '0',
+      ...(qualityReview ? ['--quality-review'] : []))
+    for (let count = 1; count <= (qualityReview ? 2 : 1); count++) await until('首次模型请求', () => f.requests[count - 1])
+    await f.state(goal.id, 'review')
+    writeFileSync(join(goal.workspace, 'fail.flag'), 'fail')
+    const blocked = await f.run('finish', goal.id)
+    assert.equal(blocked.state, 'blocked')
+    failedReport = await f.run('check', goal.id, blocked.lastRealTest.id)
+    assert.equal(failedReport.purpose, 'finish')
+    assert.equal(failedReport.exitCode, 7)
+    assert.equal(failedReport.passed, false)
+    const reportPath = join(goal.runtime, 'checks', failedReport.id + '.json')
+    const originalBytes = readFileSync(reportPath)
+    rmSync(join(goal.workspace, 'fail.flag'))
+    await f.run('resume', goal.id)
+    await f.state(goal.id, 'review')
+    await f.run('finish', goal.id)
+    for (let number = 1; number <= 5; number++) {
+      const requestCount = f.requests.length
+      await f.run('message', goal.id, '第' + number + '次重新核对当前源码')
+      for (let count = 1; count <= (qualityReview ? 2 : 1); count++) {
+        await until('再次核对模型请求', () => f.requests[requestCount + count - 1])
+      }
+      await f.state(goal.id, 'review')
+      assert.equal((await f.run('finish', goal.id)).state, 'completed')
+    }
+    const saved = f.onDisk(goal.id).checkpoints.find(step => step.input.lastRealTest?.id === failedReport.id)
+    assert.equal(saved.input.lastRealTest.passed, false)
+    assert.equal(saved.input.lastRealTest.exitCode, 7)
+    const directory = await f.run('checks', goal.id)
+    assert.ok(directory.checks.findIndex(check => check.id === failedReport.id) >= 8)
+    try {
+      writeFileSync(reportPath, JSON.stringify({ ...failedReport, passed: true, exitCode: 0 }))
+      await assert.rejects(f.run('check', goal.id, failedReport.id), { code: 1, stderr: /不匹配/ })
+      reading = true
+      const requestCount = f.requests.length
+      await f.run('message', goal.id, '读取旧完成前复验报告，核对当前结果')
+      for (let count = 1; count <= (qualityReview ? 3 : 2); count++) {
+        await until('旧报告读取模型请求', () => f.requests[requestCount + count - 1])
+      }
+      await f.state(goal.id, 'review')
+      assert.equal((await f.run('finish', goal.id)).state, 'completed')
+    } finally {
+      writeFileSync(reportPath, originalBytes)
+    }
+    assert.deepEqual(await f.run('check', goal.id, failedReport.id), failedReport)
+    assert.deepEqual(readFileSync(reportPath), originalBytes)
+    assert.equal(readFileSync(join(repo, 'calc.mjs'), 'utf8'), initial)
+    assert.equal(git('status', '--porcelain').toString(), '')
+  })
 }

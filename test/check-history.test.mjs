@@ -454,6 +454,55 @@ test('早期验收报告拒收伪改结果，模型读取剔除磁盘伪造的�
   }
 })
 
+for (const condition of ['valid', 'missing', 'damaged']) {
+  const label = { valid: '有效完成报告允许核对继续', missing: '缺失报告保留进程检查', damaged: '损坏报告保留进程检查' }[condition]
+  test('完成前复验的存活 PID 复用，' + label, async t => {
+    const { f, submit } = await historyFixture(t)
+    const goal = await submit('核对完成报告与存活 PID')
+    await f.state(goal.id, 'review')
+    const completed = await f.run('finish', goal.id)
+    await f.stop()
+    const reportPath = join(goal.runtime, 'checks', completed.lastRealTest.id + '.json')
+    const originalBytes = readFileSync(reportPath)
+    const report = { ...JSON.parse(originalBytes), workerPid: process.pid }
+    const store = new GoalStore(f.home)
+    // The test process stands in for an unrelated process that reused the saved worker PID.
+    store.change(goal.id, current => {
+      current.state = 'blocked'
+      current.inFlight = { id: report.id, phase: 'check', at: report.startedAt, report: reportPath, workerPid: process.pid }
+    })
+    const saved = structuredClone(store.get(goal.id))
+    const savedBytes = readFileSync(f.file)
+    try {
+      if (condition === 'missing') unlinkSync(reportPath)
+      else writeFileSync(reportPath, condition === 'damaged' ? '{' : JSON.stringify(report))
+      if (condition !== 'valid') {
+        assert.throws(() => store.control(goal.id, 'resume', '核对存活进程与本次报告'), /工作进程仍在退出/)
+        assert.deepEqual(store.get(goal.id), saved)
+        assert.deepEqual(readFileSync(f.file), savedBytes)
+        return
+      }
+      const resumed = store.control(goal.id, 'resume', '本次报告已完成，当前 PID 属于其他进程')
+      assert.equal(resumed.inFlight, null)
+      assert.equal(resumed.state, 'running')
+      assert.equal(resumed.lastRealTest.id, report.id)
+      assert.equal(resumed.lastRealTest.purpose, 'finish')
+      assert.equal(resumed.lastRealTest.workerPid, process.pid)
+      assert.equal(resumed.lastRealTest.workspaceHash, undefined)
+      const record = resumed.errors.find(error => error.action === 'reconciled' && error.attemptId === report.id)
+      assert.equal(record.check.purpose, 'finish')
+      assert.equal(record.check.workerPid, process.pid)
+      assert.equal(record.check.passed, true)
+      assert.equal(record.afterStep, completed.checkpoints.length)
+      assert.deepEqual(resumed.checkpoints, completed.checkpoints)
+      assert.equal(f.requests.length, 1)
+      assert.equal(process.kill(process.pid, 0), true)
+    } finally {
+      writeFileSync(reportPath, originalBytes)
+    }
+  })
+}
+
 test('中断复验拒收与现场不符的报告，旧版报告修复后仍须人工核对', async t => {
   const { f, submit } = await historyFixture(t)
   const goal = await submit('恢复中断的复验')

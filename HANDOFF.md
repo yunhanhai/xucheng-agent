@@ -1,8 +1,10 @@
 # 开发交接
 
-更新于 2026-12-30（北京时间）。项目工作名为“续程 Agent”，正式品牌待定。
+更新于 2026-12-31（北京时间）。项目工作名为“续程 Agent”，正式品牌待定。
 
 ## 当前已完成
+
+- **0.3.13 完成报告的恢复与历史结果核对。** 从`7211e28`接续，正常CLI复现了有效完成报告遇到PID复用时仍阻挡核对，以及关闭独立复核时接受已改写的历史finish结果。恢复在同一事务先校验本次报告，历史读取统一核对已保存结果。专项7／7、完整测试222／222、源码与Windows完整桌面通过。两端各2个长任务及3个恢复守护场景、正式包持久回看和两次启动器验收通过，实际结果记录于下方0.3.13小节。
 
 - **0.3.12 完成前复验的差异绑定与错误记录。** 从`ba6b676`接续，正常CLI复现了finish命令改变工作树后仍绑定变化后的摘要，缺少变化原因。现稳定候选才保存workspaceHash，变化时保留真实报告、记录WORKSPACE_CHANGED并等待重新验收。专项6／6、完整测试215／215、源码与Windows完整桌面通过。两端各3个持久编码案例完成，正式包回看和启动器两次重连通过，实际结果记录于下方0.3.12小节。
 
@@ -105,6 +107,38 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.13 完成报告恢复与历史结果核对（2026-12-30至31）
+
+从main的`7211e28a44fef4aac9ed09eb67630d0e2c4fff88`接续，修改前工作树干净。先读项目约定、README、HANDOFF、完成前复验、历史报告和核对恢复路径。独立复现使用新D盘隔离工程与正式0.3.12包，保留旧目标、报告及包，构建测试前加载项目环境。
+
+- 正式0.3.12包运行3个worker场景。实际finish已生成有效报告，离线模拟目标提交前中断及OS将旧worker PID复用为自有idle Node，报告ID、用途、命令、目录和worker记录均通过校验，checked仍被存活PID拒绝。损坏报告加活PID对照也拒绝。第三场景让实际finish命令保持运行、本次报告尚未生成，CLI由项目审查守护拒绝，停止后恢复取消报告、checked、验收和finish完成。两个模拟场景恢复各自原存档与报告字节，所有自有后台、idle及命令进程退出。PID复用为明确模拟，实际Node报告与CLI运行。首次完整执行退出0。[恢复守护复现](artifacts/audit-043-worker-before.json) · [日志](artifacts/audit-043-worker-before.log)
+- 两个正常长任务分别关闭与开启独立复核，每段1轮。各保留退出7的普通finish失败，以及写receipt后退出9的变化失败。五次完成后发消息重开目标，继续验收和finish。两份旧报告在16报告目录中排到最近第15／13位，原件仍可由CLI及模型目录、readChecks读到。临时把新隔离目录的旧报告改为退出0与passed=true后，关闭复核的CLI和模型均接受，开启复核均拒绝。原结果已在早期input.lastRealTest保存。关闭复核14请求／回复／检查点／段，开启复核24，合计40实际报告；原件SHA恢复、Node答案42、原项目HEAD和干净状态保持，两后台退出。[长任务复现](artifacts/audit-043-history.json) · [日志](artifacts/audit-043-history.log)
+- `src/goals.mjs`将工作进程检查移入核对事务，在事务副本中先recoverCheck。有匹配有效的本次完成报告时允许核对继续；报告缺失、损坏或尚未进入命令报告阶段时沿原进程检查处理。校验、进程判断、文件核对或保存失败均保持事务边界。`src/check-history.mjs`继续优先核对工具的实际调用，最近及早期input.lastRealTest结果绑定统一应用于普通代码目标，兼容可选的旧input。
+- 新增3项有效／缺失／损坏报告的活PID回归，核对拒绝时内存和磁盘原件、人工计量及有效报告归属。新增2项收尾快照异常后的直接／重启核对，实际验收把源码文件改为目录后报告已写，后置snapshot返回路径错误，原pending与本次报告可读取，恢复合法文件、checked、再次验收和finish完成。新增2项复核开关下的历史finish结果回归，五次继续后旧报告退出最近8条，CLI和模型拒收伪改结果，恢复原件后正常读取。专项7／7通过、0跳过，4个修改模块语法与git diff --check通过。[专项验证](artifacts/audit-043-regression.log)
+- 独立基线另做4个正常CLI收尾快照场景，复核关闭／开启、退出0／7、3个重启核对及1个直接核对通过。验收将已跟踪目录改为普通文件，worker写有效finish报告后snapshot返回路径错误。保留review、inFlight与前次lastRealTest，CLI可按本次ID读取，重启恢复报告并blocked，修复目录后checked和稳定finish完成。10请求／回复／检查点／段、16报告、4目标完成，格式10来自既有已核对报告，原件SHA及原项目保持，自有进程退出。现有待核对事务符合该恢复路径。[快照恢复执行](artifacts/audit-043-snapshot.json) · [原文补证](artifacts/audit-043-snapshot-proof.json)
+
+首次snapshot脚本误判非法目录会在模型请求前阻断，随后固定回复使用了过期摘要。已按实际入口修正为恢复目录后再checked，首版现场与错误记录保留。上述模型回复均为本机固定服务，CLI、Node、Git及命令报告实际运行，真实供应商新请求0。模型目录与正文中的旧finish执行来源目前缺省，已保存原结果的绑定纳入本轮修复。[首次脚本记录](artifacts/audit-043-snapshot-initial.json) · [首次日志](artifacts/audit-043-snapshot-initial.log)
+
+**源码与便携版验收**
+
+- 最终55个JS模块语法及git diff --check通过，串行完整npm test为222／222通过，0失败、取消或跳过。7新增回归及原停止、报告恢复、质量复核、旧格式、命令权限和自动交接均通过。[语法检查](artifacts/recovery-043-syntax.json) · [完整验证](artifacts/recovery-043-full.log)
+- 源码和正式Windows包各重演2个长任务，每组38请求／回复／检查点／段、40实际报告。五次完成后重开目标，原退出7／9报告离开最近8份仍可读取；临时伪改成功结果后两种复核设置的CLI及模型均拒收，恢复原件后可再读原结果并完成。4个原报告SHA与各最终目标存档、工作树和原项目核对。每段1轮，模型报告来源字段保持当前缺省，before的135个文件逐字节保持，全部自有后台退出。[源码长任务](artifacts/audit-043-history-after.json) · [源码日志](artifacts/audit-043-history-after.log) · [Windows长任务](artifacts/audit-043-history-after-win.json) · [Windows日志](artifacts/audit-043-history-after-win.log)
+- 源码和正式包各3个恢复守护场景完成，每组5次本机模拟模型请求。实际有效finish报告加模拟OS PID复用允许checked，核对报告ID、用途finish、来源会话、afterStep和人工计量保持，后续验收与finish完成。损坏报告加活PID继续阻挡并保持拒绝前存档字节，真实finish运行／尚无报告由原项目审查入口阻挡，停止后恢复取消报告并完成。模拟场景恢复各自原报告与完成档案，所有自有后台、idle和命令PID退出。Windows执行前后before与source-after证据SHA保持。[源码守护](artifacts/audit-043-worker-after.json) · [源码日志](artifacts/audit-043-worker-after.log) · [Windows守护](artifacts/audit-043-worker-after-win.json) · [Windows日志](artifacts/audit-043-worker-after-win.log)
+- 0.3.13正式Windows包、源码ZIP和SHA文件已构建，Node26.13.1、npm11.20.0及Electron44.9.3保持锁定版本。初步校验2,057便携文件、52产品源码／说明和79源码条目通过，解压副本逐SHA一致。正式包只读载入29个历史目录、56目标、28任务，251旧文件与目录记录保持字节，125报告及48处输入归属匹配，新增模型请求0。首次复用旧兼容helper因版本白名单只含0.3.10至12而退出，复制为本轮明确0.3.13的helper后完整通过，首次日志保留。[构建](artifacts/recovery-043-build.log) · [初步包校验](artifacts/recovery-043-release-before.json) · [解压比对](artifacts/recovery-043-copy.json) · [旧数据兼容](artifacts/recovery-043-legacy.json) · [首次helper日志](artifacts/recovery-043-legacy-initial.log)
+- 源码完整桌面330.9秒通过，56次本机模拟请求。实际Electron、后台、IPC、Git和Node运行，自动交接、工具及完成复验中断核对、关窗后继续、历史报告按ID回看、任务归属、独立复核和390px界面均通过。截图已独立保存，完成报告与窄窗口历史读取截图已目视核对。[源码桌面](artifacts/recovery-043-desktop-dev.log) · [完成报告](artifacts/recovery-043-desktop-dev-images/history-finish.png) · [窄窗历史报告](artifacts/recovery-043-desktop-dev-images/history-reports-narrow.png)
+- Windows解压版完整桌面356.2秒通过，56次本机模拟请求。同一套正常桌面、后台、Git及Node验收覆盖自动交接、报告核对、独立复核、关窗续跑、归档恢复和390px入口。两端各保留88张本次截图。[Windows完整桌面](artifacts/recovery-043-desktop-win.log) · [完成报告](artifacts/recovery-043-desktop-win-images/history-finish.png)
+- 正式包回看两个原Windows长目标，38请求／回复／检查点／段、40原报告一致。4份旧finish退出7／9的来源段、内联、详情和CLI读取匹配，关闭窗口后台存活，重开恢复目标、选择及执行详情，再按原ID打开通过。390px旧退出7和320px旧退出9的焦点、换行及溢出检查通过，6图已逐张目视核对。存档、报告、工作树、原项目及原HEAD／status保持，新增模型请求0。临时Chat与空密钥用于读取已完成资料，两个后台与4个窗口均退出。[持久回看](artifacts/recovery-043-view.json) · [日志](artifacts/recovery-043-view.log) · [长历史](artifacts/043-views/quality-off-history.png) · [320px旧报告](artifacts/043-views/quality-on-old-9-320.png)
+- 正式`artifacts/Open-Recovery-0.3.13.cmd`两次打开同一已完成quality-off目标。14请求／回复／检查点／段、20报告和每段1轮保持，模型计数14至14，新增0。界面、aria与磁盘选择一致，关窗后台存活，重开连接同一后台并恢复详情。存档与原报告SHA保持，目标与Windows原证据深度一致，后台28220和窗口3552／10896均只读确认退出，实际退出码0。最终附加SHA清单的首个内联脚本发生转义语法错误，改用既有projectFiles读取逻辑后核对通过，主体回看和启动器均首次通过。[启动器](artifacts/Open-Recovery-0.3.13.cmd) · [启动验收](artifacts/recovery-043-launch.json) · [日志](artifacts/recovery-043-launch.log)
+- 解压副本2,057文件与正式包逐SHA一致，无活动关联进程、链接、Git条目、工作树或有效执行引用。清理预检17份已有报告保持，标记前追加回看及启动器的保护，19份报告SHA保持。普通副本标记为`scratch/portable-check-0.3.13_可删除+2026-12-31`，清单SHA为`a218ea5ca28ea796120ba041cdbeaf0bf5d938032858171b60fabefef5c48109`，所有原长任务、恢复演练工程、存档及旧包保留。[标记预检](artifacts/recovery-043-cleanup-preview.json) · [标记结果](artifacts/recovery-043-cleanup.json)
+- 只读线路预检核对Magpie0.1.7900、原GUI11636／3425、指定供应商／主机／完整模型元数据及5份旧证据SHA，均保持。真实服务最新实测仍为0.3.10指定模型的404／model_not_found，1请求、0答复／检查点／命令报告，目标blocked，原临时授权清理通过。本轮新真实请求0。[线路预检](artifacts/provider-043-precheck.json) · [最新真实结果](artifacts/as-sent-real-040.json)
+
+**最终交付与公开同步**
+
+- 最终文档通过`& .\artifacts\verify-0.3.13.ps1 -SyncDocs`同步到正式便携目录及Windows／源码ZIP，核对2,057便携文件、52产品源码／说明、79源码条目和两份SHA-256。只读复查使用同一脚本省略`-SyncDocs`。[最终包校验](artifacts/recovery-043-release.json) · [Windows ZIP](artifacts/Xucheng-Agent-0.3.13-win-x64.zip) · [源码ZIP](artifacts/Xucheng-Agent-0.3.13-source.zip) · [SHA-256](artifacts/Xucheng-Agent-0.3.13-win-x64-SHA256SUMS.txt)
+- GitHub和Gitee的公开main按本轮提交同步。`scratch/check-recovery-publication.ps1`通过匿名GitHub仓库／分支API及关闭凭据助手的Gitee ls-remote核对公开性、默认分支和本地HEAD。`scratch/write-043-release.mjs`核对最终包、原目标与报告SHA、完整测试、双桌面、持久回看、启动器、清理及真实线路边界，写入本版与当前交付汇总。推送使用进程级系统代理与Schannel，日志记录实际警告和结果。[GitHub推送](artifacts/recovery-043-push-github.log) · [Gitee推送](artifacts/recovery-043-push-gitee.log) · [匿名核对](artifacts/recovery-043-publication.json) · [本版交付汇总](artifacts/public-release-0.3.13.json)
+
+Windows包为未签名预览版。编码、工具与桌面验收中的模型回复均来自本机固定服务，真实模型的生成质量仍待指定线路恢复后验证。模型报告目录和正文的历史finish来源字段目前缺省，后续依据可证明的原执行事实补齐。
 
 ### 0.3.12 完成前复验的候选差异与恢复（2026-12-30）
 
@@ -1088,6 +1122,8 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 项目环境脚本将临时目录、npm 缓存和默认数据目录分别指向 `scratch\tmp`、`scratch\npm-cache` 和 `data\`。M1 的进程与磁盘测试使用两步演示执行器，M2 的模拟服务覆盖跨会话与限流，M3 已运行真实代码验收命令。线上模型质量、机器并发能力和与 Hermes 的同条件对比仍待后续验证。
 
 ## 下一步可直接执行
+
+0.3.13接手时核对Git状态、版本、本地HEAD与两个公开main，先加载项目环境。`scratch/audit-043-worker.mjs`用`XUCHENG_WORKER_APP`、`XUCHENG_WORKER_NODE`和`XUCHENG_WORKER_EXPECT=allowed`选择源码或正式包，重做报告有效／损坏及真实命令运行场景。`scratch/audit-043-history-after.mjs`重做两种复核设置下的五次继续及旧报告结果核对。保留所有before、snapshot初次脚本和原存档。后续核对普通finish报告在模型目录和正文的来源，当前该字段缺省，依据原存档可证明的执行事实补齐并验证跨段、规划、复核及首轮中断恢复。真实线路继续使用指定完整模型，最近实际请求仍为404／model_not_found。
 
 0.3.12接手时核对Git状态、版本、本地HEAD与两个公开main，先加载项目环境。`node scratch/audit-042-finish-after.mjs`重新生成源码3场景，位置参数传正式`artifacts/Xucheng-Agent-0.3.12-win-x64`重做包内CLI、Node和后台演练。`node scratch/finish-view.mjs`回看原3个目标的复验变化、原报告和后续稳定完成，`artifacts/Open-Finish-0.3.12.cmd`打开已完成receipt案例。`& ./artifacts/verify-0.3.12.ps1`核对最终两个ZIP、便携目录与SHA。保留初次fixture、before／after、原工作树及存档。后续可核对更长任务中旧finish失败报告跨多次继续执行后的持久回看，以及收尾快照异常时原报告恢复，依据正常入口复现再实施。真实线路仍限`xingchiapi/gpt-6.3-astra`，当前元数据与0.3.10相同，最近实际请求为404／model_not_found，待新可用性证据后继续原真实目标。
 
