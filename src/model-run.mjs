@@ -273,6 +273,10 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
     last.input.plan?.stage === input.plan?.stage && last.input.plan?.task?.id === input.plan?.task?.id &&
     last.input.plan?.task?.revision === input.plan?.task?.revision &&
     isDeepStrictEqual(last.input.workspace, input.workspace) && last.input.notes.length === input.notes.length &&
+    isDeepStrictEqual(last.input.code?.contents, input.code?.contents) &&
+    isDeepStrictEqual(last.input.code?.search, input.code?.search) &&
+    last.input.code?.lastCommandMatches === input.code?.lastCommandMatches &&
+    last.input.code?.lastTestMatches === input.code?.lastTestMatches &&
     isDeepStrictEqual(last.input.code?.checks, input.code?.checks) &&
     isDeepStrictEqual(last.input.code?.checkHistory, input.code?.checkHistory)
   const stalled = () => failTurn(goal, Object.assign(new Error('进度、工作区与用户补充均未变化，请核对上次结果再推进。'), { code: 'NO_PROGRESS' }), usage)
@@ -323,7 +327,8 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
     const message = codeRun.error || (codeRun.check.purpose === 'tool' ? '工具命令失败，请核对命令输出和编译位置。' : '真实命令验收失败，请根据退出码和输出修正。')
     const code = codeRun.errorCode || 'INVALID_PROGRESS'
     // A successful read between two failed deliveries must not reset the delivery budget.
-    const delivery = goal.plan?.stage === 'summarizing' ? goal.plan : !goal.plan && result.status === 'done' && goal.quality
+    const delivery = goal.plan?.stage === 'summarizing' ? goal.plan :
+      !goal.plan && result.status === 'done' && (goal.quality || goal)
     if (delivery && (codeRun.check || code === 'NO_PROGRESS')) {
       goal.failures = delivery.failedChecks || 0
       delivery.failedChecks = goal.failures + 1
@@ -368,7 +373,10 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
     if (codeRun.missingFiles?.length) goal.quality.failedTest.missingFiles = codeRun.missingFiles
     Object.assign(goal.quality, { stage: 'reviewing', candidateStep: goal.checkpoints.length, errorStart: goal.errors.length })
     changeRole(goal, '验收通过，进入独立复核')
-  } else if (result.status === 'done' && !newNotes) goal.state = 'review'
+  } else if (result.status === 'done' && !newNotes) {
+    delete goal.failedChecks
+    goal.state = 'review'
+  }
   else if (result.status === 'blocked' && !newNotes) goal.state = 'blocked'
   if (goal.plan && ['review', 'completed'].includes(goal.state)) advancePlan(goal)
   goal.inFlight = null

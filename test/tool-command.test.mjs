@@ -346,3 +346,92 @@ test('单独的读取和目录检索请求正常接续，后续完成无需重�
   assert.equal(existsSync(join(goal.workspace, 'started')), false)
   assert.deepEqual((await f.run('checks', goal.id)).checks.map(check => check.purpose), ['model'])
 })
+
+for (const material of ['contents', 'search', 'lastCommandMatches', 'lastTestMatches']) {
+  test(`CLI 跨段收到变化的 ${material} 后相同进度可接续修复、验收和完成`, async t => {
+    const fixed = 'export const amount = 42\n'
+    const initial = material === 'lastTestMatches' ? fixed : 'export const amount = 1\n'
+    const updated = 'export const amount = 2\n'
+    const search = 'export const amount'
+    const ongoing = progress('working', '继续核对新文件材料')
+    const readFiles = ['draft.mjs']
+    let finishRound = 5
+    if (material === 'contents') finishRound = 4
+    if (material === 'search') finishRound = 6
+    const f = await project(t, (res, { input }, number) => {
+      if (number === 1) {
+        return reply(res, { ...ongoing, summary: '创建文件并核对基线',
+          edits: [{ path: 'draft.mjs', beforeSha256: null, text: initial }],
+          ...(material === 'contents' && { readFiles }),
+          ...(material === 'lastCommandMatches' && { runCommand: build }),
+          ...(material === 'lastTestMatches' && { runTest: true }) })
+      }
+      if (number === finishRound) {
+        const file = input.code.contents.find(file => file.path === 'draft.mjs')
+        assert.equal(file.text, updated)
+        return reply(res, { ...progress('done', '按最新内容完成修复', '金额已修正为42，请运行项目验收'),
+          edits: [{ path: file.path, beforeSha256: file.sha256,
+            replacements: [{ before: 'amount = 2', after: 'amount = 42' }] }] })
+      }
+      if (material === 'search') {
+        if (number === 2) return reply(res, { ...ongoing, search })
+        if (number === 3) {
+          assert.equal(input.code.search.matches[0].text, initial.trim())
+          writeFileSync(join(input.workspace.path, 'draft.mjs'), updated)
+          return reply(res, { ...ongoing, search })
+        }
+        if (number === 4) {
+          const prior = f.requests[2].input
+          assert.equal(input.code.search.matches[0].text, updated.trim())
+          assert.notDeepEqual(input.code.search, prior.code.search)
+          assert.deepEqual(input.workspace, prior.workspace)
+          return reply(res, { ...ongoing, search })
+        }
+        assert.equal(number, 5)
+        return reply(res, { ...ongoing, readFiles })
+      }
+      if (material === 'contents') {
+        const file = input.code.contents.find(file => file.path === 'draft.mjs')
+        if (number === 2) {
+          assert.equal(file.text, initial)
+          writeFileSync(join(input.workspace.path, 'draft.mjs'), updated)
+        } else {
+          assert.equal(number, 3)
+          const prior = f.requests[1].input
+          assert.equal(file.text, updated)
+          assert.notDeepEqual(input.code.contents, prior.code.contents)
+          assert.deepEqual(input.workspace, prior.workspace)
+        }
+        return reply(res, { ...ongoing, readFiles })
+      }
+      if (number === 2) {
+        assert.equal(input.code[material], true)
+        writeFileSync(join(input.workspace.path, 'draft.mjs'), updated)
+        return reply(res, ongoing)
+      }
+      if (number === 3) {
+        assert.equal(input.code[material], false)
+        assert.deepEqual(input.workspace, f.requests[1].input.workspace)
+        return reply(res, ongoing)
+      }
+      assert.equal(number, 4)
+      reply(res, { ...ongoing, readFiles })
+    }, {
+      'build.mjs': "console.log('tool confirmed')\n",
+      'check.mjs': "import assert from 'node:assert/strict'\nimport { amount } from './draft.mjs'\nassert.equal(amount, 42)\nconsole.log('verified 42')\n"
+    })
+    const goal = await f.submit('收到新材料后继续修复', '--rounds', '1', '--retries', '0')
+    const review = await f.state(goal.id, 'review')
+    assert.equal(f.requests.length, finishRound)
+    assert.equal(review.checkpoints.length, finishRound)
+    assert.deepEqual(f.requests.map(call => call.input.session.number),
+      Array.from({ length: finishRound }, (_, index) => index + 1))
+    assert.equal(review.errors.length, 0)
+    assert.equal(review.lastRealTest.passed, true)
+    assert.match(review.lastRealTest.output, /verified 42/)
+    assert.equal(readFileSync(join(goal.workspace, 'draft.mjs'), 'utf8'), fixed)
+    assert.equal(existsSync(join(f.repo, 'draft.mjs')), false)
+    assert.equal((await f.run('finish', goal.id)).state, 'completed')
+    assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: f.repo, windowsHide: true }).toString(), '')
+  })
+}

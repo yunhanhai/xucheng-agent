@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { connectionFor, modelConfig } from '../src/chat-completions.mjs'
 import { codexError, directModel } from '../src/magpie.mjs'
 import { disposition, retryAfterAt } from '../src/model-policy.mjs'
-import { acknowledgeUnknown, beginTurn } from '../src/model-run.mjs'
+import { acknowledgeUnknown, beginTurn, completeTurn } from '../src/model-run.mjs'
 import { GoalStore } from '../src/goals.mjs'
 import { fixture, until, waitForExit } from './support.mjs'
 
@@ -549,6 +549,36 @@ test('模型重复报告相同进展时耗用重试预算，只保留一条有�
   assert.equal(blocked.checkpoints.length, 1)
   assert.deepEqual(blocked.errors.map(e => e.code), ['NO_PROGRESS', 'NO_PROGRESS'])
   assert.equal(blocked.session.turns, 3)
+})
+
+test('停滞检查比较完整读取材料并兼容旧输入，无变化仍耗用已计轮次和重试预算', () => {
+  const excerpt = { path: 'draft.mjs', text: 'export const amount = 2\n', startLine: 1, endLine: 1, totalLines: 2 }
+  const same = { contents: [{ ...excerpt, sha256: 'a'.repeat(64) }] }
+  const cases = [
+    { title: '读取错误变化', before: { contents: [{ path: 'draft.mjs', text: null, sha256: null, error: '文件含二进制内容' }] },
+      after: { contents: [{ path: 'draft.mjs', text: null, sha256: null, error: '文件超过读取上限' }] } },
+    { title: '片段相同但整文件摘要变化', before: same, after: { contents: [{ ...excerpt, sha256: 'b'.repeat(64) }] } },
+    { title: '旧输入首次收到读取材料', before: null, after: same },
+    { title: '相同读取材料', before: same, after: same, stalled: true },
+    { title: '两轮旧输入均无code', before: null, after: null, stalled: true }
+  ]
+  for (const { title, before, after, stalled } of cases) {
+    const { goal } = plannedTurnFixture()
+    const result = progress('working', '继续读取同一路径')
+    const run = { reads: ['draft.mjs'] }
+    const usage = { tokens: 100, estimated: true, overhead: 0 }
+    const first = beginTurn(goal, {}, before).handoff
+    if (before === null) delete first.code
+    completeTurn(goal, result, first, run, { usage })
+    const second = beginTurn(goal, {}, after).handoff
+    if (after === null) delete second.code
+    completeTurn(goal, result, second, run, { usage })
+    assert.equal(goal.session.turns, 2, title)
+    assert.equal(goal.checkpoints.length, stalled ? 1 : 2, title)
+    assert.equal(goal.state, stalled ? 'blocked' : 'running', title)
+    assert.equal(goal.failures, stalled ? 1 : 0, title)
+    assert.equal(goal.errors.at(-1)?.code, stalled ? 'NO_PROGRESS' : undefined, title)
+  }
 })
 
 test('兼容旧版演示目标，无密钥与错误预算保留可恢复状态', async t => {

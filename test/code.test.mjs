@@ -726,3 +726,197 @@ test('审查后补充要求必须先续跑，完成前再次检查文件与真�
   await f.state(goal.id, 'review')
   assert.equal((await f.run('finish', goal.id)).state, 'completed')
 })
+
+for (const planned of [false, true]) {
+  const mode = planned ? '主会话汇总' : '直接编码'
+
+  test('关闭独立复核的' + mode + '阻止忽略新增源码，重启修复后可完整应用', async t => {
+    let delivered = false
+    const f = await service(t, (res, { input }) => {
+      if (input.plan?.stage === 'planning') return reply(res, {
+        ...progress('done', '安排答案模块', '新增模块并保留可交付的源码'),
+        tasks: [{ title: '编写答案模块', description: '新增 answer.mjs，导出 answer 为 42，通过真实命令。' }]
+      })
+      if (input.plan?.stage === 'summarizing') return reply(res, progress('done', '汇总答案模块', '核对全部交付文件'))
+      if (!delivered) {
+        delivered = true
+        return reply(res, { ...progress('done', '写入答案模块', '等待真实验收'),
+          edits: [edit('answer.mjs', null, 'export const answer = 42\n'), edit('.gitignore', '', 'answer.mjs\n')] })
+      }
+      const file = input.code.contents.find(item => item.path === '.gitignore')
+      if (!file) return reply(res, read('.gitignore'))
+      reply(res, { ...progress('done', '修复交付忽略规则', '保留答案模块并恢复源码交付'),
+        edits: [{ path: file.path, beforeSha256: file.sha256, text: '' }] })
+    })
+    const check = "import assert from 'node:assert/strict'\nimport { answer } from './answer.mjs'\nassert.equal(answer, 42)\nconsole.log('answer module passed')\n"
+    const { repo } = project(f.home, { '.gitignore': '', 'check.mjs': check })
+    const goal = await submit(f, repo, '核对新增源码的交付', '--retries', '0', '--rounds', '1', ...(planned ? ['--plan'] : []))
+    const blocked = await f.state(goal.id, 'blocked')
+    assert.equal(blocked.quality, undefined)
+    assert.equal(blocked.inFlight, null)
+    assert.equal(blocked.lastRealTest, null)
+    assert.equal(blocked.errors.at(-1).code, 'NO_PROGRESS')
+    assert.match(blocked.errors.at(-1).message, /忽略.*answer\.mjs/)
+    assert.deepEqual((await f.run('checks', goal.id)).checks, [])
+    assert.equal(existsSync(join(repo, 'answer.mjs')), false)
+    assert.equal(readFileSync(join(goal.workspace, 'answer.mjs'), 'utf8'), 'export const answer = 42\n')
+    await assert.rejects(f.run('finish', goal.id), { code: 1, stderr: /review/ })
+
+    await f.stop()
+    await f.run('start')
+    const held = await f.run('status', goal.id)
+    assert.equal(held.state, 'blocked')
+    assert.deepEqual(held.errors, blocked.errors)
+    assert.deepEqual(held.checkpoints, blocked.checkpoints)
+    await f.run('resume', goal.id)
+    const reviewed = await f.state(goal.id, 'review')
+    assert.equal(reviewed.lastRealTest.passed, true)
+    assert.ok(reviewed.lastRealTest.workspaceHash)
+    assert.match(reviewed.lastRealTest.output, /answer module passed/)
+    const view = await f.run('diff', goal.id)
+    assert.deepEqual(view.files, ['answer.mjs'])
+    await f.run('apply', goal.id, '--hash', view.hash, ...view.files.flatMap(path => ['--file', path]))
+    assert.match(execFileSync(process.execPath, ['check.mjs'], { cwd: repo, windowsHide: true }).toString(), /answer module passed/)
+    assert.equal((await f.run('finish', goal.id)).state, 'completed')
+    assert.ok(f.requests.every(call => call.input.guard.round === 1))
+  })
+
+  test('关闭独立复核的' + mode + '保留验收改动的真实报告，重启复验后绑定稳定差异', async t => {
+    let delivered = false
+    const f = await service(t, (res, { input }) => {
+      if (input.plan?.stage === 'planning') return reply(res, {
+        ...progress('done', '安排答案修正', '修正答案后核对最终命令'),
+        tasks: [{ title: '修正答案', description: '将 calc.mjs 中 answer 改为 42，保留现有验收命令。' }]
+      })
+      if (input.plan?.stage === 'summarizing') return reply(res, progress('done', '汇总答案修正', '执行最终验收'))
+      if (!delivered) {
+        delivered = true
+        return reply(res, { ...progress('done', '修正答案', '等待真实验收'),
+          edits: [edit('calc.mjs', 'export const answer = 0\n', 'export const answer = 42\n')] })
+      }
+      assert.equal(input.lastRealTest.passed, true)
+      assert.equal(input.lastRealTest.workspaceHash, undefined)
+      reply(res, progress('done', '核对命令生成的文件', '保留当前文件后重新验收'))
+    })
+    const check = "import assert from 'node:assert/strict'\nimport { answer } from './calc.mjs'\nimport { writeFileSync } from 'node:fs'\nassert.equal(answer, 42)\nwriteFileSync('receipt.txt', 'verified 42')\nconsole.log('verified 42 before generation')\n"
+    const { repo } = project(f.home, { 'check.mjs': check })
+    const goal = await submit(f, repo, '核对验收时生成的交付文件', '--retries', '0', '--rounds', '1', ...(planned ? ['--plan'] : []))
+    const blocked = await f.state(goal.id, 'blocked')
+    assert.equal(blocked.quality, undefined)
+    assert.equal(blocked.inFlight, null)
+    assert.equal(blocked.errors.at(-1).code, 'WORKSPACE_CHANGED')
+    assert.equal(blocked.lastRealTest.passed, true)
+    assert.equal(blocked.lastRealTest.workspaceHash, undefined)
+    const first = await f.run('check', goal.id, blocked.lastRealTest.id)
+    assert.equal(first.passed, true)
+    assert.equal(first.exitCode, 0)
+    assert.match(first.output, /verified 42 before generation/)
+    assert.equal(readFileSync(join(goal.workspace, 'receipt.txt'), 'utf8'), 'verified 42')
+    assert.equal(readFileSync(join(repo, 'calc.mjs'), 'utf8'), 'export const answer = 0\n')
+    await assert.rejects(f.run('finish', goal.id), { code: 1, stderr: /review/ })
+
+    await f.stop()
+    await f.run('start')
+    const held = await f.run('status', goal.id)
+    assert.equal(held.state, 'blocked')
+    assert.deepEqual(held.lastRealTest, blocked.lastRealTest)
+    assert.deepEqual(held.checkpoints, blocked.checkpoints)
+    await f.run('resume', goal.id)
+    const reviewed = await f.state(goal.id, 'review')
+    assert.equal(reviewed.lastRealTest.passed, true)
+    assert.ok(reviewed.lastRealTest.workspaceHash)
+    assert.notEqual(reviewed.lastRealTest.id, first.id)
+    assert.deepEqual(await f.run('check', goal.id, first.id), first)
+    const view = await f.run('diff', goal.id)
+    assert.deepEqual(view.files, ['calc.mjs', 'receipt.txt'])
+    assert.equal(view.hash, reviewed.lastRealTest.workspaceHash)
+    await f.run('apply', goal.id, '--hash', view.hash, ...view.files.flatMap(path => ['--file', path]))
+    assert.match(execFileSync(process.execPath, ['check.mjs'], { cwd: repo, windowsHide: true }).toString(), /verified 42 before generation/)
+    assert.equal((await f.run('finish', goal.id)).state, 'completed')
+  })
+}
+
+test('关闭独立复核的直接交付夹读材料仍累计失败，手工继续重置预算后可修复', async t => {
+  let repairing = false
+  const f = await service(t, (res, { input }, number) => {
+    if (!repairing) assert.ok(number <= 3, '读取成功后应保留已经失败的交付次数')
+    if (number === 1) return reply(res, { ...progress('done', '写入答案并提交交付', '等待真实验收'),
+      edits: [edit('answer.mjs', null, 'export const answer = 42\n'), edit('.gitignore', '', 'answer.mjs\n')] })
+    if (number === 2 || number === 5) return reply(res, read('.gitignore'))
+    if (number === 3 || number === 4) return reply(res, progress('done', '核对当前交付', '保留现有文件并提交验收'))
+    assert.equal(number, 6)
+    const file = input.code.contents.find(item => item.path === '.gitignore')
+    assert.ok(file)
+    reply(res, { ...progress('done', '恢复源码交付', '修复忽略规则后重新验收'),
+      edits: [{ path: file.path, beforeSha256: file.sha256, text: '' }] })
+  })
+  const check = "import assert from 'node:assert/strict'\nimport { answer } from './answer.mjs'\nassert.equal(answer, 42)\nconsole.log('answer module passed')\n"
+  const { repo } = project(f.home, { '.gitignore': '', 'check.mjs': check })
+  const goal = await submit(f, repo, '核对直接交付失败预算', '--retries', '1', '--rounds', '1')
+  let blocked
+  try { blocked = await f.state(goal.id, 'blocked') }
+  catch (error) {
+    t.diagnostic(JSON.stringify({ goal: f.onDisk(goal.id), requests: f.requests }))
+    throw error
+  }
+  assert.equal(f.requests.length, 3)
+  assert.equal(blocked.lastRealTest, null)
+  assert.deepEqual(blocked.errors.map(error => error.code), ['NO_PROGRESS', 'NO_PROGRESS'])
+  assert.equal(blocked.failures, 2)
+  repairing = true
+  await f.run('resume', goal.id)
+  const reviewed = await f.state(goal.id, 'review')
+  assert.equal(f.requests.length, 6)
+  assert.equal(reviewed.lastRealTest.passed, true)
+  assert.deepEqual(reviewed.errors.map(error => error.code), ['NO_PROGRESS', 'NO_PROGRESS', 'NO_PROGRESS'])
+  const view = await f.run('diff', goal.id)
+  assert.deepEqual(view.files, ['answer.mjs'])
+  await f.run('apply', goal.id, '--hash', view.hash, '--file', 'answer.mjs')
+  assert.match(execFileSync(process.execPath, ['check.mjs'], { cwd: repo, windowsHide: true }).toString(), /answer module passed/)
+  assert.equal((await f.run('finish', goal.id)).state, 'completed')
+})
+
+test('差异格式验收允许工具准备源码和新增文件，稳定候选可应用并完成', async t => {
+  const tool = ['node', '-e', "require('node:fs').writeFileSync('receipt.txt', 'tool prepared')"]
+  const f = await service(t, (res, _, number) => {
+    if (number === 1) return reply(res, { ...progress('working', '准备命令生成的文件'), runCommand: tool })
+    if (number === 2) return reply(res, { ...progress('working', '补齐实现并提前检查格式'), runTest: true,
+      edits: [edit('calc.mjs', 'export const answer = 0\n', 'export const answer = 42\n'), edit('answer.txt', null, '42\n')] })
+    assert.equal(number, 3)
+    reply(res, progress('done', '实现和格式已核对', '交付全部差异文件'))
+  })
+  const { repo } = project(f.home)
+  const goal = await f.run('submit', '核对默认差异格式验收', '--executor', 'code', '--project', repo,
+    '--criteria', '答案为 42，交付新增文件并通过差异格式检查', '--test', '["git","diff","--check","HEAD"]',
+    '--allow-command', JSON.stringify(tool), '--rounds', '1')
+  const reviewed = await f.state(goal.id, 'review')
+  assert.equal(reviewed.errors.length, 0)
+  assert.equal(reviewed.lastCommand.passed, true)
+  assert.deepEqual(reviewed.checkpoints.map(step => step.check.passed), [true, true, true])
+  const view = await f.run('diff', goal.id)
+  assert.deepEqual(view.files, ['answer.txt', 'calc.mjs', 'receipt.txt'])
+  await f.run('apply', goal.id, '--hash', view.hash, ...view.files.flatMap(path => ['--file', path]))
+  assert.match(execFileSync(process.execPath, ['check.mjs'], { cwd: repo, windowsHide: true }).toString(), /verified 42/)
+  assert.equal((await f.run('finish', goal.id)).state, 'completed')
+})
+
+test('提前验收准备生成文件后，最终验收仍可绑定稳定候选并完成', async t => {
+  const f = await service(t, (res, _, number) => {
+    if (number === 1) return reply(res, { ...progress('working', '提前生成验收文件'), runTest: true })
+    assert.equal(number, 2)
+    reply(res, progress('done', '核对生成结果后交付', '重新执行最终验收'))
+  })
+  const check = "import assert from 'node:assert/strict'\nimport { answer } from './calc.mjs'\nimport { writeFileSync } from 'node:fs'\nassert.equal(answer, 42)\nwriteFileSync('receipt.txt', 'verified 42')\nconsole.log('verified 42')\n"
+  const { repo } = project(f.home, { 'calc.mjs': 'export const answer = 42\n', 'check.mjs': check })
+  const goal = await submit(f, repo, '核对提前验收准备的文件', '--rounds', '1')
+  let reviewed
+  try { reviewed = await f.state(goal.id, 'review') }
+  catch (error) {
+    t.diagnostic(JSON.stringify({ goal: f.onDisk(goal.id), requests: f.requests }))
+    throw error
+  }
+  assert.equal(reviewed.errors.length, 0)
+  assert.deepEqual(reviewed.checkpoints.map(step => step.check.passed), [true, true])
+  assert.ok(reviewed.lastRealTest.workspaceHash)
+  assert.equal((await f.run('finish', goal.id)).state, 'completed')
+})

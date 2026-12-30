@@ -4,6 +4,8 @@
 
 ## 当前已完成
 
+- **0.3.10 最终验收与读取进展。** 所有代码目标的最终验收核对候选差异及已编辑源码的忽略状态，验收期间差异变化保留真实报告并等待重新验收。重复失败交付的累计次数跨成功读取保留，手工继续按既有规则重置。实际送达的文件正文、检索结果及工具／验收对应状态纳入停滞判定，新材料可以继续推进。
+
 - **0.3.9 操作中断后接续读取与检索。** 文件预检和命令授权通过后保存本轮读取请求，暂停重启并核对后接续文件、历史报告、报告目录和搜索。检索在下一次模型请求前读取当前工作树，结果保存与清理请求同事务完成，失败沿现有重试预算处理。核对详情展示已保留请求，角色切换清理上一角色材料。
 - Chat空字符串、纯空白及缺少正文按未取得答复处理。原生续接核对累计用量基线，旧用量重复发布进入本地估算，估算保留当前段已确认的客户端开销。任务文件记录按最后一次编辑排序，最近修改的早期文件进入最近16条预览。新可选持久字段沿用格式10。
 
@@ -99,6 +101,47 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.10 最终验收与读取进展核对（2026-12-30）
+
+从 main 的 `6f641ed` 接续。已核对工作树、README、HANDOFF及项目约定，修改前工作树干净。构建和测试先加载项目环境，所有可控写入留在D盘工作区。
+
+**正常入口复现**
+
+- 正常代码目标新增源码模块并同时增加忽略规则，模块从交付差异中消失。关闭独立复核的路径仍进入review、finish完成，应用只包含.gitignore，原项目Node验算报模块缺失。相同启用复核场景在验收前记录NO_PROGRESS。验收命令新建待交付receipt文件时，关闭复核路径接受验收后的差异并finish；启用复核路径记录WORKSPACE_CHANGED并保留通过的真实报告。四场景均用真实CLI／Git／Node和本机模拟模型执行。[修改前验收](artifacts/audit-040-coding.json)
+- 未跟踪源码文件在读取期间被外部更新，两次正文及摘要不同，但Git状态／差异摘要相同。修改前模型继续请求同路径时被判为NO_PROGRESS，3请求／3段／2检查点后阻塞。现已补齐实际送达读取内容的进展比较。
+
+**实施与实际专项**
+
+- 最终验收的before快照及忽略源码检查适用于全部代码目标，quality的退回hash判断保留。工具和提前runTest可以按原入口准备文件，最终验收对稳定候选执行，原通过报告的实际输出／退出码保留。关闭复核的直接／规划目标实际阻断缺失模块与验收中变化，重启resume后修复／复验，完整差异应用到原项目，Node通过并finish完成。[验收after](artifacts/audit-040-coding-after.json)
+- 直接代码交付在done隐藏源码失败、working读取、再次done失败的正常链路中，累计失败原先被读取清零。before错误进入第4请求，现retries1在第3请求按两次交付失败阻塞；手工继续重置后可读取规则、修复、验收／应用和完成。[预算before](artifacts/audit-040-coding-budget-before.log) · [预算after](artifacts/audit-040-coding-budget-after.log)
+- 验收7／7、预算单项1／1、quality既有直接修复／规划修复／隐藏模块／差异变化4／4通过。首轮提前runTest专项等待review超时，原样单项和完整7组复测均通过，初次现场已按原fixture清理，具体超时原因未能重建。首个after模拟working回包缺next导致INVALID_PROGRESS，已修正并保留首次现场。[完整验收专项](artifacts/audit-040-coding-tests-final.log) · [提前验收复测](artifacts/audit-040-coding-early-test-retry.log) · [既有复核路径](artifacts/audit-040-coding-quality-tests.log)
+- 停滞判定比较实际code.contents、code.search、lastCommandMatches和lastTestMatches，兼容旧输入的缺省字段。材料专项6／6通过，四个零额外重试／每段1轮的正常CLI目标完成局部替换、Node验收和finish，20请求／20检查点／20段／10报告，原项目干净、后台退出。before文件原地修改后Git摘要相同但四类新材料均被NO_PROGRESS阻断的证据保留。[材料专项](artifacts/audit-040-handoff/regression.log) · [材料after](artifacts/audit-040-handoff/materials-after.json)
+- 当前原Magpie／D盘副本仍0.1.7900，原GUI11636／3425运行，副本63594停止，指定供应商／主机／完整ID及Responses元数据相同。新模型请求0，旧039／038四报告SHA匹配。预检采集时项目0.3.9，当前0.3.10，最近真实编码仍为指定模型model_not_found／0答复。[本轮线路预检](artifacts/provider-040-precheck.json)
+
+首轮完整npm test为196／198，两项既有流程在30秒等待时限内未完成，源码桌面达到480秒总时限。代码流程原样单项1／1通过。串行完整npm test最终198／198通过，0跳过，两项首轮超时均在这次执行中通过，初次日志保留。新字段goal.failedChecks为代码目标的可选累计状态，沿用既有重试重置接口。源码桌面串行复验通过，56次本机模拟请求，覆盖自动交接、工具中断、独立复核、历史报告与390px界面。[首轮全量](artifacts/delivery-040-full.log) · [最终全量](artifacts/delivery-040-full-final.log) · [代码流程复验](artifacts/delivery-040-code-flow-retry.log) · [首轮桌面](artifacts/delivery-040-desktop-dev.log) · [源码桌面通过](artifacts/delivery-040-desktop-dev-final.log)
+
+**Windows编码演练与历史兼容**
+
+- 0.3.10解压副本的完整桌面回归通过，56次本机模拟请求，实际窗口、IPC、后台、Git、Node验收、独立复核、报告回看与390px界面均通过。首次启动命令的路径转义错误导致ENOENT，窗口尚未打开，修正命令后原测试完整通过。源码通过时的截图另外保存在`artifacts/delivery-040-desktop-dev-images/`。[Windows桌面通过](artifacts/delivery-040-desktop-win.log) · [启动命令失败记录](artifacts/delivery-040-desktop-win-input-error.log)
+- 正式0.3.10包的CLI及Node完成4个关闭独立复核的直接／规划交付目标，16请求／答复／检查点、13段、10份真实命令报告，每段最多2轮。覆盖隐藏源码、验收中改动、阻断后后台重启、继续修复、稳定验收、完整应用和finish。原项目保留本次已应用的预期改动，HEAD保持起始提交。源码proof只读导出原现场，其中两个completed、两个预设blocked，新增模型请求0。[Windows交付演练](artifacts/delivery-case-win.json) · [源码现场导出](artifacts/delivery-case-dev.json)
+- 正式包完成4个读取材料目标，20请求／答复／检查点／段、10份真实报告，每段1轮、额外重试0。正文、同查询搜索片段、工具报告对应状态、验收报告对应状态四类新材料均接续相同工作进度，按实际摘要局部修复后Node验收与finish通过。原项目HEAD及干净状态核对通过，后台已停止。模型回包由本机固定服务提供。[Windows材料演练](artifacts/delivery-materials-win.json) · [源码现场导出](artifacts/delivery-materials-dev.json)
+- 正式包只读加载29个历史目录、56个目标、28项任务，覆盖实际格式2、3、5、6、7、8、9、10。251文件逐字节一致，旧168文件基线完整保留，125份报告及48处输入的执行归属通过。最初不稳定报告缺省workspaceHash、源码预设blocked和已应用状态均按原记录核对。新增模型请求0。[历史兼容](artifacts/delivery-040-legacy.json)
+
+**持久回看与交付包**
+
+- `node scratch/delivery-view.mjs`用正式包逐个打开两个原数据目录，8个已完成目标共36份答复、33段和20份命令报告。按检查点核对正文、交接与实际输入，全部报告的内联预览、详情页和读取接口匹配。重点回看hidden-direct、mutation-plan、contents和lastTestMatches，6张宽屏／390px截图经本机ui-design-toolkit验收指南及目视核对，全部溢出检查为空。[回看报告](artifacts/delivery-040-view.json) · [日志](artifacts/delivery-040-view.log) · [交付接续](artifacts/delivery-views/hidden-direct-history.png) · [材料窄屏](artifacts/delivery-views/materials-reopened-narrow.png)
+- 回看关闭窗口后连接同一后台，重开恢复所选目标及执行详情，新增模型请求0。2份目标存档、20份报告、32份工作树文件和14份原项目文件逐字节一致，原项目HEAD及预期status一致。工作树8次及已应用原项目4次Node复验全部通过，生成receipt的命令重写同内容且前后字节一致。临时Chat空key只用于打开已完成资料，2个自有后台与4个窗口全部退出。[完整回看证据](artifacts/delivery-040-view.json)
+- 完成逐文件、进程、Git、注册工作树、链接与有效脚本引用核对后，将普通解压副本标记为`scratch/portable-check-0.3.10_可删除+2026-12-30`。2,057文件与正式包一致，21项目及536脚本核对通过，27份保留报告字节不变。演练工程、工作树、模型现场及旧包继续保留。[标记预检](artifacts/delivery-040-cleanup-preview.json) · [标记结果](artifacts/delivery-040-cleanup.json)
+- `& ./scratch/check-delivery-start.ps1`实际从`Open-Delivery-0.3.10.cmd`两次启动正式包。第一次按正常对话按钮选中hidden-direct，第二次恢复持久选择，核对aria-current、本机设置与后台状态一致。4个completed目标、16请求／答复／检查点、13段和10报告匹配，Chat空key只回看已完成资料。关窗后台继续、重连和原存档／报告字节核对通过，本次窗口及后台停止。[启动器](artifacts/Open-Delivery-0.3.10.cmd) · [入口验收](artifacts/delivery-040-launch.json) · [日志](artifacts/delivery-040-launch.log)
+- 55个JS模块语法检查及git diff --check通过。Windows预览包包含Node26.13.1／npm11.20.0和Electron44.9.3，保留源码、原型与运行时许可。最终交接文档同步到便携目录及两个ZIP，再按版本、文件、许可和SHA核对2,057便携文件、52产品源码／说明和79源码包文件。当前Windows便携版为未签名预览包。[语法检查](artifacts/delivery-040-syntax.json) · [交付校验](artifacts/delivery-040-release.json) · [SHA文件](artifacts/Xucheng-Agent-0.3.10-win-x64-SHA256SUMS.txt)
+- 本轮源码与测试、说明合计12个公共文件，通过项目main提交同步两个公开仓库。GitHub匿名仓库／分支API与Gitee禁用凭据的ls-remote核对公开性、默认分支及本地HEAD。精确提交、包SHA和实际验收结果集中记录于本机交付报告，旧版报告及交付包保留。[公开性与HEAD核对](artifacts/delivery-040-publication.json) · [0.3.10交付记录](artifacts/public-release-0.3.10.json)
+
+**指定真实模型的as-sent复测**
+
+新建D盘Magpie0.1.7900 Portable，使用direct、官方codex=as-sent和errors=pass，持久设置均核对为true。通过源码CLI、后台和官方Codex0.180.0／medium派发正常编码目标，完整模型仍为`xingchiapi/gpt-6.3-astra`，供应商`xingchiapi-测试`、主机`api.xingchiapi.com`匹配。1次派发与1次上游Responses流请求，0答复、0检查点、0命令报告，目标`c09b3439-1868-43aa-865d-07eab41ebf17`在编码阶段blocked。上游返回404／model_not_found，request ID为`217d02e7fb3b6909b595500a298e1cda`。原始错误透传已生效，指定模型仍被供应商账户组拒绝。独立验算保留12组36断言的起始失败状态，其中8组存在偏差，工作树与原项目未被模型修改。
+
+复测结束后，自有后台13824、私有engine30296及parent33260均已退出，临时授权和私有caller-keys均为0，原GUI11636继续运行。既有038／039四份报告SHA保持一致。本轮真实服务编码未完成，线上自主编码、跨段修复及复核质量仍待指定线路可用后验证。[真实编码结果](artifacts/as-sent-real-040.json) · [真实日志](artifacts/as-sent-real-040.log) · [私有配置](artifacts/provider-040-portable-config.json) · [清理核对](artifacts/provider-040-portable-final.json)
 
 ### 0.3.9 操作中断后接续读取与检索（2026-12-30）
 
@@ -975,6 +1018,8 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 项目环境脚本将临时目录、npm 缓存和默认数据目录分别指向 `scratch\tmp`、`scratch\npm-cache` 和 `data\`。M1 的进程与磁盘测试使用两步演示执行器，M2 的模拟服务覆盖跨会话与限流，M3 已运行真实代码验收命令。线上模型质量、机器并发能力和与 Hermes 的同条件对比仍待后续验证。
 
 ## 下一步可直接执行
+
+0.3.10接手时核对Git状态、版本、本地HEAD和两个公开仓库的main，先加载项目环境。`node scratch/delivery-case.mjs`及`node scratch/delivery-materials.mjs`只读导出源码已保存现场，附加正式`artifacts/Xucheng-Agent-0.3.10-win-x64`可重做包版编码演练。`node scratch/delivery-view.mjs`回看两个持久目录，`artifacts/Open-Delivery-0.3.10.cmd`打开4个已完成交付目标。`& ./artifacts/verify-0.3.10.ps1`复查两个ZIP、便携目录、源码和SHA。真实模型仍限`xingchiapi/gpt-6.3-astra`，最新as-sent／errors=pass正常编码目标`c09b3439-1868-43aa-865d-07eab41ebf17`受上游404／model_not_found阻塞。指定线路恢复后从其原目标继续，核对首次失败、局部修复、工具报告、自动交接、独立复核和独立验算，保留原工程与记录。
 
 0.3.9接手时核对Git状态、版本、两个公开仓库main与本节实际验收。先加载项目环境。`node scratch/reads-case.mjs` 和 `node scratch/reads-metering.mjs` 只读核对已保存源码案例，附加正式 `artifacts/Xucheng-Agent-0.3.9-win-x64` 可分别重做工具中断读取／17文件与Chat空答复／原生计量的包版演练。`node scratch/reads-view.mjs` 从正式包回看当前持久记录，`artifacts/Open-Reads-0.3.9.cmd` 打开已完成读取和文件演练。`& .\artifacts\verify-0.3.9.ps1` 复查包内容与SHA。真实线路仍限 `xingchiapi/gpt-6.3-astra`，原Magpie0.1.7900／指定供应商元数据与0.3.8相同，最近真实编码目标 `29f2dc0b-9d7c-44be-9799-bfafce2a63b4` 的model_not_found阻塞待新可用性证据后接续。
 

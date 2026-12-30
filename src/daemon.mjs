@@ -235,13 +235,13 @@ async function modelTurn(id, signal) {
     }
     const finalCheck = !reviewing && progress.status === 'done' && (!active.plan || active.plan.stage === 'summarizing')
     let before
-    if (finalCheck && active.quality) {
+    if (finalCheck) {
       before = await snapshot(active)
       const hidden = await hiddenEdits(active, before, actions.edits.map(edit => edit.path), signal)
       signal.throwIfAborted()
       if (!current()) return
       if (hidden.length) return complete({ ...run, error: '以下已编辑的文件被 Git 忽略，无法交付，请核对忽略规则：' + hidden.slice(0, 16).join('、'), errorCode: 'NO_PROGRESS' })
-      if (active.quality.rejectedHash === before.hash) {
+      if (active.quality?.rejectedHash === before.hash) {
         return complete({ ...run, error: '文件与复核退回时一致，请根据反例修复或补充验证用例后再提交。', errorCode: 'NO_PROGRESS' })
       }
     }

@@ -74,6 +74,7 @@ function reconsider(goal) {
 
 function resetRetries(goal) {
   goal.failures = 0
+  delete goal.failedChecks
   if (goal.plan) delete goal.plan.failedChecks
   if (goal.quality) {
     delete goal.quality.rejections
