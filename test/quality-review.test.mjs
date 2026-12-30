@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { digest } from '../src/code-workspace.mjs'
+import { digest, git, snapshot } from '../src/code-workspace.mjs'
 import { GoalStore } from '../src/goals.mjs'
 import { acknowledgeUnknown } from '../src/model-run.mjs'
+import { hiddenEdits } from '../src/quality-review.mjs'
 import { progress, reply, service } from './model-support.mjs'
-import { until, waitForExit } from './support.mjs'
+import { fixture, until, waitForExit } from './support.mjs'
 
 const criteria = '首重 1000 克收 600 分，超出后每开始 500 克加收 200 分。'
 const source = 'export function shippingCents(grams) { return 600 + Math.floor(Math.max(0, grams - 1000) / 500) * 200 }\n'
@@ -960,6 +961,127 @@ test('同轮新增忽略规则隐藏待交付运费模块，在首次验收前�
   assert.equal(blocked.lastRealTest, null)
   assert.deepEqual((await f.run('checks', goal.id)).checks, [])
   assert.equal(f.requests.length, 1)
+})
+
+for (const [mode, staged, baseTracked, basePath = 'shipping.mjs'] of [
+  ['已暂存新增源码', true, false], ['未暂存新增源码', false, false], ['基线源码恢复原文', true, true],
+  ['Windows混合大小写基线源码恢复原文', false, true, 'Shipping.mjs']
+]) {
+  for (const qualityReview of [false, true]) {
+    test('忽略检查核对' + mode + (qualityReview ? '并独立复核' : '并直接交付'),
+      { skip: basePath !== 'shipping.mjs' && process.platform !== 'win32' }, async t => {
+      const tool = ['node', '-e', "require('node:child_process').execFileSync('git', ['add', '--', 'shipping.mjs'], { windowsHide: true })"]
+      let repairing = false
+      const f = await project(t, (res, { input }, n) => {
+        if (n === 1) return reply(res, { ...progress('working', '准备运费源码'),
+          edits: [{ path: 'shipping.mjs', beforeSha256: baseTracked ? digest(fixed) : null, text: baseTracked ? source : fixed }],
+          ...(staged && { runCommand: tool }) })
+        if (n === 2) return reply(res, { ...progress('done', '核对忽略规则', '提交运费源码'),
+          edits: [{ path: '.gitignore', beforeSha256: null, text: 'shipping.mjs\n' },
+            ...(baseTracked ? [{ path: 'shipping.mjs', beforeSha256: digest(source), text: fixed }] : [])] })
+        if (input.quality?.stage === 'reviewing') {
+          if (!input.code.contents.some(file => file.path === 'shipping.mjs')) {
+            return reply(res, { ...progress('working', '核对已验收源码'), readFiles: ['shipping.mjs', '.gitignore'] })
+          }
+          assert.equal(input.code.contents.find(file => file.path === 'shipping.mjs').text, fixed)
+          return reply(res, review({ ...passed, paths: ['shipping.mjs', ...(baseTracked ? ['.gitignore'] : [])] }))
+        }
+        assert.ok(repairing)
+        const ignore = input.code.contents.find(file => file.path === '.gitignore')
+        if (!ignore) return reply(res, { ...progress('working', '读取交付忽略规则'), readFiles: ['.gitignore'] })
+        reply(res, { ...progress('done', '恢复源码交付', '保留运费源码并重新验收'),
+          edits: [{ path: '.gitignore', beforeSha256: ignore.sha256, text: null }] })
+      })
+      if (baseTracked) {
+        writeFileSync(join(f.repo, basePath), fixed)
+        execFileSync('git', ['add', '--', basePath], { cwd: f.repo, windowsHide: true })
+        execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base shipping'],
+          { cwd: f.repo, windowsHide: true })
+      }
+      const goal = await f.run('submit', mode, '--executor', 'code', '--project', f.repo, '--criteria', criteria,
+        '--test', '["node","check.mjs"]', '--rounds', '1', '--retries', '0',
+        ...(staged ? ['--allow-command', JSON.stringify(tool)] : []), ...(qualityReview ? ['--quality-review'] : []))
+      for (let number = 1; number <= (baseTracked && qualityReview ? 4 : 2); number++) await f.request(number)
+      const first = await until('忽略检查结束', () => {
+        const current = f.onDisk(goal.id)
+        return ['blocked', 'review'].includes(current.state) && current
+      })
+      if (!baseTracked) {
+        assert.equal(first.state, 'blocked')
+        assert.equal(first.errors.at(-1).code, 'NO_PROGRESS')
+        assert.match(first.errors.at(-1).message, /忽略.*shipping\.mjs/)
+        assert.equal(first.lastRealTest, null)
+        assert.equal(f.requests.length, 2)
+        const reports = (await f.run('checks', goal.id)).checks
+        assert.equal(reports.length, staged ? 1 : 0)
+        if (staged) {
+          assert.equal(reports[0].purpose, 'tool')
+          assert.equal(reports[0].passed, true)
+        }
+        await assert.rejects(f.run('finish', goal.id), { code: 1, stderr: /review/ })
+        await f.stop()
+        await f.run('start')
+        const held = await f.run('status', goal.id)
+        assert.equal(held.state, 'blocked')
+        assert.deepEqual(held.errors, first.errors)
+        assert.deepEqual(held.checkpoints, first.checkpoints)
+        assert.deepEqual(held.lastCommand, first.lastCommand)
+        assert.deepEqual((await f.run('checks', goal.id)).checks, reports)
+        repairing = true
+        await f.run('resume', goal.id)
+        for (let number = 3; number <= (qualityReview ? 6 : 4); number++) await f.request(number)
+      } else {
+        assert.equal(first.state, 'review')
+        assert.equal(first.errors.length, 0)
+        assert.deepEqual((await f.run('diff', goal.id)).files, ['.gitignore'])
+        assert.equal(readFileSync(join(goal.workspace, 'shipping.mjs'), 'utf8'), fixed)
+      }
+      const result = await f.state(goal.id, 'review')
+      assert.equal(result.lastRealTest.passed, true)
+      assert.equal(result.quality?.stage, qualityReview ? 'passed' : undefined)
+      const view = await f.run('diff', goal.id)
+      assert.deepEqual(view.files, baseTracked ? ['.gitignore'] : ['shipping.mjs'])
+      await f.run('apply', goal.id, '--hash', view.hash, ...view.files.flatMap(path => ['--file', path]))
+      assert.equal(readFileSync(join(f.repo, 'shipping.mjs'), 'utf8'), fixed)
+      assert.match(execFileSync(process.execPath, ['check.mjs'], { cwd: f.repo, windowsHide: true }).toString(), /checkout passed/)
+      assert.equal((await f.run('finish', goal.id)).state, 'completed')
+      assert.ok(f.requests.every(call => call.input.guard.round === 1))
+    })
+  }
+}
+
+test('忽略检查按基线文件类型核对目录与Git链接，并跳过已删除的新增路径', async t => {
+  const { home } = fixture(t)
+  const workspace = join(home, 'source')
+  mkdirSync(join(workspace, 'directory'), { recursive: true })
+  writeFileSync(join(workspace, 'base.mjs'), 'export const answer = 42\n')
+  writeFileSync(join(workspace, 'Price[1].mjs'), 'export const price = 42\n')
+  writeFileSync(join(workspace, 'directory', 'source.mjs'), 'export const value = 1\n')
+  await git(workspace, ['init', '-q'])
+  await git(workspace, ['config', 'core.autocrlf', 'false'])
+  await git(workspace, ['add', '.'])
+  await git(workspace, ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base files'])
+  const firstCommit = (await git(workspace, ['rev-parse', 'HEAD'])).toString().trim()
+  await git(workspace, ['update-index', '--add', '--cacheinfo', '160000', firstCommit, 'gitlink'])
+  await git(workspace, ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base gitlink'])
+  const base = (await git(workspace, ['rev-parse', 'HEAD'])).toString().trim()
+  unlinkSync(join(workspace, 'directory', 'source.mjs'))
+  rmdirSync(join(workspace, 'directory'))
+  for (const path of ['new.mjs', 'directory', 'gitlink']) writeFileSync(join(workspace, path), 'prepared source\n')
+  writeFileSync(join(workspace, 'price[1].mjs.extra'), 'new source with a similar name\n')
+  await git(workspace, ['add', '--', 'new.mjs'])
+  writeFileSync(join(workspace, 'deleted.mjs'), 'temporary source\n')
+  unlinkSync(join(workspace, 'deleted.mjs'))
+  writeFileSync(join(workspace, '.gitignore'), 'base.mjs\nnew.mjs\ndeleted.mjs\ndirectory\ngitlink\nprice\\[1\\].mjs\nprice\\[1\\].mjs.extra\n')
+  const goal = { project: workspace, workspace, base, runtime: join(home, 'runtime'), errors: [],
+    checkpoints: [{ editedFiles: ['base.mjs', 'price[1].mjs', 'new.mjs', 'deleted.mjs', 'directory/source.mjs', 'gitlink', 'price[1].mjs.extra'] }] }
+  await assert.rejects(snapshot(goal), /文件路径含链接或特殊文件.*directory\/source\.mjs/)
+  unlinkSync(join(workspace, 'directory'))
+  mkdirSync(join(workspace, 'directory'))
+  const view = await snapshot(goal)
+  assert.ok(view.files.includes('gitlink'))
+  assert.ok(view.files.includes('directory/source.mjs'))
+  assert.deepEqual((await hiddenEdits(goal, view, [])).toSorted(), ['new.mjs', 'price[1].mjs.extra'])
 })
 
 test('编辑后命令中断，核对后仍能发现该轮已写入但被忽略的模块', async t => {

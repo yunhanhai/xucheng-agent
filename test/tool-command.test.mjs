@@ -435,3 +435,39 @@ for (const material of ['contents', 'search', 'lastCommandMatches', 'lastTestMat
     assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: f.repo, windowsHide: true }).toString(), '')
   })
 }
+
+test('CLI 三轮后换段保留最后重改文件，最近十六路径与实际验收一致', async t => {
+  const paths = Array.from({ length: 16 }, (_, index) => 'b' + (index + 1) + '.txt')
+  const expected = [...paths.slice(1), 'a.txt']
+  const f = await project(t, (res, { input }, number) => {
+    if (number === 1) return reply(res, { ...progress('working', '写入首个文件'),
+      edits: [{ path: 'a.txt', beforeSha256: null, text: 'a1\n' }] })
+    if (number === 2) return reply(res, { ...progress('working', '写入其余十六个文件'), readFiles: ['a.txt'],
+      edits: paths.map((path, index) => ({ path, beforeSha256: null, text: 'b' + (index + 1) + '\n' })) })
+    if (number === 3) {
+      const file = input.code.contents.find(file => file.path === 'a.txt')
+      assert.equal(file.text, 'a1\n')
+      return reply(res, { ...progress('working', '调整首个文件'), edits: [{ path: file.path, beforeSha256: file.sha256,
+        replacements: [{ before: 'a1', after: 'a2' }] }] })
+    }
+    assert.equal(number, 4)
+    assert.equal(input.session.number, 2)
+    assert.equal(input.handoff.turns, 3)
+    assert.equal(input.handoff.requests, 3)
+    assert.deepEqual(input.handoff.editedFiles, expected)
+    reply(res, progress('done', '完成十七个文件', '最新a2已保留，请验收'))
+  }, { 'check.mjs': "import assert from 'node:assert/strict'\nimport { readFileSync } from 'node:fs'\n" +
+    "assert.equal(readFileSync('a.txt', 'utf8'), 'a2\\n')\n" +
+    "for (let index = 1; index <= 16; index++) assert.equal(readFileSync('b' + index + '.txt', 'utf8'), 'b' + index + '\\n')\n" +
+    "console.log('seventeen files verified')\n" })
+  const goal = await f.submit('新段核对最后修改的文件', '--rounds', '3', '--retries', '0')
+  const review = await f.state(goal.id, 'review')
+  assert.equal(review.checkpoints.length, 4)
+  assert.equal(review.errors.length, 0)
+  assert.equal(review.lastRealTest.passed, true)
+  assert.match(review.lastRealTest.output, /seventeen files verified/)
+  assert.equal(readFileSync(join(goal.workspace, 'a.txt'), 'utf8'), 'a2\n')
+  assert.equal(existsSync(join(f.repo, 'a.txt')), false)
+  assert.equal((await f.run('finish', goal.id)).state, 'completed')
+  assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: f.repo, windowsHide: true }).toString(), '')
+})

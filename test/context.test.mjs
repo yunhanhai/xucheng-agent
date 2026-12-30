@@ -26,6 +26,72 @@ test('新段交接合并前段已核对文件，旧尝试与其他会话记录�
   assert.deepEqual(goal.errors, before)
 })
 
+test('交接文件跨段保留完整编辑记录，最近八步仅限制进度，旧缺省字段保持可读', async () => {
+  const { beginTurn } = await import('../src/model-run.mjs')
+  const goal = { id: 'long', title: '继续编码', criteria: '保留早期编辑', executor: 'code', rounds: 100,
+    contextTokens: 244000, notes: [], errors: [],
+    session: { id: 'current', number: 3, turns: 0, requests: 0,
+      previous: { id: 'previous', number: 2, turns: 9, requests: 9, rounds: 100 } },
+    checkpoints: Array.from({ length: 10 }, (_, index) => ({ number: index + 1,
+      sessionId: index ? 'previous' : 'first', input: { notes: [] },
+      result: { status: 'working', summary: '累计进度' + index, next: '继续核对', evidence: '' },
+      ...(index === 0 && { editedFiles: ['early.mjs'] }) })) }
+  const before = structuredClone(goal.checkpoints)
+  const turn = beginTurn(goal, null, { files: [], totalFiles: 0 })
+  assert.deepEqual(turn.handoff.handoff.editedFiles, ['early.mjs'])
+  assert.equal(turn.handoff.recentProgress.length, 8)
+  assert.equal(turn.handoff.recentProgress[0].number, 3)
+  assert.deepEqual(goal.checkpoints, before)
+})
+
+test('交接最近十六路径按最后编辑排序，普通检查点和核对记录按真实位置交织', async () => {
+  const { beginTurn } = await import('../src/model-run.mjs')
+  const paths = Array.from({ length: 16 }, (_, index) => 'b' + (index + 1) + '.txt')
+  const expected = [...paths.slice(1), 'a.txt']
+  const step = (number, editedFiles) => ({ number, sessionId: 'old', input: { notes: [] }, editedFiles,
+    result: { status: 'working', summary: '保存实际编辑', next: '继续核对', evidence: '' } })
+  const checked = (afterStep, editedFiles) => ({ action: 'reconciled', sessionId: 'earlier-role', afterStep,
+    editedFiles, editStates: editedFiles.map(path => ({ path, applied: true, state: 'after' })) })
+  const examples = [
+    { checkpoints: [step(1, ['a.txt']), step(2, paths), step(3, ['a.txt'])], errors: [], expected },
+    { checkpoints: [step(1, ['a.txt']), step(2, paths)], errors: [checked(2, ['a.txt'])], expected },
+    { checkpoints: [step(1, ['a.txt']), step(2, paths)], errors: [checked(1, ['a.txt'])], expected: paths },
+    { checkpoints: [step(1, ['a.txt']), step(2, paths), step(3, ['b1.txt'])],
+      errors: [checked(2, ['a.txt'])], expected: [...paths.slice(2), 'a.txt', 'b1.txt'] },
+    { checkpoints: [step(1, ['a.txt']), step(2, paths)], errors: [checked(2, ['a.txt']), checked(2, ['b1.txt'])],
+      expected: [...paths.slice(2), 'a.txt', 'b1.txt'] }
+  ]
+  for (const example of examples) {
+    const goal = { id: 'recent', title: '继续编码', criteria: '保留最近编辑', executor: 'code', rounds: 100,
+      contextTokens: 244000, notes: [], ...example,
+      session: { id: 'new', number: 2, turns: 0, requests: 0,
+        previous: { id: 'old', number: 1, turns: 3, requests: 3, rounds: 100 } } }
+    const before = structuredClone({ checkpoints: goal.checkpoints, errors: goal.errors })
+    const turn = beginTurn(goal, null, { files: [], totalFiles: 0 })
+    assert.deepEqual(turn.handoff.handoff.editedFiles, example.expected)
+    assert.deepEqual({ checkpoints: goal.checkpoints, errors: goal.errors }, before)
+  }
+})
+
+test('交接只合并已确认编辑，旧核对来源回退和独立复核差异清单保持既有语义', async () => {
+  const { beginTurn } = await import('../src/model-run.mjs')
+  const goal = { id: 'confirmed', title: '继续编码', criteria: '核对已完成编辑', executor: 'code', rounds: 100,
+    contextTokens: 244000, notes: [], checkpoints: [],
+    session: { id: 'new', number: 2, turns: 0, requests: 0,
+      previous: { id: 'old', number: 1, turns: 1, requests: 1, rounds: 100 } },
+    errors: [
+      { action: 'reconciled', sessionId: 'old', editedFiles: ['legacy.txt'], editStates: [] },
+      { action: 'reconciled', sessionId: 'other', editedFiles: ['other.txt'], editStates: [] },
+      { action: 'reconciled', sessionId: 'old', afterStep: 0, editedFiles: ['unknown.txt'] },
+      { action: 'interrupted', sessionId: 'old', afterStep: 0, editedFiles: ['attempt.txt'], editStates: [] }
+    ] }
+  assert.deepEqual(beginTurn(goal, null, { files: [], totalFiles: 0 }).handoff.handoff.editedFiles, ['legacy.txt'])
+  goal.quality = { stage: 'reviewing', candidateStep: 0, errorStart: 0 }
+  goal.inFlight = null
+  const changes = { files: ['current-diff.mjs'], references: [], diff: '', totalFiles: 1 }
+  assert.deepEqual(beginTurn(goal, null, { files: [], totalFiles: 0 }, changes).handoff.handoff.editedFiles, changes.files)
+})
+
 test('本地按 UTF-8 估算发送文本，刚好够用时保留同段历史，换段后只需本轮交接', () => {
   assert.equal(estimateTokens([system, { role: 'user', content: 'JS中文' }]), 5 + 4 + 3 + 4)
   const latest = handoff({ title: '首问', notes: [{ text: '追加要求' }], lastProgress: { summary: '保留进度' } })

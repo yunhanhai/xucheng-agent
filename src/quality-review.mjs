@@ -85,7 +85,20 @@ export async function hiddenEdits(goal, view, editedFiles, signal) {
   }
   for (const path of view.files) written.delete(path)
   if (!written.size) return []
-  const result = await git(goal.workspace, ['check-ignore', '-z', '--stdin'], { input: [...written].join('\0') + '\0', signal })
+  // Windows edits can use different casing from the restored base file.
+  const caseInsensitive = process.platform === 'win32'
+  const paths = caseInsensitive ? [] : ['--', ...written]
+  const baseline = await git(goal.workspace, ['ls-tree', '-r', '-z', '--format=%(objecttype)%x09%(path)', goal.base, ...paths], { signal })
+  const baselineFiles = new Set()
+  for (const entry of baseline.toString().split('\0')) {
+    const [type, path] = entry.split('\t')
+    if (type === 'blob') baselineFiles.add(caseInsensitive ? path.toLowerCase() : path)
+  }
+  for (const path of written) {
+    if (baselineFiles.has(caseInsensitive ? path.toLowerCase() : path)) written.delete(path)
+  }
+  if (!written.size) return []
+  const result = await git(goal.workspace, ['check-ignore', '--no-index', '-z', '--stdin'], { input: [...written].join('\0') + '\0', signal })
   const hidden = []
   for (const path of result.toString().split('\0').filter(Boolean)) {
     if (existsSync(await regularPath(goal.workspace, path))) hidden.push(path)

@@ -186,10 +186,16 @@ function turnMessages(goal, workspace, code, changes) {
   const last = recent.at(-1)
   const { previous, ...current } = goal.session
   const freshSession = previous && last?.sessionId !== current.id
-  const checkedFiles = goal.errors.filter(error => error.action === 'reconciled' && error.editStates &&
-    error.sessionId === previous?.id).flatMap(error => error.editedFiles || [])
+  const fileRecords = goal.checkpoints.map((step, afterStep) => ({ afterStep, editedFiles: step.editedFiles || [] }))
+    .concat(goal.errors.filter(error => error.action === 'reconciled' && error.editStates &&
+      (Number.isInteger(error.afterStep) || error.sessionId === previous?.id)).map(error => ({
+      afterStep: error.afterStep ?? 0, editedFiles: error.editedFiles || [], reconciled: true
+    })))
+  // A confirmed interrupted edit precedes the next committed checkpoint. Stable order preserves repeated recoveries.
+  fileRecords.sort((a, b) => a.afterStep - b.afterStep || Number(Boolean(b.reconciled)) - Number(Boolean(a.reconciled)))
+  const editedPaths = fileRecords.flatMap(record => record.editedFiles)
   const editedFiles = reviewing ? changes.files.slice(0, 16) :
-    [...new Set([...checkedFiles, ...recent.flatMap(step => step.editedFiles || [])])].slice(-16)
+    [...new Set(editedPaths.toReversed())].toReversed().slice(-16)
   const errors = reviewing ? goal.errors.slice(quality.errorStart) : goal.errors
   const handoff = {
     goalId: goal.id, title: goal.title, criteria: goal.criteria, notes: goal.notes,
