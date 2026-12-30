@@ -675,6 +675,9 @@ test('停止后台中断完成前复验时保留待核对记录，普通继续�
   const childPid = await until('复验进程就绪', () => existsSync(pidFile) && Number(readFileSync(pidFile, 'utf8')))
   const active = await f.run('status', goal.id)
   assert.equal(active.verifying, true)
+  assert.equal(active.inFlight.sessionId, undefined)
+  assert.deepEqual(active.session, first.session)
+  assert.deepEqual(active.checkpoints, first.checkpoints)
   await assert.rejects(f.run('message', goal.id, '不要打断复验'), { code: 1, stderr: /正在审查/ })
   assert.equal(f.onDisk(goal.id).verifying, undefined)
   await f.stop()
@@ -689,6 +692,8 @@ test('停止后台中断完成前复验时保留待核对记录，普通继续�
   assert.equal(held.lastRealTest.reason, 'cancelled')
   assert.equal(held.lastRealTest.purpose, 'finish')
   assert.equal(held.lastRealTest.id, active.inFlight.id)
+  assert.equal(held.lastRealTest.workspaceHash, undefined)
+  assert.deepEqual(held.session, first.session)
   assert.deepEqual(held.checkpoints, first.checkpoints)
   assert.match(result.stderr, /中断|核对/)
   await assert.rejects(f.run('resume', goal.id), { code: 1, stderr: /核对/ })
@@ -920,3 +925,101 @@ test('提前验收准备生成文件后，最终验收仍可绑定稳定候选�
   assert.ok(reviewed.lastRealTest.workspaceHash)
   assert.equal((await f.run('finish', goal.id)).state, 'completed')
 })
+
+for (const qualityReview of [false, true]) {
+  for (const exitCode of [0, 8]) {
+    const mode = qualityReview ? '独立复核' : '直接交付'
+    test('完成前复验变化保留真实报告，' + mode + '退出' + exitCode + '可重新验收并完成', async t => {
+      const initial = 'export const answer = 0\n'
+      const fixed = 'export const answer = 42\n'
+      let repairing = false
+      let changedReport
+      const f = await service(t, (res, { input }) => {
+        if (input.quality?.stage === 'reviewing') return reply(res, {
+          ...progress('done', '独立核对答案', '源码导出42，实际Node验收通过'),
+          review: { verdict: 'pass', scenario: '导入calc.mjs读取answer', expected: '42', actual: '答案为42',
+            impact: 'check.mjs使用该导出', paths: ['calc.mjs'] }
+        })
+        if (!repairing) return reply(res, { ...progress('done', '修正答案', '保留原验收命令'),
+          edits: [edit('calc.mjs', initial, fixed)] })
+        assert.equal(input.lastRealTest.id, changedReport.id)
+        assert.equal(input.lastRealTest.purpose, 'finish')
+        assert.equal(input.lastRealTest.exitCode, exitCode)
+        assert.equal(input.lastRealTest.passed, exitCode === 0)
+        assert.equal(input.lastRealTest.workspaceHash, undefined)
+        assert.equal(input.recentErrors.at(-1).code, 'WORKSPACE_CHANGED')
+        assert.equal(input.recentErrors.at(-1).attemptId, changedReport.id)
+        reply(res, progress('done', '核对复验生成的文件', '保留当前差异后重新验收'))
+      })
+      const check = [
+        "import assert from 'node:assert/strict'",
+        "import { existsSync, writeFileSync } from 'node:fs'",
+        "import { answer } from './calc.mjs'",
+        'assert.equal(answer, 42)',
+        "if (existsSync('finish.flag')) {",
+        "  writeFileSync('receipt.txt', 'verified 42\\n')",
+        "  console.log('finish changed the workspace')",
+        '  process.exitCode = ' + exitCode,
+        '}',
+        "console.log('verified 42')", ''
+      ].join('\n')
+      const { repo, git } = project(f.home, { 'check.mjs': check, '.gitignore': 'finish.flag\n' })
+      const goal = await submit(f, repo, '核对完成前复验差异', '--rounds', '1', '--retries', '0',
+        ...(qualityReview ? ['--quality-review'] : []))
+      for (let number = 1; number <= (qualityReview ? 2 : 1); number++) await until('首次模型请求', () => f.requests[number - 1])
+      const reviewed = await f.state(goal.id, 'review')
+      const firstReport = await f.run('check', goal.id, reviewed.lastRealTest.id)
+      writeFileSync(join(goal.workspace, 'finish.flag'), 'run')
+      const changed = await f.run('finish', goal.id)
+      changedReport = changed.lastRealTest
+      assert.equal(changed.state, 'blocked')
+      assert.equal(changed.inFlight, null)
+      assert.equal(changed.verifying, undefined)
+      assert.equal(changedReport.purpose, 'finish')
+      assert.equal(changedReport.passed, exitCode === 0)
+      assert.equal(changedReport.exitCode, exitCode)
+      assert.equal(changedReport.reason, null)
+      assert.equal(changedReport.workspaceHash, undefined)
+      assert.notEqual(changedReport.id, firstReport.id)
+      assert.match(changedReport.output, /finish changed the workspace/)
+      const error = changed.errors.at(-1)
+      assert.equal(error.code, 'WORKSPACE_CHANGED')
+      assert.equal(error.action, 'stop')
+      assert.equal(error.purpose, 'finish')
+      assert.equal(error.attemptId, changedReport.id)
+      assert.equal(error.sessionId, reviewed.session.id)
+      assert.deepEqual(error.session, reviewed.session)
+      assert.equal(error.at, changedReport.finishedAt)
+      assert.deepEqual(changed.session, reviewed.session)
+      assert.deepEqual(changed.checkpoints, reviewed.checkpoints)
+      assert.equal(changed.failures, reviewed.failures)
+      assert.equal(changed.retryAt, reviewed.retryAt)
+      assert.notEqual((await f.run('diff', goal.id)).hash, reviewed.lastRealTest.workspaceHash)
+      assert.equal(readFileSync(join(goal.workspace, 'receipt.txt'), 'utf8'), 'verified 42\n')
+      assert.deepEqual(await f.run('check', goal.id, firstReport.id), firstReport)
+      assert.deepEqual(await f.run('check', goal.id, changedReport.id), changedReport)
+      const reportFile = join(goal.runtime, 'checks', changedReport.id + '.json')
+      const reportBytes = readFileSync(reportFile)
+      await f.stop()
+      await f.run('start')
+      assert.deepEqual(await f.run('status', goal.id), changed)
+      assert.deepEqual(readFileSync(reportFile), reportBytes)
+      rmSync(join(goal.workspace, 'finish.flag'))
+      repairing = true
+      const requestCount = f.requests.length
+      await f.run('resume', goal.id)
+      for (let number = 1; number <= (qualityReview ? 2 : 1); number++) {
+        await until('重新验收模型请求', () => f.requests[requestCount + number - 1])
+      }
+      const stable = await f.state(goal.id, 'review')
+      assert.equal(stable.lastRealTest.passed, true)
+      assert.equal(stable.lastRealTest.workspaceHash, (await f.run('diff', goal.id)).hash)
+      assert.notEqual(stable.lastRealTest.id, changedReport.id)
+      assert.equal((await f.run('finish', goal.id)).state, 'completed')
+      assert.deepEqual(await f.run('check', goal.id, changedReport.id), changedReport)
+      assert.deepEqual(readFileSync(reportFile), reportBytes)
+      assert.equal(readFileSync(join(repo, 'calc.mjs'), 'utf8'), initial)
+      assert.equal(git('status', '--porcelain').toString(), '')
+    })
+  }
+}

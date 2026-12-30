@@ -4,6 +4,8 @@
 
 ## 当前已完成
 
+- **0.3.12 完成前复验的差异绑定与错误记录。** 从`ba6b676`接续，正常CLI复现了finish命令改变工作树后仍绑定变化后的摘要，缺少变化原因。现稳定候选才保存workspaceHash，变化时保留真实报告、记录WORKSPACE_CHANGED并等待重新验收。专项6／6、完整测试215／215、源码与Windows完整桌面通过。两端各3个持久编码案例完成，正式包回看和启动器两次重连通过，实际结果记录于下方0.3.12小节。
+
 - **0.3.11 交接文件记录与暂存源码交付。** 交接清单从完整检查点和已核对的中断编辑派生，按最后编辑保留最近16个路径。最终忽略检查核对起始提交的文件类型及路径，已暂存的新源码也能识别，Windows大小写兼容。最终全量211／211、源码与包版完整桌面、10个Windows编码目标及持久回看通过，实际结果记录于下方0.3.11小节。
 
 - **0.3.10 最终验收与读取进展。** 所有代码目标的最终验收核对候选差异及已编辑源码的忽略状态，验收期间差异变化保留真实报告并等待重新验收。重复失败交付的累计次数跨成功读取保留，手工继续按既有规则重置。实际送达的文件正文、检索结果及工具／验收对应状态纳入停滞判定，新材料可以继续推进。
@@ -103,6 +105,37 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.12 完成前复验的候选差异与恢复（2026-12-30）
+
+从main的`ba6b6763f5a2cced1cf1217ce6c22a7a63f30736`接续，修改前工作树干净。先读项目约定、README、HANDOFF、finish执行和报告恢复链，保留用户数据与已有包，所有可控写入留在D盘，构建测试前加载项目环境。
+
+- 正常CLI基线3场景复现，关闭复核的通过命令在finish生成未跟踪receipt，开启复核的通过命令在finish修改calc，关闭复核的命令修改calc后退出7。三者均blocked、inFlight清空，但lastRealTest无条件绑定after.hash，errors为空。原通过／失败结果均保留，重启goal字面及存档SHA同，清flag后resume修复、稳定验收和finish完成。8请求／答复／检查点／段，12报告，模型为本机固定服务。首版fixture嵌套源码换行错误在自动验收阶段失败，尚未进入finish，修正后才执行上述3场景，首版现场和报告保留。[基线复现](artifacts/audit-042-finish-before.json) · [日志](artifacts/audit-042-finish-before.log) · [首版fixture](artifacts/audit-042-finish-initial-fixture.json)
+- `src/code-review.mjs`在finish最后保存事务中仅给前后稳定的差异绑定workspaceHash，变化时清除摘要，保存真实passed、退出码、输出及报告ID，并记录WORKSPACE_CHANGED、purpose=finish、本次复验ID和来源会话快照。状态保持blocked，由继续执行重新验收。人工inFlight继续不含模型会话ID，报告恢复仍识别finish，模型轮数、派发数和失败预算沿用既有行为。
+- `test/code.test.mjs`新增复核开启／关闭与命令退出0／8四种变化组合，核对错误与报告归属、摘要未绑定、状态和人工计量、重启保留原件、重新验收及finish通过。既有停止复验用例补充pending无模型sessionID、取消报告无hash、计量与检查点保持的断言。四新增及停止恢复、稳定失败专项6／6通过，0跳过。[专项验证](artifacts/audit-042-finish-tests.log)
+
+**源码持久案例**
+
+- 新版源码正常CLI再做3场景，变化finish均保存blocked、缺省workspaceHash和一条WORKSPACE_CHANGED，report ID、用途finish、来源会话快照与报告时间匹配。人工复验前后模型轮数、请求数、失败预算、retryAt和检查点保持。重启goal字面及存档SHA不变，原报告保留，清flag后resume、稳定验收和finish均completed。8请求／答复／检查点／段、12报告。[修复后执行](artifacts/audit-042-finish-after.json) · [日志](artifacts/audit-042-finish-after.log)
+- Node原文补证通过，3个最终goal与磁盘记录深度一致，实际格式3、7与基线逐场景一致。原报告SHA、工作树和原项目HEAD／status均核对，全部自有后台／工作进程及命令PID退出。补证只读保存记录，新增模型请求0。[原文补证](artifacts/audit-042-finish-after-proof.json)
+- 55个JS模块语法检查及git diff --check通过，串行完整npm test为215／215通过，0跳过。全部新增复验变化、稳定验收、停止恢复和旧报告路径通过。[语法检查](artifacts/finish-042-syntax.json) · [完整验证](artifacts/finish-042-full.log)
+
+**桌面与便携版**
+
+- 源码完整Electron回归267.8秒通过，56次本机模拟请求。实际桌面、IPC、后台、Git和Node运行，确认完成、停止与核对恢复、原报告按ID回看、关窗重连和390px界面通过。源码截图保存在`artifacts/finish-042-desktop-dev-images/`。[源码桌面](artifacts/finish-042-desktop-dev.log)
+- 构建0.3.12 Windows便携目录、源码ZIP和SHA文件，初步版本、源码、许可核对通过。解压副本2,057文件逐项SHA一致。正式包只读加载29历史目录、56目标、28任务，251旧文件逐字节一致，覆盖实际格式2、3、5、6、7、8、9、10，125报告与48处输入执行归属通过，新增模型请求0。[构建](artifacts/finish-042-build.log) · [初步包校验](artifacts/finish-042-release-before.json) · [解压比对](artifacts/finish-042-copy.json) · [旧数据兼容](artifacts/finish-042-legacy.json)
+- 正式包使用自身Node、CLI和独立后台重演3个场景，8请求／答复／检查点／段、12份报告全部核对通过。变化报告缺省workspaceHash，唯一WORKSPACE_CHANGED与报告ID、用途finish、时间和来源会话一致，人工计量保持，重启goal及原报告SHA不变。清flag继续后3个目标均稳定验收及finish完成，原项目HEAD／status保持。Node原文补证与磁盘深度一致，实际格式3、7与基线逐场景相同，所有自有后台／工作进程和命令PID退出，新增真实模型请求0。[Windows演练](artifacts/audit-042-finish-after-win.json) · [日志](artifacts/audit-042-finish-after-win.log) · [原文补证](artifacts/audit-042-finish-after-win-proof.json)
+- 解压副本完整Windows桌面295.4秒通过，56次本机模拟请求，确认完成、失败与取消报告、工具中断、独立复核、关窗重连、390px界面和旧报告回看通过。两端实际窗口、后台与Node均运行，Windows截图保存在`artifacts/finish-042-desktop-win-images/`。[Windows完整桌面](artifacts/finish-042-desktop-win.log)
+- 正式包逐个重开3个原持久目录，8份答复／检查点／段、12报告核对通过。变化原因及其原finish报告归入发起会话，报告内联、详情与CLI读取一致，后续模型和稳定finish报告保持。关窗后台存活，重开恢复目标及详情，再按原ID打开历史报告，3宽／3个390px共6张图溢出为空。原存档、blocked快照、报告、工作树、原项目字节及HEAD／status一致，新增模型请求0，3个后台和6个窗口全部退出。临时Chat空key只用于读取完成资料。[持久回看](artifacts/finish-042-view.json) · [日志](artifacts/finish-042-view.log) · [变化原因与交接](artifacts/finish-views/pass-untracked-quality-off-history.png) · [失败报告窄屏](artifacts/finish-views/fail-source-quality-off-report-narrow.png)
+- `& .\scratch\check-finish-start.ps1`通过正式`artifacts/Open-Finish-0.3.12.cmd`两次打开同一completed目标，界面选择、aria选择和磁盘目标一致。关闭窗口后包内Node后台33220继续存活，重开连接同一后台并恢复原选择。2请求／答复／检查点、2段、4报告和每段1轮保持，新增模型请求0。目标与Windows原文补证深度一致，存档及4报告SHA保持，后台33220和窗口20004／16588均已只读确认退出，启动验收退出码0。[启动器](artifacts/Open-Finish-0.3.12.cmd) · [启动验收](artifacts/finish-042-launch.json) · [日志](artifacts/finish-042-launch.log)
+- 解压副本2,057文件与正式包逐SHA一致，无活动进程、链接、Git条目、注册工作树或有效脚本引用，12份保留proof字节不变。普通副本标记为`scratch/portable-check-0.3.12_可删除+2026-12-30`，原演练工程、工作树、存档和旧包保留。[标记预检](artifacts/finish-042-cleanup-preview.json) · [标记结果](artifacts/finish-042-cleanup.json)
+
+**最终交付与公开同步**
+
+- 最终文档使用`& .\artifacts\verify-0.3.12.ps1 -SyncDocs`同步到正式便携目录及Windows／源码ZIP，并校验2,057便携文件、52产品源码／说明、79源码包条目和两份SHA-256。后续只读校验使用同一脚本省略`-SyncDocs`。[最终包校验](artifacts/finish-042-release.json) · [Windows ZIP](artifacts/Xucheng-Agent-0.3.12-win-x64.zip) · [源码ZIP](artifacts/Xucheng-Agent-0.3.12-source.zip) · [SHA-256](artifacts/Xucheng-Agent-0.3.12-win-x64-SHA256SUMS.txt)
+- GitHub和Gitee的公开`main`按本轮提交同步。`scratch/check-finish-publication.ps1`通过匿名GitHub仓库／分支API及关闭凭据助手的Gitee`ls-remote --symref`核对公开性、默认分支与本地HEAD。`scratch/write-finish-release.mjs`核对最终包SHA、原目标和报告、完整测试、两端桌面、回看、启动器及真实线路边界，写入本版和当前交付汇总。推送使用进程级系统代理与Schannel，沿用本机Git配置，日志记录实际警告和结果。[GitHub推送](artifacts/finish-042-push-github.log) · [Gitee推送](artifacts/finish-042-push-gitee.log) · [匿名核对](artifacts/finish-042-publication.json) · [本版交付汇总](artifacts/public-release-0.3.12.json)
+
+上述编码与桌面验证使用实际CLI、Git、Node、Electron及本机固定模型回包，本轮真实服务新请求0。只读预检确认Magpie0.1.7900、原GUI11636／3425和指定供应商／主机／模型元数据保持，5份旧证据SHA一致。最近真实请求属于0.3.10，指定完整模型as-sent／errors=pass收到404／model_not_found，1请求、0答复／检查点／命令报告，目标blocked。临时授权清理通过，该线路尚未取得成功答复。Windows包为未签名预览版。[本轮线路预检](artifacts/provider-042-precheck.json) · [最近真实请求](artifacts/as-sent-real-040.json) · [原请求清理](artifacts/provider-040-portable-final.json)
 
 ### 0.3.11 交接文件记录与暂存源码交付（2026-12-30）
 
@@ -1055,6 +1088,8 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 项目环境脚本将临时目录、npm 缓存和默认数据目录分别指向 `scratch\tmp`、`scratch\npm-cache` 和 `data\`。M1 的进程与磁盘测试使用两步演示执行器，M2 的模拟服务覆盖跨会话与限流，M3 已运行真实代码验收命令。线上模型质量、机器并发能力和与 Hermes 的同条件对比仍待后续验证。
 
 ## 下一步可直接执行
+
+0.3.12接手时核对Git状态、版本、本地HEAD与两个公开main，先加载项目环境。`node scratch/audit-042-finish-after.mjs`重新生成源码3场景，位置参数传正式`artifacts/Xucheng-Agent-0.3.12-win-x64`重做包内CLI、Node和后台演练。`node scratch/finish-view.mjs`回看原3个目标的复验变化、原报告和后续稳定完成，`artifacts/Open-Finish-0.3.12.cmd`打开已完成receipt案例。`& ./artifacts/verify-0.3.12.ps1`核对最终两个ZIP、便携目录与SHA。保留初次fixture、before／after、原工作树及存档。后续可核对更长任务中旧finish失败报告跨多次继续执行后的持久回看，以及收尾快照异常时原报告恢复，依据正常入口复现再实施。真实线路仍限`xingchiapi/gpt-6.3-astra`，当前元数据与0.3.10相同，最近实际请求为404／model_not_found，待新可用性证据后继续原真实目标。
 
 0.3.11接手时核对Git状态、版本、本地HEAD与两个公开main，先加载项目环境。交接演练脚本位于`scratch/audit-041-handoff/verify-recent-edits.mjs`、`verify-reconciled-edits.mjs`和`verify-long-segment.mjs`，设置`XUCHENG_HANDOFF_BUILD`为正式包可重做包版4场景。`node scratch/audit-041-quality-after.mjs artifacts/Xucheng-Agent-0.3.11-win-x64`重做6个暂存忽略与基线恢复场景。`node scratch/continuation-view.mjs`回看10个原持久目标，`artifacts/Open-Continuation-0.3.11.cmd`打开最近编辑交接案例，`& ./artifacts/verify-0.3.11.ps1`核对最终包。保留本轮案例、工作树和报告。后续优先用正常CLI复现完成前finish报告在验收中差异变化时的摘要绑定和历史说明，现仅有源码观察记录，尚未用运行结果验证。真实服务最新证据仍为0.3.10指定完整模型的404／model_not_found，待线路有新的可用性证据后接续原目标。
 

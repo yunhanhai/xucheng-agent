@@ -75,10 +75,18 @@ export class CodeReview {
         if (this.signal.aborted) throw new Error('完成前复验中断，请重启后台后核对。')
         const after = await snapshot(goal)
         if (this.signal.aborted) throw new Error('完成前复验中断，请重启后台后核对。')
+        const changed = before.hash !== after.hash
+        if (changed) delete check.workspaceHash
+        else check.workspaceHash = after.hash
         this.store.change(goal.id, current => {
           current.inFlight = null
-          current.lastRealTest = { ...check, workspaceHash: after.hash }
-          current.state = check.passed && before.hash === after.hash ? 'completed' : 'blocked'
+          current.lastRealTest = check
+          current.state = check.passed && !changed ? 'completed' : 'blocked'
+          if (changed) current.errors.push({
+            at: check.finishedAt, sessionId: goal.session.id, session: { ...goal.session },
+            attemptId: runId, purpose: 'finish', action: 'stop', code: 'WORKSPACE_CHANGED',
+            message: '完成前复验期间工作树发生变化，请核对改动后重新验收。'
+          })
         })
         return this.store.get(goal.id)
       }
