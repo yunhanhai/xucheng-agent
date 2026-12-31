@@ -6,7 +6,7 @@ import { CommandError, GoalStore } from './goals.mjs'
 import { home, pipeName } from './ipc.mjs'
 import { beginTurn, completeTurn, failTurn, taskForTurn } from './model-run.mjs'
 import { estimateTokens } from './context.mjs'
-import { readPlan, taskExecution } from './plan.mjs'
+import { checkExecution, readPlan, taskExecution } from './plan.mjs'
 import { readProgress } from './model-policy.mjs'
 import { inspectWorkspace } from './workspace-evidence.mjs'
 import { ensureWorktree, snapshot } from './code-workspace.mjs'
@@ -356,8 +356,9 @@ function desktopGoal(goal) {
     if (!check) return check
     const { id, purpose, finishedAt, reason, passed, exitCode, argv } = check
     const diagnostic = !passed && check.diagnostics?.[0]
-    const execution = check.execution && { ...check.execution,
-      task: check.execution.task && { id: check.execution.task.id, title: check.execution.task.title, revision: check.execution.task.revision } }
+    const source = checkExecution(goal, id)
+    const execution = source && { ...source,
+      task: source.task && { id: source.task.id, title: source.task.title, revision: source.task.revision } }
     return { id, purpose, finishedAt, reason, passed, exitCode, ...(purpose === 'tool' && { argv }),
       ...(execution && { execution }),
       ...(diagnostic && { diagnostic: { path: diagnostic.path, line: diagnostic.line, column: diagnostic.column, code: diagnostic.code } }) }
@@ -405,7 +406,7 @@ function desktopGoal(goal) {
       lastTestMatches: code?.lastTestMatches, lastCommandMatches: code?.lastCommandMatches }
     return { ...step, readFiles, input }
   })
-  const { search, ...view } = goal
+  const { search, finishExecutions, ...view } = goal
   if (goal.quality) view.quality = { stage: goal.quality.stage }
   if (goal.plan) view.plan = { ...goal.plan, tasks: goal.plan.tasks.map(task => ({ ...task, execution: taskExecution(goal, task) })) }
   return { ...view, checkpoints, lastRealTest: report(goal.lastRealTest), lastCommand: report(goal.lastCommand) }

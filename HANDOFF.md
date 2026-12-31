@@ -4,6 +4,8 @@
 
 ## 当前已完成
 
+- **0.3.14 完成前复验的来源交接。** 从`b098ff3`接续，正常CLI复现了历史finish目录与正文缺少来源，以及首个接手命令中断后接收段不能证明发起段。派发时同事务保存finishExecutions，目录、正文和桌面按原记录派生来源，兼容可证明的旧记录。专项16／16、源码与Windows各6个编码场景、双完整桌面、6目标持久回看和两次启动器验收通过。完整测试实际230通过、1条旧格式断言失败，该断言修正后单项通过，完整结果与交付记录见下方0.3.14小节。
+
 - **0.3.13 完成报告的恢复与历史结果核对。** 从`7211e28`接续，正常CLI复现了有效完成报告遇到PID复用时仍阻挡核对，以及关闭独立复核时接受已改写的历史finish结果。恢复在同一事务先校验本次报告，历史读取统一核对已保存结果。专项7／7、完整测试222／222、源码与Windows完整桌面通过。两端各2个长任务及3个恢复守护场景、正式包持久回看和两次启动器验收通过，实际结果记录于下方0.3.13小节。
 
 - **0.3.12 完成前复验的差异绑定与错误记录。** 从`ba6b676`接续，正常CLI复现了finish命令改变工作树后仍绑定变化后的摘要，缺少变化原因。现稳定候选才保存workspaceHash，变化时保留真实报告、记录WORKSPACE_CHANGED并等待重新验收。专项6／6、完整测试215／215、源码与Windows完整桌面通过。两端各3个持久编码案例完成，正式包回看和启动器两次重连通过，实际结果记录于下方0.3.12小节。
@@ -107,6 +109,38 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.14 完成前复验的来源交接（2026-12-31）
+
+从main的`b098ff3df7811e682b9b82c21135149441a28eff`接续，修改前工作树干净。先读项目约定、README、HANDOFF、报告来源、人工复验和核对恢复链。基线复现使用正式0.3.13包，新工程与产物留在D盘，保留原目标、报告和旧包，构建测试前加载项目环境。
+
+- 正式包3个正常CLI来源场景完成。直接编程关闭／开启复核各冻结退出7、变化退出9和成功finish的真实来源会话及afterStep，六次追问后旧报告离开最近8份，目录和正文仍缺来源。独立首接手工具轮中断场景已启动真实工具且尚无接收检查点，暂停、停止、重启核对后新段handoff指向接收轮，旧finish实际来源为更早一段，来源仍缺省。3目标38请求／回复、37检查点、38段、45报告，7个冻结ID对应16条缺省观察，原工程和报告SHA保持、全部自有进程退出。[直接与工具中断复现](artifacts/audit-044-origins-before.json) · [日志](artifacts/audit-044-origins-before.log)
+- 正式包另做首接手自动验收中断，旧finish成功后追问，接手done启动实际自动验收，暂停时未提交接收检查点。停止、重启核对后取消报告与新报告覆盖lastRealTest，检查点和错误均没有旧finishID来源锚点。后续目录与正文原结果和SHA正确，来源未知，handoff属于接收过程。1目标6请求／回复、5检查点、6段、6报告完成，全部自有进程退出。[自动验收中断复现](artifacts/audit-044-receiver-check-before.json) · [日志](artifacts/audit-044-receiver-check-before.log)
+- 正式包两种复核设置的规划目标各完成3周期、2子任务和一次等待任务revision1修改。原整体finish在cycle2规划、新修订子任务及cycle3规划被读取，6次正文与6次目录均缺来源，原发起cycle1／afterStep5或6已冻结。35请求／检查点／段、12报告、2目标完成，临时伪造磁盘来源和2099时间后来源字段被剔除，原件恢复、原项目保持、全部自有进程退出。首次私有helper路径分隔符转义在语法检查失败，改用path.sep后正常案例首次通过。[规划来源复现](artifacts/audit-044-plan-before.json) · [日志](artifacts/audit-044-plan-before.log) · [原文补证](artifacts/audit-044-plan-before-proof.json)
+- `src/code-review.mjs`在创建人工inFlight的同一事务追加可选finishExecutions，记录报告ID、来源会话独立快照、已有检查点数和原规划周期。正常结果、停止和快照异常保留来源记录，人工inFlight保持原计轮及恢复语义。`src/goals.mjs`把新字段纳入格式10，继续读取格式1至10。
+- `src/plan.mjs`沿用已提交和已核对记录优先，新增finish来源投影。旧finish从明确变化事件及有报告ID锚点的相邻已通过验收／独立复核记录恢复来源，未通过的规划或子任务完成记录保持缺省，无法证明的旧自动验收接手中断来源保持未知。整体finish省略task，返回独立投影。
+- `src/model-run.mjs`在新简报和同段历史重放中校准lastRealTest／lastCommand的磁盘来源字段，原报告结果、正文和检查点保持。`src/daemon.mjs`为桌面重新派生报告来源，保留有界投影；`web/conversation.js`按派生来源放置历史finish，继续沿用原报告回看入口。
+- 新增5项纯来源回归、3项缓存回归和1项复验来源保存失败回归，扩展既有停止、快照异常及4项复验变化断言。专项16／16通过、0跳过。来源保存失败时原目标、存档和报告目录保持，成功保存后为格式10，原模型计量与检查点保持。缓存第三项覆盖旧历史的伪造字段过滤、可信code.checks／目录材料保留和原件不变。[专项验证](artifacts/audit-044-regression.log) · [来源纯回归](artifacts/audit-044-plan-regression.log) · [缓存回归](artifacts/audit-044-cache-regression-final.log)
+- 新读取器只读验证旧格式10的2个规划目标，原cycle1、来源会话和afterStep5／6在正文与目录一致，整体finish无task，2个目标和12份报告SHA保持，新增模型请求0。首个读取报告生成时package仍为0.3.13但使用工作区新代码，随后另存完整0.3.14读取报告，两个记录保留。原存档及before报告核对均为格式10。旧自动验收接手中断目标确无来源锚点，新读取器继续返回未知，原6份报告与存档SHA保持。[旧规划读取](artifacts/audit-044-plan-reader-0.3.14.json) · [旧未知来源](artifacts/audit-044-unknown-legacy.json)
+- 源码规划after两个目标完成，35请求／检查点／段、12报告，3周期的finishExecutions保留原来源、位置和cycle。跨新规划及revision1的6次正文与目录均指向原周期，原模型计量、报告SHA、项目HEAD／status及重启存档保持。25份before／旧reader／旧资料证据保持，26个保存PID退出。[源码规划](artifacts/audit-044-plan-after.json) · [日志](artifacts/audit-044-plan-after.log) · [原文补证](artifacts/audit-044-plan-after-proof.json)
+- 源码直接／复核／首接手工具中断3场景完成，38请求／回复、37检查点、38段和45报告，16条目录与正文来源匹配冻结事实，来源表逐记录独立快照保持，人工计量和原项目字节保持。另首接手自动验收中断场景完成6请求／回复、5检查点、6段和6报告，旧成功finish在接手检查点缺失及新报告覆盖缓存后仍指向原来源。4目标合计44请求／回复、42检查点、44段、51报告，18条来源读取通过，24次人工finish来源保持，桌面IPC投影正确，全部自有进程退出。[源码来源](artifacts/audit-044-origins-after.json) · [日志](artifacts/audit-044-origins-after.log) · [自动验收接手](artifacts/audit-044-receiver-check-after.json) · [日志](artifacts/audit-044-receiver-check-after.log)
+- 首轮完整测试的旧归档用例仍预期格式4，新增人工来源记录已使用格式10，因此该断言失败。窄复验确认10与4的差异，更新期望并增加归档／恢复后的来源表深度一致断言后，原正常CLI归档用例1／1通过，0跳过。源码ZIP同步了当前归档回归文件，两包SHA重新计算。[原断言复验](artifacts/audit-044-archive-recheck.log) · [归档复验](artifacts/audit-044-archive-after.log)
+- 正式包4个来源与首接手中断场景通过，44请求／回复、42检查点、44段和51报告，18条目录正文来源匹配原冻结事实，24次人工复验来源表及原计量保持。首接手工具／自动验收无接收检查点且后续报告覆盖缓存，旧成功finish仍指向原发起会话。4个桌面IPC投影来源正确，原goal与磁盘深等、51份报告SHA保持，108个保存PID最终确认退出。[Windows来源](artifacts/audit-044-origins-after-win.json) · [日志](artifacts/audit-044-origins-after-win.log) · [Windows自动接手](artifacts/audit-044-receiver-check-after-win.json) · [日志](artifacts/audit-044-receiver-check-after-win.log)
+- 正式包2个规划目标通过，35请求／回复／检查点／段、12报告，3周期和revision1后6次旧报告正文／目录仍为原cycle1、afterStep5／6，整体finish无task。3次人工来源记录、原计量、报告SHA和重启目标保持，45份源after／旧reader／旧资料证据SHA一致，28个保存PID及4后台退出。[Windows规划](artifacts/audit-044-plan-after-win.json) · [日志](artifacts/audit-044-plan-after-win.log) · [原文补证](artifacts/audit-044-plan-after-win-proof.json)
+- 0.3.14包初校验2,057便携文件、52产品文件和79源码条目通过，新解压副本逐SHA一致。正式包只读核对29历史目录、56目标、28任务、251旧文件字节，39份旧finish来源按独立冻结事实恢复，原125报告来源加39份为164，48处输入保持。另2个旧规划首finish来源与1个未知自动接手旧记录核对，25份附加文件和3目录保持。首次兼容helper误把首finish来源预期用于后续cycle报告，按每例明确冻结首报告修正后通过，全部原报告SHA仍保护。[包初校验](artifacts/origins-044-release-before.json) · [解压比对](artifacts/origins-044-copy.json) · [旧数据兼容](artifacts/origins-044-legacy.json) · [首次helper日志](artifacts/origins-044-legacy-initial.log)
+- 源码完整桌面首次480秒超时，唯一用例取消，已完成的操作诊断与截图保留。临时验收脚本仅把用例总时限调整至960秒并使用独立截图目录，原公共脚本SHA保持。同套完整流程复验517.3秒通过、56次本机模拟请求，真实Electron、IPC、后台、Git和Node运行，交接、核对恢复、历史报告、归档和关窗续跑全部通过。[首次桌面日志](artifacts/origins-044-desktop-dev-initial.log) · [验收脚本变更记录](artifacts/origins-044-desktop-harness.json) · [源码桌面复验](artifacts/origins-044-desktop-dev.log)
+- Windows解压版完整桌面首次在计划面板缩窄后等待修改当前任务入口超时，45秒局部等待未完成，首次318.2秒结果与截图保留。临时验收脚本将局部等待调整至120秒并增加超时布局记录，原公共脚本保持。同套完整流程再次347.1秒通过、56次本机模拟请求，计划编辑、来源报告、独立复核、关窗续跑与核对恢复均通过，源码与Windows各保留88张本次完成截图。[首次Windows日志](artifacts/origins-044-desktop-win-initial.log) · [Windows完整复验](artifacts/origins-044-desktop-win.log) · [来源与报告截图](artifacts/origins-044-desktop-win-images/history-finish.png)
+- 完整npm test实际为231项，230通过、1失败，取消和跳过均为0，退出码1。唯一失败是首轮已定位的归档格式断言10与4，该断言修正并增加来源记录保持检查后，单项归档复验1／1通过。产品代码在完整执行期间保持一致，其余230项通过记录和修后归档记录共同核对本轮231项，完整运行的原失败状态保留。[完整测试](artifacts/origins-044-full.log) · [修后归档测试](artifacts/audit-044-archive-after.log) · [语法检查](artifacts/origins-044-syntax.json)
+- 正式包回看6个原Windows目标，79请求／回复、77检查点、79段、63原报告一致。10份旧finish及6份当前finish的内联、详情和CLI读取匹配，20条正文／目录来源与原会话、afterStep和周期一致，当前finish归入来源段。关闭窗口后后台存活，重开恢复目标和详情，390／320px焦点、换行与溢出检查通过，12图已逐张目视核对。最终补证深度比较6个原goal与Windows证据，来源表、63报告、工作树、原项目及3份来源证据SHA保持，6后台与12窗口均退出，新增模型请求0。临时Chat空密钥用于读取已完成资料。[持久回看](artifacts/origins-044-view.json) · [日志](artifacts/origins-044-view.log) · [最终补证](artifacts/origins-044-view-final.log) · [窄窗口来源](artifacts/044-views/receiver-automatic-check-interrupted-source-320.png)
+- `artifacts/Open-Origins-0.3.14.cmd`两次正常打开同一completed目标，12请求／回复／检查点／段、20报告和每段1轮保持，模型计数12至12，新增0。界面、aria和磁盘选择一致，关闭窗口后台存活，重开保持详情和旧finish来源摘要。原goal、10条来源记录和20报告SHA与Windows证据深度一致，后台25832和窗口39104／26912已只读确认退出，实际退出码0。[启动器](artifacts/Open-Origins-0.3.14.cmd) · [启动验收](artifacts/origins-044-launch.json) · [日志](artifacts/origins-044-launch.log)
+- 解压副本与正式包2,057文件逐SHA一致，链接、关联进程、Git条目、注册工作树和有效执行引用均为0。回看与启动器完成后重做预检，45份新旧保护证据SHA保持。普通副本标记为`scratch/portable-check-0.3.14_可删除+2026-12-31`，清单SHA为`85d1437b5e11a90464c97ff23b0c6641929726b9de775956a7d05a2bdcef13ce`，所有原工程、工作树、报告及旧包保留。[最终清理预检](artifacts/origins-044-cleanup-preview.json) · [标记结果](artifacts/origins-044-cleanup.json)
+
+**最终交付与公开同步**
+
+- 最终文档通过`& .\artifacts\verify-0.3.14.ps1 -SyncDocs`同步到正式便携目录及Windows／源码ZIP，核对2,057便携文件、52产品源码／说明、79源码条目和两份SHA-256。只读复查使用同一脚本省略`-SyncDocs`。[最终包校验](artifacts/origins-044-release.json) · [Windows ZIP](artifacts/Xucheng-Agent-0.3.14-win-x64.zip) · [源码ZIP](artifacts/Xucheng-Agent-0.3.14-source.zip) · [SHA-256](artifacts/Xucheng-Agent-0.3.14-win-x64-SHA256SUMS.txt)
+- GitHub和Gitee的公开main按本轮提交同步。`scratch/check-origins-publication.ps1`通过匿名GitHub仓库／分支API和关闭凭据助手的Gitee ls-remote核对公开性、默认main和本地HEAD。`scratch/write-044-release.mjs`核对最终包、两端6个编码目标、报告与来源SHA、完整测试原结果和修后归档、双桌面与临时验收脚本、持久回看、启动器和真实线路边界，写入本版与当前交付汇总。推送采用进程级系统代理及Schannel，日志记录实际警告与结果。[GitHub推送](artifacts/origins-044-push-github.log) · [Gitee推送](artifacts/origins-044-push-gitee.log) · [匿名核对](artifacts/origins-044-publication.json) · [本版交付汇总](artifacts/public-release-0.3.14.json)
+
+首个缓存回归的同段重放断言受helper缺省answer字段与JSON形式差异影响，使用正常readProgress入口后最终3项通过。规划及回看私有helper准备时的转义问题已修正，实际正常案例和回看主体首次通过。上述模型回复为本机固定服务，Git、Node、后台、CLI、Electron和报告实际运行，真实供应商新请求0。只读预检确认Magpie0.1.7900、原GUI11636／3425、指定供应商／主机／完整模型元数据与5份旧证据SHA保持。最近真实请求仍为0.3.10的404／model_not_found，1请求、0答复／检查点／命令报告，原临时授权清理通过。真实模型生成质量待线路恢复后验证，Windows包为未签名预览版。缺少来源锚点的旧首接手自动验收记录继续保持未知。[线路预检](artifacts/provider-044-precheck.json) · [最近真实请求](artifacts/as-sent-real-040.json)
 
 ### 0.3.13 完成报告恢复与历史结果核对（2026-12-30至31）
 
@@ -1122,6 +1156,8 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 项目环境脚本将临时目录、npm 缓存和默认数据目录分别指向 `scratch\tmp`、`scratch\npm-cache` 和 `data\`。M1 的进程与磁盘测试使用两步演示执行器，M2 的模拟服务覆盖跨会话与限流，M3 已运行真实代码验收命令。线上模型质量、机器并发能力和与 Hermes 的同条件对比仍待后续验证。
 
 ## 下一步可直接执行
+
+0.3.14接手时核对Git状态、版本、本地HEAD与两个公开main，先加载项目环境。`scratch/audit-044-origins.mjs`和`audit-044-receiver-check.mjs`用`--app`、`--runtime`、`--expect-origins`重做直接和首接手工具／自动验收中断；`scratch/audit-044-plan.mjs`用`--expect-origin`重做两种复核设置下3周期规划；正式包通过其resources/app与runtime/node选择。保留所有before、新来源快照、原工作树和报告，旧unknown资料继续保持。后续依据实际编码任务再检查来源记录和历史报告在归档／恢复及大型任务中的兼容边界。真实线路继续使用指定完整模型，最近实际请求为404／model_not_found，待新的可用性证据后接续原目标。
 
 0.3.13接手时核对Git状态、版本、本地HEAD与两个公开main，先加载项目环境。`scratch/audit-043-worker.mjs`用`XUCHENG_WORKER_APP`、`XUCHENG_WORKER_NODE`和`XUCHENG_WORKER_EXPECT=allowed`选择源码或正式包，重做报告有效／损坏及真实命令运行场景。`scratch/audit-043-history-after.mjs`重做两种复核设置下的五次继续及旧报告结果核对。保留所有before、snapshot初次脚本和原存档。后续核对普通finish报告在模型目录和正文的来源，当前该字段缺省，依据原存档可证明的执行事实补齐并验证跨段、规划、复核及首轮中断恢复。真实线路继续使用指定完整模型，最近实际请求仍为404／model_not_found。
 

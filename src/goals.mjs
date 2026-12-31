@@ -149,7 +149,7 @@ export class GoalStore {
     }
 
     // Snapshot replacement adapted from Xucheng Desk (MIT, see LICENSES/xucheng-desk.txt).
-    const schema = goals.some(goal => goal.pendingSearch || goal.inFlight &&
+    const schema = goals.some(goal => goal.finishExecutions?.length || goal.pendingSearch || goal.inFlight &&
       (Object.hasOwn(goal.inFlight, 'task') || goal.inFlight.editHashes || goal.inFlight.readRequests) ||
       goal.errors?.some(error => error.check?.id || error.editStates || error.readRequests) ||
       goal.checkpoints.some(step => step.input?.code?.checks?.some(check => check.execution) ||

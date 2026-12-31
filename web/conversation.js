@@ -301,8 +301,8 @@ export function conversationParts(g) {
       } })
   }
   for (const report of reports.values()) {
-    const sessionId = report.id && (report.id === g.inFlight?.id ? g.inFlight.sessionId :
-      errors.find(error => error.attemptId === report.id)?.sessionId)
+    const sessionId = report.execution?.sessionId || report.id &&
+      (report.id === g.inFlight?.id ? g.inFlight.sessionId : errors.find(error => error.attemptId === report.id)?.sessionId)
     events.push({ key: `check:${report.id || report.finishedAt}`, at: report.finishedAt, sessionId, render: () => checkLine(g, report) })
   }
   let activity = ''

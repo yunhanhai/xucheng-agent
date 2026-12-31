@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { taskExecution } from '../src/plan.mjs'
+import { checkExecution, taskExecution } from '../src/plan.mjs'
 import { progress, reply, service } from './model-support.mjs'
 import { until, waitForExit } from './support.mjs'
 
@@ -685,4 +685,135 @@ test('已核对的再次编辑更新最近文件顺序，完成边界外的记�
   assert.equal(actual.totalFiles, 17)
   assert.deepEqual(actual.editedFiles, [...paths.slice(1), 'a.txt'])
   assert.equal(actual.totalChecks, 0)
+})
+
+test('完成报告来源使用已保存快照，跨周期投影保持独立', () => {
+  const session = { id: 'finish-source', number: 4, cycle: 1, turns: 1, requests: 1,
+    previous: { id: 'prior-source', number: 3 } }
+  const savedSession = structuredClone(session)
+  const goal = { finishExecutions: [{ id: 'finish-report', session: savedSession, afterStep: 4, cycle: 1 }],
+    session: { id: 'later-session', cycle: 7, taskId: 'later-task' },
+    plan: { cycle: 7, stage: 'executing', tasks: [{ id: 'later-task', revision: 3, state: 'running' }] },
+    checkpoints: [], errors: [] }
+  const before = structuredClone(goal)
+  session.id = 'changed-live-session'
+  session.previous.id = 'changed-live-prior'
+  const projected = checkExecution(goal, 'finish-report')
+  assert.deepEqual(projected, { sessionId: 'finish-source', afterStep: 4, cycle: 1 })
+  assert.equal(projected.task, undefined)
+  projected.sessionId = 'changed-projection'
+  projected.cycle = 99
+  assert.deepEqual(checkExecution(goal, 'finish-report'), { sessionId: 'finish-source', afterStep: 4, cycle: 1 })
+  assert.deepEqual(goal, before)
+  assert.deepEqual(goal.finishExecutions[0].session, before.finishExecutions[0].session)
+})
+
+test('完成报告来源沿旧直接验收、规划汇总和独立复核的前序记录派生', () => {
+  const sources = [
+    { input: { session: { id: 'direct-source' } }, check: { id: 'direct-check', passed: true } },
+    { sessionId: 'summary-source', input: { plan: { stage: 'summarizing', cycle: 1 } },
+      check: { id: 'summary-check', passed: true, purpose: 'model' } },
+    { sessionId: 'review-source', input: { plan: { stage: 'done', cycle: 1 }, quality: { stage: 'reviewing' } },
+      review: { verdict: 'pass' } }
+  ]
+  for (const source of sources) {
+    const checkpoints = [
+      { number: 1, kind: 'model', input: {}, result: { status: 'working' } },
+      { number: 2, kind: 'model', input: {}, result: { status: 'working' } },
+      { number: 3, kind: 'model', result: { status: 'done' }, ...source }
+    ]
+    const receiver = { number: 4, kind: 'model', sessionId: 'new-receiver', result: { status: 'working' },
+      input: { lastRealTest: { id: 'old-finish', purpose: 'finish' },
+        session: { id: 'new-receiver' }, handoff: { id: 'misleading-handoff' },
+        plan: { stage: 'executing', cycle: 3, task: { id: 'new-task', revision: 2 } } } }
+    const goal = { checkpoints: [...checkpoints, receiver], lastRealTest: { id: 'new-check', purpose: 'model' },
+      session: { id: 'current-session', cycle: 3 }, plan: { cycle: 3, tasks: [] }, errors: [] }
+    const before = structuredClone(goal)
+    const expected = { sessionId: source.sessionId || source.input.session.id, afterStep: 3,
+      ...(source.input.plan && { cycle: source.input.plan.cycle }) }
+    assert.deepEqual(checkExecution(goal, 'old-finish'), expected)
+    assert.deepEqual(goal, before)
+    const current = { ...goal, checkpoints, lastRealTest: { id: 'old-finish', purpose: 'finish' } }
+    assert.deepEqual(checkExecution(current, 'old-finish'), expected)
+  }
+})
+
+test('完成报告来源拒绝以规划、执行或尚未复核的完成记录推断审查来源', () => {
+  const variations = [
+    { input: { plan: { stage: 'planning', cycle: 1 } } },
+    { input: { plan: { stage: 'executing', cycle: 1, task: { id: 'child-task' } } } },
+    { input: { quality: { stage: 'coding' } } },
+    { check: { id: 'tool-report', passed: true, purpose: 'tool' } },
+    { result: { status: 'working' } },
+    { kind: 'capture' }
+  ]
+  for (const variation of variations) {
+    const source = { number: 1, kind: 'model', sessionId: 'possible-source',
+      input: {}, result: { status: 'done' }, check: { id: 'accepted-check', passed: true }, ...variation }
+    const receiver = { number: 2, kind: 'model', sessionId: 'receiver',
+      input: { lastRealTest: { id: 'old-finish', purpose: 'finish' }, handoff: { id: 'possible-source' } },
+      result: { status: 'working' } }
+    const goal = { checkpoints: [source, receiver], errors: [] }
+    const before = structuredClone(goal)
+    assert.equal(checkExecution(goal, 'old-finish'), undefined)
+    assert.deepEqual(goal, before)
+  }
+})
+
+test('完成报告来源保持未锚定记录缺省，忽略接收会话与误导交接', () => {
+  const ready = { number: 1, kind: 'model', sessionId: 'ready-source', input: {},
+    result: { status: 'done' }, check: { id: 'accepted-check', passed: true } }
+  const receiver = { number: 2, kind: 'model', sessionId: 'receiver',
+    input: { lastRealTest: { id: 'different-report', purpose: 'finish' }, handoff: { id: 'ready-source' } } }
+  const goals = [
+    { checkpoints: [], errors: [] },
+    { checkpoints: [], lastRealTest: { id: 'unknown-finish', purpose: 'finish' }, errors: [] },
+    { checkpoints: [ready, receiver], lastRealTest: { id: 'different-report', purpose: 'finish' }, errors: [] },
+    { checkpoints: [{ ...receiver, number: 1, input: { lastRealTest: { id: 'unknown-finish', purpose: 'finish' },
+      handoff: { id: 'claimed-source' } } }], errors: [] },
+    { checkpoints: [ready, { ...receiver, input: { lastRealTest: { id: 'unknown-finish', purpose: 'model' } } }], errors: [] },
+    { checkpoints: [{ ...ready, sessionId: undefined },
+      { ...receiver, input: { lastRealTest: { id: 'unknown-finish', purpose: 'finish' }, handoff: { id: 'claimed-source' } } }], errors: [] }
+  ]
+  for (const goal of goals) {
+    Object.assign(goal, { session: { id: 'current-session', cycle: 9 },
+      inFlight: { id: 'unknown-finish', phase: 'check' } })
+    assert.equal(checkExecution(goal, 'unknown-finish'), undefined)
+  }
+  const invalid = { checkpoints: [ready], errors: [],
+    finishExecutions: [{ id: undefined, session: { id: 'unrelated-source' }, afterStep: 1 }] }
+  for (const id of [undefined, null, 0, '']) assert.equal(checkExecution(invalid, id), undefined)
+})
+
+test('完成报告来源采用精确变化记录，并保留已提交与已核对报告的归属', () => {
+  const source = { number: 1, kind: 'model', sessionId: 'legacy-source', input: { plan: { stage: 'summarizing', cycle: 1 } },
+    result: { status: 'done' }, check: { id: 'accepted-check', passed: true } }
+  const receiver = { number: 2, kind: 'model', sessionId: 'receiver',
+    input: { lastRealTest: { id: 'old-finish', purpose: 'finish' } } }
+  const goal = { checkpoints: [source, receiver], errors: [
+    { code: 'WORKSPACE_CHANGED', purpose: 'tool', attemptId: 'old-finish', sessionId: 'wrong-purpose' },
+    { code: 'WORKSPACE_CHANGED', purpose: 'finish', attemptId: 'other-report', sessionId: 'wrong-attempt' }
+  ] }
+  assert.deepEqual(checkExecution(goal, 'old-finish'), { sessionId: 'legacy-source', afterStep: 1, cycle: 1 })
+  const changed = { code: 'WORKSPACE_CHANGED', purpose: 'finish', attemptId: 'old-finish',
+    session: { id: 'confirmed-source', cycle: 4 } }
+  goal.errors.push(changed)
+  assert.deepEqual(checkExecution(goal, 'old-finish'), { sessionId: 'confirmed-source', cycle: 4 })
+  changed.afterStep = 7
+  assert.deepEqual(checkExecution(goal, 'old-finish'), { sessionId: 'confirmed-source', cycle: 4, afterStep: 7 })
+  changed.session = { id: 'legacy-source', cycle: 1 }
+  delete changed.afterStep
+  assert.deepEqual(checkExecution(goal, 'old-finish'), { sessionId: 'legacy-source', afterStep: 1, cycle: 1 })
+  const task = { id: 'old-task', title: '原任务', description: '核对原修订', revision: 2 }
+  goal.errors.push({ action: 'reconciled', attemptId: 'old-finish', sessionId: 'checked-source',
+    afterStep: 8, cycle: 2, check: { id: 'old-finish', purpose: 'finish' }, task })
+  goal.finishExecutions = [{ id: 'old-finish', session: { id: 'ledger-source' }, afterStep: 5, cycle: 5 }]
+  assert.deepEqual(checkExecution(goal, 'old-finish'), { sessionId: 'checked-source', afterStep: 8, cycle: 2, reconciled: true, task })
+  goal.checkpoints.push({ number: 3, kind: 'model', sessionId: 'committed-source',
+    check: { id: 'old-finish', purpose: 'tool' }, input: { plan: { cycle: 3, task } } })
+  const before = structuredClone(goal)
+  const actual = checkExecution(goal, 'old-finish')
+  assert.deepEqual(actual, { sessionId: 'committed-source', step: 3, cycle: 3, task })
+  actual.task.title = '修改投影副本'
+  assert.deepEqual(goal, before)
 })

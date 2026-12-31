@@ -66,7 +66,12 @@ export class CodeReview {
         if (before.hash !== goal.lastRealTest?.workspaceHash) throw new Error('验收后的文件已变化，请 resume 后重新验收。')
         requireApproval(goal, before.hash)
         const runId = randomUUID()
-        this.store.change(goal.id, current => { current.inFlight = { id: runId, phase: 'check', at: new Date().toISOString() } })
+        this.store.change(goal.id, current => {
+          current.finishExecutions ||= []
+          current.finishExecutions.push({ id: runId, session: structuredClone(current.session),
+            afterStep: current.checkpoints.length, ...(current.plan && { cycle: current.plan.cycle }) })
+          current.inFlight = { id: runId, phase: 'check', at: new Date().toISOString() }
+        })
         const check = await verifyCode(goal, runId, this.signal, (workerPid, report) => {
           this.signal.throwIfAborted()
           this.store.change(goal.id, current => { Object.assign(current.inFlight, { workerPid, report }) })

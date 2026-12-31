@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { problem, progress, reply, service } from './model-support.mjs'
@@ -9,6 +9,7 @@ import { fixture, until, waitForExit } from './support.mjs'
 import { GoalStore } from '../src/goals.mjs'
 import { CodeReview } from '../src/code-review.mjs'
 import { codeActions, searchCode } from '../src/code-files.mjs'
+import { checkExecution } from '../src/plan.mjs'
 
 function project(home, files = {}) {
   const repo = join(home, 'source')
@@ -676,6 +677,10 @@ test('停止后台中断完成前复验时保留待核对记录，普通继续�
   const active = await f.run('status', goal.id)
   assert.equal(active.verifying, true)
   assert.equal(active.inFlight.sessionId, undefined)
+  const source = active.finishExecutions.find(record => record.id === active.inFlight.id)
+  assert.deepEqual(source.session, first.session)
+  assert.equal(source.afterStep, first.checkpoints.length)
+  assert.equal(source.cycle, undefined)
   assert.deepEqual(active.session, first.session)
   assert.deepEqual(active.checkpoints, first.checkpoints)
   await assert.rejects(f.run('message', goal.id, '不要打断复验'), { code: 1, stderr: /正在审查/ })
@@ -693,6 +698,7 @@ test('停止后台中断完成前复验时保留待核对记录，普通继续�
   assert.equal(held.lastRealTest.purpose, 'finish')
   assert.equal(held.lastRealTest.id, active.inFlight.id)
   assert.equal(held.lastRealTest.workspaceHash, undefined)
+  assert.deepEqual(held.finishExecutions, active.finishExecutions)
   assert.deepEqual(held.session, first.session)
   assert.deepEqual(held.checkpoints, first.checkpoints)
   assert.match(result.stderr, /中断|核对/)
@@ -700,7 +706,8 @@ test('停止后台中断完成前复验时保留待核对记录，普通继续�
   assert.equal(f.requests.length, 1)
   rmSync(flag)
   await f.run('resume', goal.id, '--checked', '确认复验进程已退出，可以继续')
-  await f.state(goal.id, 'review')
+  const resumed = await f.state(goal.id, 'review')
+  assert.deepEqual(resumed.finishExecutions, active.finishExecutions)
   assert.equal(f.requests.at(-1).input.lastRealTest.reason, 'cancelled')
   assert.equal((await f.run('finish', goal.id)).state, 'completed')
   assert.equal((await f.run('status', goal.id)).verifying, undefined)
@@ -776,6 +783,9 @@ for (const restart of [false, true]) {
     assert.equal(pending.state, 'review')
     assert.equal(pending.inFlight.phase, 'check')
     assert.equal(pending.inFlight.sessionId, undefined)
+    const source = pending.finishExecutions.find(record => record.id === pending.inFlight.id)
+    assert.deepEqual(source.session, reviewed.session)
+    assert.equal(source.afterStep, reviewed.checkpoints.length)
     assert.deepEqual(pending.lastRealTest, reviewed.lastRealTest)
     assert.deepEqual(pending.session, reviewed.session)
     finishReport = await f.run('check', goal.id, pending.inFlight.id)
@@ -803,6 +813,7 @@ for (const restart of [false, true]) {
     continuing = true
     const countBefore = f.requests.length
     const resumed = await f.run('resume', goal.id, '--checked', '已核对本次报告与退出进程，源码目录已恢复')
+    assert.deepEqual(resumed.finishExecutions, pending.finishExecutions)
     const record = resumed.errors.find(error => error.action === 'reconciled' && error.attemptId === finishReport.id)
     assert.equal(record.check.purpose, 'finish')
     assert.equal(record.check.passed, true)
@@ -1061,6 +1072,10 @@ for (const qualityReview of [false, true]) {
       writeFileSync(join(goal.workspace, 'finish.flag'), 'run')
       const changed = await f.run('finish', goal.id)
       changedReport = changed.lastRealTest
+      const source = changed.finishExecutions.find(record => record.id === changedReport.id)
+      assert.deepEqual(source.session, reviewed.session)
+      assert.equal(source.afterStep, reviewed.checkpoints.length)
+      assert.deepEqual(checkExecution(changed, changedReport.id), { sessionId: reviewed.session.id, afterStep: reviewed.checkpoints.length })
       assert.equal(changed.state, 'blocked')
       assert.equal(changed.inFlight, null)
       assert.equal(changed.verifying, undefined)
@@ -1112,6 +1127,44 @@ for (const qualityReview of [false, true]) {
     })
   }
 }
+
+test('完成前复验来源与在途记录同事务保存，保存失败保持原目标和报告', async t => {
+  const initial = 'export const answer = 0\n'
+  const fixed = 'export const answer = 42\n'
+  const f = await service(t, res => reply(res, { ...progress('done', '修正答案42', '允许实际验收'),
+    edits: [edit('calc.mjs', initial, fixed)] }))
+  const { repo } = project(f.home)
+  const goal = await submit(f, repo, '保存复验来源', '--rounds', '1')
+  const reviewed = await f.state(goal.id, 'review')
+  await f.stop()
+  const store = new GoalStore(f.home)
+  const original = structuredClone(store.get(goal.id))
+  const archiveBytes = readFileSync(f.file)
+  const directory = join(goal.runtime, 'checks')
+  const reportNames = readdirSync(directory).sort()
+  const commit = store.commit.bind(store)
+  store.commit = () => { throw new Error('模拟完成前复验来源保存失败') }
+  await assert.rejects(new CodeReview(store, () => false).run({ command: 'finish', id: goal.id }), /来源保存失败/)
+  assert.deepEqual(store.get(goal.id), original)
+  assert.deepEqual(readFileSync(f.file), archiveBytes)
+  assert.deepEqual(readdirSync(directory).sort(), reportNames)
+  store.commit = commit
+  const completed = await new CodeReview(store, () => false).run({ command: 'finish', id: goal.id })
+  assert.equal(completed.state, 'completed')
+  assert.equal(completed.inFlight, null)
+  assert.equal(completed.finishExecutions.length, 1)
+  const source = completed.finishExecutions[0]
+  assert.equal(source.id, completed.lastRealTest.id)
+  assert.deepEqual(source.session, reviewed.session)
+  assert.notEqual(source.session, completed.session)
+  assert.equal(source.afterStep, reviewed.checkpoints.length)
+  assert.deepEqual(completed.session, reviewed.session)
+  assert.deepEqual(completed.checkpoints, reviewed.checkpoints)
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).schema, 10)
+  assert.deepEqual(checkExecution(completed, source.id), { sessionId: reviewed.session.id, afterStep: reviewed.checkpoints.length })
+  await f.run('start')
+  assert.deepEqual((await f.run('status', goal.id)).finishExecutions, completed.finishExecutions)
+})
 
 for (const qualityReview of [false, true]) {
   test('多次继续后旧完成前复验报告核对原结果，' + (qualityReview ? '开启独立复核' : '直接编程'), async t => {

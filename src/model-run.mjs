@@ -116,7 +116,9 @@ export function beginTurn(goal, workspace, code, changes) {
   const history = []
   for (const step of goal.checkpoints) {
     if (step.sessionId !== goal.session.id) continue
-    history.push({ role: 'user', content: JSON.stringify(step.input) },
+    const input = { ...step.input, lastRealTest: reportInput(step.input.lastRealTest),
+      ...(step.input.lastCommand && { lastCommand: reportInput(step.input.lastCommand) }) }
+    history.push({ role: 'user', content: JSON.stringify(input) },
       { role: 'assistant', content: JSON.stringify(step.result) })
   }
   const tokens = turn.tokens + estimateTokens(history)
@@ -207,8 +209,8 @@ function turnMessages(goal, workspace, code, changes) {
     })),
     lastProgress: last?.result ?? null, next: nextStep(goal, last),
     recentErrors: errors.filter(error => error.code !== 'CONTEXT_BUDGET').slice(-8), workspace, expectText: goal.expectText,
-    lastTextCheck: goal.lastCheck, lastRealTest: goal.lastRealTest ?? null,
-    ...(goal.lastCommand && { lastCommand: goal.lastCommand }),
+    lastTextCheck: goal.lastCheck, lastRealTest: reportInput(goal.lastRealTest) ?? null,
+    ...(goal.lastCommand && { lastCommand: reportInput(goal.lastCommand) }),
     ...(quality && { quality: { stage: quality.stage, issue: quality.issue, failedTest: quality.failedTest, changes } }),
     ...(goal.plan && { plan: planBrief(goal) }),
     ...(goal.executor === 'code' && { code: { ...code, toolCommands: reviewing ? [] : goal.toolCommands || [] }, testCmd: goal.testCmd })
@@ -217,6 +219,12 @@ function turnMessages(goal, workspace, code, changes) {
   const summaries = reviewing ? [] : goal.plan?.tasks.map(task => task.completedStep && goal.checkpoints[task.completedStep - 1].result.summary)
   const { messages, tokens } = fitContext(fresh, goal.contextTokens, summaries)
   return { messages, tokens, handoff: messages === fresh ? handoff : JSON.parse(messages.at(-1).content) }
+}
+
+function reportInput(check) {
+  if (!check) return check
+  const { execution, ...report } = check
+  return report
 }
 
 // Recovery may have a finished worker report even when the model checkpoint was interrupted.

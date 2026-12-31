@@ -65,16 +65,47 @@ export function taskExecution(goal, task) {
 }
 
 export function checkExecution(goal, id) {
+  if (typeof id !== 'string' || !id) return
   const step = goal.checkpoints?.find(step => step.check?.id === id)
   const recovered = !step && goal.errors?.find(error => error.action === 'reconciled' &&
     error.attemptId === id && error.check?.id === id)
-  if (!step && !recovered) return
-  const task = step ? step.input?.plan?.task : recovered.task
-  const cycle = step ? step.input?.plan?.cycle : recovered.cycle ?? recovered.session?.cycle
-  return { sessionId: step ? step.sessionId : recovered.sessionId,
-    ...(cycle != null && { cycle }),
-    ...(step ? { step: step.number } : { afterStep: recovered.afterStep, reconciled: true }),
-    ...(task && { task: { id: task.id, title: task.title, description: task.description, revision: task.revision ?? 0 } }) }
+  if (step || recovered) {
+    const task = step ? step.input?.plan?.task : recovered.task
+    const cycle = step ? step.input?.plan?.cycle : recovered.cycle ?? recovered.session?.cycle
+    return { sessionId: step ? step.sessionId : recovered.sessionId,
+      ...(cycle != null && { cycle }),
+      ...(step ? { step: step.number } : { afterStep: recovered.afterStep, reconciled: true }),
+      ...(task && { task: { id: task.id, title: task.title, description: task.description, revision: task.revision ?? 0 } }) }
+  }
+  const finish = goal.finishExecutions?.find(record => record.id === id)
+  if (finish?.session?.id) return { sessionId: finish.session.id, afterStep: finish.afterStep,
+    ...(finish.cycle != null && { cycle: finish.cycle }) }
+  const legacy = legacyFinishExecution(goal, id)
+  const changed = goal.errors?.find(error => error.code === 'WORKSPACE_CHANGED' &&
+    error.purpose === 'finish' && error.attemptId === id)
+  const sessionId = changed?.sessionId || changed?.session?.id
+  if (!sessionId) return legacy
+  const execution = { ...(legacy?.sessionId === sessionId && legacy), sessionId }
+  const cycle = changed.cycle ?? changed.session?.cycle
+  if (cycle != null) execution.cycle = cycle
+  if (changed.afterStep != null) execution.afterStep = changed.afterStep
+  return execution
+}
+
+function legacyFinishExecution(goal, id) {
+  const receiver = goal.checkpoints?.findIndex(step => step.input?.lastRealTest?.id === id &&
+    step.input.lastRealTest.purpose === 'finish') ?? -1
+  const current = goal.lastRealTest?.id === id && goal.lastRealTest.purpose === 'finish'
+  const afterStep = receiver >= 0 ? receiver : current ? goal.checkpoints?.length : 0
+  const source = afterStep && goal.checkpoints[afterStep - 1]
+  // A recorded review checkpoint ties a legacy finish to its issuing session.
+  const reviewed = source?.kind === 'model' && source.result?.status === 'done' &&
+    (source.review?.verdict === 'pass' || source.check?.passed && source.check.purpose !== 'tool' &&
+      !source.input?.quality && (!source.input?.plan || source.input.plan.stage === 'summarizing'))
+  const sessionId = source?.sessionId || source?.input?.session?.id
+  if (!reviewed || !sessionId) return
+  const cycle = source.input?.plan?.cycle ?? source.input?.session?.cycle
+  return { sessionId, afterStep, ...(cycle != null && { cycle }) }
 }
 
 // This is the shared brief. The raw message history stays inside each role's current session.

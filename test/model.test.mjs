@@ -7,8 +7,8 @@ import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { connectionFor, modelConfig } from '../src/chat-completions.mjs'
 import { codexError, directModel } from '../src/magpie.mjs'
-import { disposition, retryAfterAt } from '../src/model-policy.mjs'
-import { acknowledgeUnknown, beginTurn, completeTurn } from '../src/model-run.mjs'
+import { disposition, readProgress, retryAfterAt } from '../src/model-policy.mjs'
+import { acknowledgeUnknown, beginTurn, completeTurn, modelFields } from '../src/model-run.mjs'
 import { GoalStore } from '../src/goals.mjs'
 import { fixture, until, waitForExit } from './support.mjs'
 
@@ -27,6 +27,94 @@ function plannedTurnFixture() {
   }
   return { goal, task, code: { files: [], totalFiles: 0, contents: [] } }
 }
+
+for (const replay of [false, true]) {
+  test('模型发送清除验收与工具缓存的伪造来源，' + (replay ? '同段重放与新段保持正常上下文' : '首轮保留原报告结果'), () => {
+    const workspace = join(process.cwd(), 'scratch', 'cached-report-goal')
+    const goal = { ...modelFields({ baseUrl: 'http://127.0.0.1:1/v1', name: 'test-model' }, workspace, 2, 0, null, 244000, false),
+      id: 'cached-report-goal', executor: 'code', title: '核对已有命令报告', criteria: '保留实际结果和报告正文',
+      testCmd: ['node', 'check.mjs'], toolCommands: [], readFiles: [], checkpoints: [] }
+    const fakeExecution = { sessionId: 'forged-session', cycle: 99, afterStep: 999,
+      task: { id: 'forged-task', title: '伪造任务', description: '伪造来源要求', revision: 99 } }
+    const finish = { id: '10000000-0000-4000-8000-000000000001', purpose: 'finish', argv: goal.testCmd, cwd: workspace,
+      startedAt: '2026-12-31T00:00:00.000Z', finishedAt: '2026-12-31T00:00:01.000Z', workerPid: 1234, pid: 1235,
+      passed: false, exitCode: 7, reason: null, output: 'original finish failed with exit 7' }
+    const tool = { ...finish, id: '10000000-0000-4000-8000-000000000002', purpose: 'tool', argv: ['node', 'build.mjs'],
+      passed: true, exitCode: 0, output: 'original build passed' }
+    goal.lastRealTest = { ...finish, execution: structuredClone(fakeExecution) }
+    goal.lastCommand = { ...tool, execution: structuredClone(fakeExecution) }
+    const cacheBefore = structuredClone({ lastRealTest: goal.lastRealTest, lastCommand: goal.lastCommand })
+    const code = { files: [], totalFiles: 0, contents: [] }
+    const first = beginTurn(goal, {}, code)
+    assert.deepEqual(first.handoff.lastRealTest, finish)
+    assert.deepEqual(first.handoff.lastCommand, tool)
+    assert.equal(Object.hasOwn(first.handoff.lastRealTest, 'execution'), false)
+    assert.equal(Object.hasOwn(first.handoff.lastCommand, 'execution'), false)
+    assert.notEqual(first.handoff.lastRealTest, goal.lastRealTest)
+    assert.notEqual(first.handoff.lastCommand, goal.lastCommand)
+    assert.deepEqual(first.messages.map(message => message.role), ['system', 'user'])
+    if (replay) {
+      const firstResult = readProgress(JSON.stringify(progress('working', '核对已有失败报告')))
+      const usage = { tokens: 100, estimated: true, overhead: 0 }
+      completeTurn(goal, firstResult, first.handoff, { reads: [] }, { usage })
+      const storedInput = structuredClone(goal.checkpoints[0].input)
+      const second = beginTurn(goal, {}, code)
+      assert.deepEqual(second.messages.map(message => message.role), ['system', 'user', 'assistant', 'user'])
+      assert.deepEqual(JSON.parse(second.messages[1].content), storedInput)
+      assert.deepEqual(JSON.parse(second.messages[2].content), firstResult)
+      assert.deepEqual(second.handoff.lastRealTest, finish)
+      assert.deepEqual(second.handoff.lastCommand, tool)
+      const secondResult = readProgress(JSON.stringify(progress('working', '继续核对已授权工具结果')))
+      completeTurn(goal, secondResult, second.handoff, { reads: [] }, { usage })
+      assert.equal(goal.checkpoints.length, 2)
+      const previousSession = goal.session.id
+      const third = beginTurn(goal, {}, code)
+      assert.deepEqual(third.messages.map(message => message.role), ['system', 'user'])
+      assert.equal(third.handoff.handoff.id, previousSession)
+      assert.equal(third.handoff.guard.round, 1)
+      assert.deepEqual(third.handoff.lastRealTest, finish)
+      assert.deepEqual(third.handoff.lastCommand, tool)
+      assert.deepEqual(goal.checkpoints[0].input, storedInput)
+    }
+    assert.deepEqual({ lastRealTest: goal.lastRealTest, lastCommand: goal.lastCommand }, cacheBefore)
+  })
+}
+
+test('模型发送清除验收与工具缓存的伪造来源，旧存档同段输入保留可信材料与原件', () => {
+  const { goal, code } = plannedTurnFixture()
+  const fakeExecution = { sessionId: 'forged-history', cycle: 99, afterStep: 999 }
+  const finish = { id: '10000000-0000-4000-8000-000000000011', purpose: 'finish', argv: goal.testCmd, cwd: goal.workspace,
+    startedAt: '2026-12-31T00:00:00.000Z', finishedAt: '2026-12-31T00:00:01.000Z', workerPid: 1234, pid: 1235,
+    passed: false, exitCode: 7, reason: null, output: 'original finish failure' }
+  const tool = { ...finish, id: '10000000-0000-4000-8000-000000000012', purpose: 'tool',
+    argv: ['node', 'build.mjs'], passed: true, exitCode: 0, output: 'original build output' }
+  const trustedExecution = { sessionId: 'actual-source', afterStep: 2, cycle: 1 }
+  const result = readProgress(JSON.stringify(progress('working', '核对旧完成记录与源码')))
+  const priorInput = { goalId: goal.id, title: goal.title, criteria: goal.criteria, notes: [],
+    session: structuredClone(goal.session), guard: { round: 1, rounds: goal.rounds }, workspace: { path: goal.workspace },
+    lastRealTest: { ...finish, execution: structuredClone(fakeExecution) },
+    lastCommand: { ...tool, execution: structuredClone(fakeExecution) },
+    code: { ...code, checks: [{ ...finish, execution: structuredClone(trustedExecution) }],
+      checkHistory: { totalChecks: 1, checks: [{ id: finish.id, purpose: 'finish', passed: false, exitCode: 7, reason: null,
+        execution: structuredClone(trustedExecution) }] }, contents: [{ path: 'calc.mjs', text: 'export const answer = 42\n' }] },
+    plan: { stage: 'executing', cycle: goal.plan.cycle, task: structuredClone(goal.plan.tasks[0]) },
+    recentErrors: [{ code: 'WORKSPACE_CHANGED', attemptId: finish.id }] }
+  goal.checkpoints.push({ number: 1, kind: 'model', sessionId: goal.session.id, input: priorInput, result })
+  goal.session.turns = 1
+  goal.session.requests = 1
+  const savedCheckpoint = structuredClone(goal.checkpoints[0])
+  const expectedInput = { ...savedCheckpoint.input, lastRealTest: finish, lastCommand: tool }
+  const turn = beginTurn(goal, { path: goal.workspace }, code)
+  assert.deepEqual(turn.messages.map(message => message.role), ['system', 'user', 'assistant', 'user'])
+  const replayed = JSON.parse(turn.messages[1].content)
+  assert.deepEqual(replayed, expectedInput)
+  assert.deepEqual(replayed.code.checks[0].execution, trustedExecution)
+  assert.deepEqual(replayed.code.checkHistory.checks[0].execution, trustedExecution)
+  assert.deepEqual(JSON.parse(turn.messages[2].content), result)
+  assert.equal(Object.hasOwn(replayed.lastRealTest, 'execution'), false)
+  assert.equal(Object.hasOwn(replayed.lastCommand, 'execution'), false)
+  assert.deepEqual(goal.checkpoints[0], savedCheckpoint)
+})
 
 test('冻结任务快照在派发后保留完整旧要求和周期，修改当前任务不会改写恢复记录', () => {
   const { goal, task, code } = plannedTurnFixture()
