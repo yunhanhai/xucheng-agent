@@ -10,7 +10,7 @@ export const reviewInstructions = '你正在新会话里做独立的只读代码
   '考虑空值、临界值、顺序、重复、整数中间结果溢出、失败恢复和兼容性中与需求有关的情形。复审需重新检验 quality.issue。' +
   'quality.failedTest 是退回修复后实际失败的验收记录。核对其输出、原反例、相关测试和重新验收结果。若 missingFiles 非空，请查证缺失用例有无等效覆盖。缺少失败记录时说明验证范围。' +
   '有明确缺陷用 revise，证据足够且符合需求才用 pass。无法判断时继续读取，确需用户帮助用 blocked。' +
-  'done 时除 summary、answer、非空 evidence，还必须提供顶层 review 对象，含 verdict（pass 或 revise）、scenario（具体输入或步骤）、' +
+  'done 时除 summary、answer、非空字符串 evidence，还必须提供顶层 review 对象，含 verdict（pass 或 revise）、scenario（具体输入或步骤）、' +
   'expected（期望）、actual（实际行为或代码推导）、impact（受影响的调用方或接口）、paths（本次复核看到的项目相对路径数组，' +
   '有变更时至少一条路径要有差异内容或读到原文，预览不足时先补读）。' +
   '场景、期望、实际和影响均为 1 到 2000 字符的字符串，最多 16 个路径。区分代码推断和实测结果。差异格式检查只验证格式。' +
@@ -63,11 +63,12 @@ export function readVerdict(raw, progress, changedFiles, goal, handoff) {
     throw new Error('复核期间请用 readFiles、readChecks、listChecks 或 search 补查证据，确认结论后提交复核报告。')
   }
   if (progress.status !== 'done') return
+  if (!progress.evidence) throw new Error('复核需要非空 evidence，请用字符串或纯字符串数组写明核对依据。')
   const { verdict, paths, scenario, expected, actual, impact } = data.review || {}
   const fields = [scenario, expected, actual, impact]
-  if (!['pass', 'revise'].includes(verdict) || !progress.evidence ||
+  if (!['pass', 'revise'].includes(verdict) ||
       fields.some(text => typeof text !== 'string' || !text.trim() || text.length > 2000)) {
-    throw new Error('复核需要非空 evidence，以及 review 中的 verdict、scenario、expected、actual、impact 和 paths。')
+    throw new Error('review 中需提供 verdict（pass 或 revise）、scenario、expected、actual、impact 和 paths。')
   }
   if (!Array.isArray(paths) || paths.length > 16 || new Set(paths).size !== paths.length) {
     throw new Error('复核 paths 须为最多 16 个不同项目相对路径。')

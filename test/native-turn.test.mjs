@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import module from 'node:module'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { json } from 'node:stream/consumers'
 import test from 'node:test'
@@ -31,6 +31,7 @@ if (import.meta.url.endsWith('?gateway')) {
   test('Codex 同段复用原生线程，换段使用新线程，缺失或错位时只重建已确认的历史', nativeThreads)
   const skip = !module.registerHooks ? '需要支持 registerHooks 的 Node.js' : !codexBin && '需要安装 Windows Codex CLI'
   test('Codex 原生续接区分相同有效用量与缺失旧量，零用量估算保留开销并持续计轮', { skip }, nativeUsage)
+  test('Magpie 指定便携客户端后按同一实例派发和回收，重启时拒收其他实例', { skip }, portableGateway)
   test('原生空答复、仅进度消息或断流仅计请求，非空格式错误计一轮并自动换段', { skip }, countReplies)
   test('已收到原生终答，网关清理中暂停重启，核对保留回执并在新段编码验收', { skip }, pauseAfterReply)
   test('网关清理中补充要求和修订子任务，保留原生回执与原任务，丢弃过期操作', { skip }, supersedeReply)
@@ -167,8 +168,9 @@ export { spawn } from 'node:child_process'
 export const execFile = callbackify(async (file, args) => {
   const base = process.env.XUCHENG_MODEL_BASE_URL
   assert.match(base, /^http:\/\/127\.0\.0\.1:\d+\/v1$/)
-  assert.equal(file, join(process.env.XUCHENG_AGENT_HOME, 'Programs', 'magpie', 'magpie.com'))
-  if (args[0] === 'status') return { stdout: JSON.stringify({ running: true, url: new URL(base).origin }) }
+  assert.equal(file, process.env.XUCHENG_MAGPIE_CLI || join(process.env.XUCHENG_AGENT_HOME, 'Programs', 'magpie', 'magpie.com'))
+  if (args[0] === 'status') return { stdout: JSON.stringify({ running: true, url: new URL(base).origin,
+    pid: process.pid, addr: new URL(base).host, file: join(dirname(file), 'data', 'gateway.json') }) }
   assert.equal(args[0], 'gateway-key')
   if (args[1] === 'issue') {
     return { stdout: JSON.stringify({ id: randomUUID(), key: randomUUID(), models: ['fixture/code'] }) }
@@ -178,7 +180,7 @@ export const execFile = callbackify(async (file, args) => {
   return { stdout: '' }
 })
 
-async function nativeFixture(t, replies) {
+async function nativeFixture(t, replies, cli = '') {
   let cleanup, protocolError
   const requests = []
   const server = createServer(async (req, res) => {
@@ -208,7 +210,7 @@ async function nativeFixture(t, replies) {
     server.close()
     if (protocolError) throw protocolError
   })
-  const model = { XUCHENG_MODEL_TRANSPORT: 'magpie', XUCHENG_MODEL: 'fixture/code',
+  const model = { XUCHENG_MODEL_TRANSPORT: 'magpie', XUCHENG_MODEL: 'fixture/code', XUCHENG_MAGPIE_CLI: cli,
     XUCHENG_MODEL_BASE_URL: 'http://127.0.0.1:' + server.address().port + '/v1' }
   const f = fixture(t, model)
   const stub = join(f.home, 'Programs', 'magpie')
@@ -249,10 +251,44 @@ async function nativeFixture(t, replies) {
     } finally { pending.end() }
   }
   await start()
-  return { ...f, start, requests, duringCleanup }
+  return { ...f, model, start, requests, duringCleanup }
 }
 
 const delivered = { status: 'done', summary: '已核对合计', answer: '三件共 597 分' }
+
+async function portableGateway(t) {
+  const portable = fixture(t)
+  const directory = join(portable.home, '便携 Magpie')
+  const cli = join(directory, 'magpie.com')
+  const record = join(directory, 'data', 'gateway.json')
+  mkdirSync(join(directory, 'data'), { recursive: true })
+  writeFileSync(cli, '')
+  const f = await nativeFixture(t, [{ text: JSON.stringify(delivered), hold: true }], cli)
+  const { pid } = await f.run('status')
+  const addr = new URL(f.model.XUCHENG_MODEL_BASE_URL).host
+  writeFileSync(record, JSON.stringify({ pid, addr }))
+  const goal = await f.run('submit', '计算总额', '--executor', 'model', '--criteria', '合计正确')
+  await f.duringCleanup(goal.id, saved => assert.equal(saved.inFlight.answered, true))
+  await f.waitForSteps(goal.id, 1)
+  assert.equal(f.requests.length, 1)
+  assert.ok(!readFileSync(f.file, 'utf8').includes('便携 Magpie'))
+  await f.stop()
+  await f.start()
+  // The portable gateway exited. Its CLI can report the installed gateway as running instead.
+  const before = readFileSync(f.file)
+  const env = { ...process.env, ...f.model, XUCHENG_AGENT_HOME: f.home,
+    XUCHENG_MAGPIE_CLI: join(f.home, 'Programs', 'magpie', 'magpie.com') }
+  assert.throws(() => execFileSync(process.execPath, [join(import.meta.dirname, '../src/cli.mjs'), 'message', goal.id, '继续'],
+    { env, stdio: 'pipe', windowsHide: true, timeout: 10000 }), /Magpie 配置不同/)
+  assert.deepEqual(readFileSync(f.file), before)
+  const other = await f.run('submit', '核对订单', '--executor', 'model', '--criteria', '合计正确', '--retries', '0')
+  await until('拒绝使用其他网关', () => f.onDisk(other.id).state === 'blocked')
+  const blocked = f.onDisk(other.id)
+  assert.match(blocked.errors.at(-1).message, /便携版 Magpie/)
+  assert.equal(blocked.session.requests, 0)
+  assert.equal(blocked.session.turns, 0)
+  assert.equal(f.requests.length, 1)
+}
 
 async function countReplies(t) {
   const done = { text: JSON.stringify(delivered) }

@@ -1,8 +1,10 @@
 # 开发交接
 
-更新于 2026-12-31（北京时间）。项目工作名为“续程 Agent”，正式品牌待定。
+更新于 2027-01-01（北京时间）。项目工作名为“续程 Agent”，正式品牌待定。
 
 ## 当前已完成
+
+- **0.3.16 修复跨段证据丢失，桌面和 CLI 可指定便携版 Magpie。** 回放 046 轮保留的 9 份真实答复，旧版遗漏的 5 份数组证据均已读出，两份曾被拒收的完整复核通过校验。正式包桌面与原生 CLI 用本机固定回复各完成 14 轮、8 段、10 份命令报告，重启后向原目标追问并通过两阶段验算。新的真实编码请求被指定上游以 HTTP 403 拒绝，保存为 1 次派发、0 份答复。具体入口、验证范围和恢复位置见下方 0.3.16 小节。
 
 - **0.3.15 补全已发送历史报告的结果绑定并完成真实编码。** 从`24c2ccc`接续，046轮完成人工复验中断恢复与历史报告结果校验，新增专项5／5、报告读取专项28／28、源码与正式包正常CLI副本后验通过。正式包三个控制场景完成36请求／回复／检查点、17段和19报告，完整回归233通过、3项等待超时，三项单独及联合复验通过。指定真实模型在D盘隔离网关下完成9派发／回复、7有效检查点、5段、6原生线程及36项独立断言，实际轮数上限、无效回复恢复、定向桌面回看与本机启动器通过。原GUI配置累计6次派发仍为502／EOF，实际条件与交付记录见下方0.3.15小节。
 
@@ -113,6 +115,21 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.16 复核证据与多实例编程入口（2027-01-01）
+
+从 `main` 的 `75ae6cd` 接续。本轮有两项从旧现场复现的修复。
+
+- **更正 046 轮“复核缺字段”的判断。** 回放原生线程的公开答复后确认，两次复核都给出了完整的 `review`，`evidence` 分别是 4 项和 3 项文本数组。旧 `readProgress` 把数组置空，导致两次复核被拒收。第 3 段的两份进度也因此丢失依据。`src/model-policy.mjs` 现在按行合并纯字符串数组，去除空项，仍以最长 3,000 字符的字符串保存。`src/model-run.mjs` 和 `src/quality-review.mjs` 明确输出要求，复核时拒收空白或混合类型的证据。原 9 份答复离线回放，5 份数组均保留，两次复核分别保留 424 和 388 字符，拒收数从 2 降为 0。原 14 份材料摘要一致。回放逐条复用当时的输入，无法据此推算线上节省的轮数或费用。[回放](artifacts/audit-047-evidence-replay.json) · [修复前](artifacts/audit-047-evidence-before.log) · [修复后](artifacts/audit-047-evidence-after.log)
+- **多实例选择。** 同机安装版优先于 PATH 中的便携版，且离线便携 CLI 在未指定监听地址时，实际发现了运行中的另一套网关。`src/magpie.mjs` 允许用 `XUCHENG_MAGPIE_CLI` 指定绝对路径，发现和请求各自固定使用同一客户端。指定便携版时检查本地网关记录的 PID 和地址，`src/ipc.mjs`、`src/daemon.mjs` 核对显式客户端选择，目标仍按连接方式、地址和模型保存。`src/diagnostics.mjs` 为下次启动和当前后台提供路径。旧 PID、不同客户端及无效路径均已覆盖。单独模拟仅地址失配时为 0 派发、0 轮，修正地址后原目标 1 轮完成。[修复前](artifacts/audit-047-gateway-before.log) · [修复后](artifacts/audit-047-gateway-after.log) · [地址恢复](artifacts/audit-047-portable-recovery.log)
+
+正式 0.3.16 包以两个新建的 Git 示例项目验证两阶段多仓运费任务。首阶段先复现 1,800 分与应收 1,400 分的偏差，修改报价、结算和共享算法，新增边界测试。确认完成并重启后台后，对同一目标追加满 10,000 分包邮。新用例先复现多收 1,400 分，再修改实现，检查 9,999／10,000／10,001 分及原单参数报价。每条路径各有 14 份固定答复、14 个有效检查点和 8 段，段内轮数均为 `[2,2,2,1,2,2,2,1]`。第 2、4、6、8 段由轮数上限触发，第 3、7 段进入独立复核，第 5 段接收追问。每条路径各有 2 次模块加载与空订单冒烟检查、6 次自动验收和 2 次完成前复验。独立验算分别通过 3,525 组订单的 14,100 项断言和 3,540 组订单的 17,700 项断言。两个原项目均干净。
+
+- 桌面通过高级任务提交，关窗后后台继续，重开后确认完成。重启后台并通过输入框追问，复核读取了旧段的完成报告。脚本首次把“确认完成”限定在错误容器，改用实际操作按钮后重建案例通过。Chat Completions 回复由本机提供，正式 Electron、后台、Git、文件和 Node 命令实际运行。[桌面案例](artifacts/audit-047-chat-1798737113579.json) · [完成截图](artifacts/audit-047-chat-1798737113579-completed.png) · [首次助手记录](artifacts/audit-047-chat-1798736986928.json)
+- 正式 CLI 和官方 Codex 0.180.0 的 `app-server` 实际运行，Magpie 及 Responses 在本机模拟。8 段各一个原生线程，同段续接。14 轮数组证据逐条核对，53 条报告目录与正文来源匹配。首阶段完成报告在第 9、14 个检查点中仍指向第 4 段的 `afterStep=7`。14 次模拟授权均已回收，14 个原生客户端均已退出。[原生案例](artifacts/audit-047-native.json) · [日志](artifacts/audit-047-native.log)
+- 本机日常入口 `artifacts/Open-Coding-0.3.16.cmd` 使用私有网关和独立 `data/coding`。首次加密保存、三次诊断、关窗重连、普通 CMD 启动和停止自有进程通过。已核对两张设置与诊断截图，启动验收新增模型请求 0。首版私有启动脚本误将目录尾部的网关 URL 计为模型，已按供应商和模型名格式修正。独立外部网关的附接和并发锁竞争未专项验证。私有配置、案例和启动脚本仅保存在本机。[操作说明](artifacts/Start-Coding-0.3.16.md) · [验收](artifacts/audit-047-launcher-desktop-recheck1.json) · [视觉核对](artifacts/audit-047-launcher-visual.json)
+- **真实服务仍有阻塞。** 核对两套配置发现，原 GUI 的供应商设置未显式开启 `codexAsSent` 和 `passErrors`，未配置固定模型清单，全局设置缺少显式 `proxy`。私有实例使用 direct、单模型和上述两个选项。两者主机相同，046 轮 GUI 的 502／EOF 原因仍未确定。047 轮从正式桌面提交新目标 `30d67050-5741-4181-888e-a4ec6902abb2`，在私有网关上按原生线程确认指定供应商、主机和模型。上游及网关均为 403，提示使用最新官方交互式编程客户端。实际官方 CLI 与 npm、GitHub 稳定版均为 0.180.0。目标 blocked，1 派发、0 轮、0 检查点、0 命令，工作树干净，临时授权余量为 0。首次私有助手仅输出空错误代码，另据存档与网关记录核对了 HTTP 状态。该中型任务的真实生成质量、上游尝试次数及费用待验证。[真实请求核对](artifacts/audit-047-provider-result.json) · [原始运行](artifacts/audit-047-medium-1798736396245.json) · [版本](artifacts/audit-047-codex-release.json)
+- 两组新增专项修复前各 0／2，修复后各 2／2。`node --test --test-concurrency=1 test/diagnostics.test.mjs test/model.test.mjs test/context.test.mjs test/native-turn.test.mjs test/quality-review.test.mjs` 通过 104／104。另单独复验上轮超时的主会话忽略源码案例通过，上轮其余两项超时案例已在本次 104 项中通过。正式 Windows 包完整桌面套件通过，模拟模型请求 56 次。本轮未执行全套 `npm test`。Windows 便携版仍为未签名预览版。发布资料核对 2,057 个便携文件、52 个包内应用文件及 79 个源码文件，双仓库提交与匿名访问结果见交付记录。[相关回归](artifacts/audit-047-regression.log) · [独立复验](artifacts/audit-047-prior-timeout.log) · [桌面套件](artifacts/audit-047-desktop-suite.log) · [包校验](artifacts/audit-047-release-final.json) · [交付记录](artifacts/audit-047-final.json)
 
 ### 0.3.15 已发送历史报告的结果绑定（2026-12-31）
 
@@ -1218,6 +1235,8 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 项目环境脚本将临时目录、npm 缓存和默认数据目录分别指向 `scratch\tmp`、`scratch\npm-cache` 和 `data\`。M1 的进程与磁盘测试使用两步演示执行器，M2 的模拟服务覆盖跨会话与限流，M3 已运行真实代码验收命令。线上模型质量、机器并发能力和与 Hermes 的同条件对比仍待后续验证。
 
 ## 下一步可直接执行
+
+0.3.16 接手先核对工作树、版本和两个公开 main，加载 `. ./scripts/project-env.ps1`。用 `& ./artifacts/verify-0.3.16.ps1` 复查压缩包，`node scratch/047-chat.mjs` 和 `node scratch/047-fixture/native.mjs -repeat1` 可在新目录复演本机固定回复，原生案例每次使用新后缀。指定服务确认支持当前官方客户端的接入方式后，可在私有网关空闲时用 `node scratch/047-live.mjs scratch/047-coding-BS12tx --continue-checked` 接续本轮 403 目标。先核对原冻结记录、工作树和命令报告，再比较真实模型的修改及复核与独立验算。保留 `scratch/provider-046-private` 下日常入口所用的实例及所有原始验收材料。
 
 0.3.15接手时先核对Git状态、产品版本和两个公开main，并加载项目环境。`node scratch/write-046-release.mjs --cases-only`只读核对六个已完成控制目标、旧报告副本和真实编码原件，`& ./artifacts/verify-0.3.15.ps1`核对两份正式ZIP与SHA。`artifacts/Start-Real-Coding-0.3.15.ps1`的Start／Status／Checks／Stop用于本机完成案例回看，正常编程从正式桌面或`agent.cmd`进入。指定真实模型在D盘私有Magpie的direct、codexAsSent=true、passErrors=true和MAGPIE_NO_ACCOUNTS=1条件下已成功，原GUI的6次502／EOF原因仍待定位。后续先核对两套配置的实际差异，再用正常入口对新的中型编码任务验证需求追问、持续换段、独立复核及成本，保留本轮原目标与报告。重新执行桌面私有助手时使用新结果后缀，保留已有首次和补验记录。
 

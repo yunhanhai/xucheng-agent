@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { existsSync, statSync } from 'node:fs'
+import { mkdir, readFile } from 'node:fs/promises'
+import { basename, delimiter, dirname, isAbsolute, join, normalize, parse } from 'node:path'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import appInfo from '../package.json' with { type: 'json' }
@@ -10,8 +10,8 @@ import { retryAfterAt } from './model-policy.mjs'
 
 const exec = promisify(execFile)
 
-function executable(name, preferred) {
-  const folders = (process.env.PATH || '').split(delimiter).filter(isAbsolute)
+function executable(name, preferred, env = process.env) {
+  const folders = (env.PATH || env.Path || '').split(delimiter).filter(isAbsolute)
   const found = [preferred, ...folders.map(folder => join(folder, name))].find(path => path && existsSync(path))
   if (!found) throw new Error('找不到 ' + name + '，请先安装并重新启动续程。')
   return found
@@ -23,9 +23,20 @@ function codexPath() {
   return executable('codex.exe', npm)
 }
 
-async function magpie(args) {
-  const installed = process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Programs', 'magpie', 'magpie.com')
-  const file = executable('magpie.com', installed)
+export function magpiePath(env = process.env) {
+  const path = env.XUCHENG_MAGPIE_CLI
+  if (!path) {
+    const installed = env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Programs', 'magpie', 'magpie.com')
+    return executable('magpie.com', installed, env)
+  }
+  // A rooted path without a drive would depend on the working directory of the client.
+  if (isAbsolute(path) && (process.platform !== 'win32' || parse(path).root.length > 1) && basename(path).toLowerCase() === 'magpie.com') {
+    try { if (statSync(path).isFile()) return normalize(path) } catch { /* Report an unusable selection below. */ }
+  }
+  throw new Error('请将 XUCHENG_MAGPIE_CLI 设为可用的 magpie.com 文件绝对路径。')
+}
+
+async function magpie(file, args) {
   try {
     const { stdout } = await exec(file, args, { windowsHide: true, timeout: 10000 })
     return args.includes('--json') ? JSON.parse(stdout) : stdout
@@ -40,21 +51,31 @@ export function directModel(name) {
   return typeof name === 'string' && /^(?!group\/)\w[\w.-]*\/[^\s,*?\[\]\\]+$/iu.test(name)
 }
 
-async function gateway() {
-  const status = await magpie(['status', '--json'])
+async function gateway(file) {
+  const status = await magpie(file, ['status', '--json'])
   if (!status.running) throw new Error('请启动本机 Magpie，然后刷新模型列表。')
   const url = new URL(status.url)
   if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.origin !== status.url ||
       !['http:', 'https:'].includes(url.protocol)) throw new Error('请使用 Magpie 的本机网关地址。')
+  // An offline portable CLI can discover another running installation on the default port.
+  const data = join(dirname(file), 'data')
+  if (process.env.XUCHENG_MAGPIE_CLI && existsSync(data)) {
+    let own
+    try { own = JSON.parse(await readFile(join(data, 'gateway.json'), 'utf8')) } catch { /* Missing or stale instance. */ }
+    if (!own?.pid || own.pid !== status.pid || own.addr !== status.addr) {
+      throw new Error('当前网关与指定的便携版 Magpie 不匹配。请启动该实例并核对 MAGPIE_ADDR。')
+    }
+  }
   return url.origin + '/v1'
 }
 
 export async function magpieModels() {
   codexPath()
-  const baseUrl = await gateway()
+  const file = magpiePath()
+  const baseUrl = await gateway(file)
   const models = []
   let provider = ''
-  for (const line of (await magpie(['models'])).split(/\r?\n/)) {
+  for (const line of (await magpie(file, ['models'])).split(/\r?\n/)) {
     if (!/^  \S/.test(line)) continue
     const id = line.trim().split(/\s+/, 1)[0]
     if (!id.includes('/')) provider = line.trim()
@@ -187,14 +208,15 @@ export async function codexTurn({ baseUrl, name }, key, messages, signal, onUsag
 
 export async function magpieCompletion(connection, messages, signal, onUsage, options) {
   const { name, baseUrl } = connection
-  if (!directModel(name) || await gateway() !== baseUrl) throw new Error('Magpie 地址或模型有变化，请核对当前设置。')
+  const file = magpiePath()
+  if (!directModel(name) || await gateway(file) !== baseUrl) throw new Error('Magpie 地址或模型有变化，请核对当前设置。')
   signal.throwIfAborted()
-  const access = await magpie(['gateway-key', 'issue', '--ttl', '4m', '--name', 'Xucheng Agent', '--models', name, '--json'])
+  const access = await magpie(file, ['gateway-key', 'issue', '--ttl', '4m', '--name', 'Xucheng Agent', '--models', name, '--json'])
   try {
     if (!access.key || access.models?.length !== 1 || access.models[0] !== name) throw new Error('Magpie 未能限定到所选模型。')
     return await codexTurn(connection, access.key, messages, signal, onUsage, options)
   } finally {
     // Issued keys also expire if the daemon is interrupted before cleanup.
-    if (access.id) await magpie(['gateway-key', 'remove', access.id]).catch(() => {})
+    if (access.id) await magpie(file, ['gateway-key', 'remove', access.id]).catch(() => {})
   }
 }

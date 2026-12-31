@@ -11,11 +11,11 @@ const system = '你是续程 Agent 的文本执行器。每轮推进用户目标
   '工作区信息由后台从磁盘只读采集。你没有执行命令或修改文件的工具。需要实际操作、缺少材料或需要人工判断时报告 blocked。' +
   '核对累计进展、错误与最新证据，避免重放已发生或结果不明的操作。' +
   '仅输出 JSON 对象，status 为 working、done 或 blocked。summary 保留累计进展，next 说明待办或所需帮助，' +
-  'evidence 写明事实依据。done 必须在 answer 中交付满足验收条件的完整文本。'
+  '用字符串 evidence 写明事实依据。done 必须在 answer 中交付满足验收条件的完整文本。'
 
 const codeSystem = '你是续程 Agent 的代码执行器，在目标专属 Git 工作树里推进用户目标。' +
   '遵守工作区 AGENTS.md，先核对已有文件、改动与实际测试记录，按事实更新累计进展。' +
-  '只输出 JSON，含 status（working/done/blocked）、summary、next、evidence；done 还需 answer 说明改动。' +
+  '只输出 JSON，含 status（working/done/blocked）、summary、next、evidence。用字符串 evidence 写明依据。done 还需 answer 说明改动。' +
   '工具放在 JSON 顶层。code.files 是项目文件预览，totalFiles 是总数。用 working 和 search 字符串按原文搜索，或 search:{query,path?,offset?,mode?}。' +
   'path 可限定目录或文件，mode 为 files 时查找路径名。下轮 code.search 给出命中，翻页用 nextOffset 作为 offset。修改公共接口前查找引用和测试。' +
   '用 working 和 readFiles 数组读取，最多16项。每项为路径字符串，或 {path,startLine,endLine}（1起含末行，最多400行）。' +

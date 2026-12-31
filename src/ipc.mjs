@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { request } from 'node:http'
-import { resolve } from 'node:path'
+import { normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const home = resolve(process.env.XUCHENG_AGENT_HOME || fileURLToPath(new URL('../data', import.meta.url)))
@@ -30,7 +30,9 @@ export async function call(command, { timeoutMs, model } = {}) {
   if (model?.transport === 'magpie' && (command.command === 'message' || command.command === 'resume' ||
       ['submit', 'submit-guarded', 'submit-tools', 'submit-quality'].includes(command.command) && ['model', 'code'].includes(command.executor))) {
     const { transport, baseUrl, name } = model
-    command = { ...command, command: 'magpie', operation: command.command, model: { transport, baseUrl, name } }
+    const cli = process.env.XUCHENG_MAGPIE_CLI
+    command = { ...command, command: 'magpie', operation: command.command,
+      model: { transport, baseUrl, name, ...(cli && { magpieCli: normalize(cli) }) } }
   }
   const socketPath = pipeName()
   let deadline

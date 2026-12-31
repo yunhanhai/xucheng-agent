@@ -118,6 +118,46 @@ test('初验漏过续重反例，独立复核跨段查调用点，退回后补�
   assert.equal((await f.run('check', goal.id, failedId)).exitCode, 1)
 })
 
+test('复核证据数组跨段保留，完成时合并为限长文本并一次通过', async t => {
+  const f = await project(t, (res, { input }, n) => {
+    if (n === 1) return reply(res, deliver(fixed))
+    if (n === 2) return reply(res, { ...progress('working', '复核计费和结算'),
+      evidence: ['  已核对差异  ', '   ', '验收退出码 0'], readChecks: [input.lastRealTest.id] })
+    assert.equal(n, 3)
+    reply(res, { ...review(passed), evidence: ['  已核对验收报告 ', '', '调用方与边界'.repeat(600)] })
+  })
+  const goal = await f.submit('保留复核证据数组', '--rounds', '1', '--retries', '0')
+  const { input } = await f.request(3)
+  assert.equal(input.handoff.number, 2)
+  assert.equal(input.lastProgress.evidence, '已核对差异\n验收退出码 0')
+  assert.equal(input.recentProgress.at(-1).evidence, input.lastProgress.evidence)
+  assert.equal(input.code.checks[0].id, input.lastRealTest.id)
+  const result = await f.state(goal.id, 'review')
+  assert.deepEqual(result.errors, [])
+  assert.equal(result.checkpoints[1].result.evidence, input.lastProgress.evidence)
+  assert.equal(result.checkpoints[2].result.evidence, ('已核对验收报告\n' + '调用方与边界'.repeat(600)).slice(0, 3000))
+  assert.deepEqual(result.checkpoints[2].review, passed)
+  assert.equal(f.requests.length, 3)
+  assert.equal((await f.run('finish', goal.id)).state, 'completed')
+})
+
+test('复核证据数组为空或混入非文本时拒收通过结论', async t => {
+  const attempts = { '空证据': [], '仅空白': ['  ', '\n'], '混合类型': ['已有依据', { path: 'shipping.mjs' }] }
+  const f = await project(t, (res, { input }) => {
+    if (!input.completedTurns) return reply(res, deliver(fixed))
+    reply(res, { ...review(passed), evidence: attempts[input.title] })
+  })
+  for (const title of Object.keys(attempts)) {
+    const goal = await f.submit(title, '--retries', '0')
+    const result = await f.state(goal.id, 'blocked')
+    assert.equal(result.errors.at(-1).code, 'INVALID_PROGRESS', title)
+    assert.match(result.errors.at(-1).message, /evidence.*字符串/, title)
+    assert.equal(result.quality.stage, 'reviewing', title)
+    assert.equal(result.checkpoints.length, 1, title)
+    assert.equal(result.session.turns, 1, title)
+  }
+})
+
 test('规划目标的首次复核退回修复子任务，再汇总和复核通过后才允许完成及应用', async t => {
   let pending
   const f = await project(t, (res, { input }, n) => {

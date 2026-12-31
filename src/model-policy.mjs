@@ -38,10 +38,14 @@ export function readProgress(content) {
       code: 'INVALID_PROGRESS', answered: true
     })
   }
+  let evidence = data.evidence
+  if (Array.isArray(evidence) && evidence.every(item => typeof item === 'string')) {
+    evidence = evidence.map(item => item.trim()).filter(Boolean).join('\n')
+  }
   return {
     status: data.status, summary: data.summary.trim().slice(0, 6000),
     next: typeof data.next === 'string' ? data.next.trim().slice(0, 2400) : '',
-    evidence: typeof data.evidence === 'string' ? data.evidence.trim().slice(0, 3000) : '',
+    evidence: typeof evidence === 'string' ? evidence.trim().slice(0, 3000) : '',
     ...(data.status === 'done' && { answer: data.answer.trim() })
   }
 }

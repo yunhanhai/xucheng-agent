@@ -77,6 +77,29 @@ test('未启动后台也能诊断，未创建数据目录不被初始化，写�
   await assert.rejects(f.run('status'), { code: 1, stderr: /后台未启动/ })
 })
 
+test('Magpie 诊断区分便携版和安装版，显式路径失效时提示核对', async t => {
+  const f = fixture(t, cleanModel)
+  const env = { XUCHENG_MODEL_TRANSPORT: 'magpie', XUCHENG_MODEL: 'fixture/code',
+    XUCHENG_MODEL_BASE_URL: 'http://127.0.0.1:12345/v1', LOCALAPPDATA: f.home, XUCHENG_MAGPIE_CLI: '' }
+  const installed = join(f.home, 'Programs', 'magpie')
+  const portable = join(f.home, '便携 Magpie')
+  mkdirSync(installed, { recursive: true })
+  mkdirSync(portable)
+  const client = join(portable, 'magpie.com')
+  writeFileSync(client, '')
+  writeFileSync(join(installed, 'magpie.com'), '')
+  const normal = await doctor(f.home, env)
+  assert.equal(find(normal.startup, 'model').path, join(installed, 'magpie.com'))
+  const pinned = await doctor(f.home, { ...env, XUCHENG_MAGPIE_CLI: client })
+  assert.equal(find(pinned.startup, 'model').path, client)
+  assert.equal(pinned.networkTested, false)
+  for (const invalid of ['magpie.com', portable, join(f.home, 'missing', 'magpie.com'), process.execPath]) {
+    const result = await doctor(f.home, { ...env, XUCHENG_MAGPIE_CLI: invalid })
+    assert.equal(result.exitCode, 1)
+    assert.match(find(result.startup, 'model').detail, /XUCHENG_MAGPIE_CLI/)
+  }
+})
+
 test('损坏存档与临时路径占用给出诊断，保留原始字节和未知文件', async t => {
   const f = fixture(t, cleanModel)
   const bytes = '{"schema":1,"private":"do-not-print-this",'

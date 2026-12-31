@@ -1,7 +1,7 @@
 import { createServer } from 'node:http'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { chatCompletion, connectionFor, modelConfig } from './chat-completions.mjs'
-import { magpieCompletion } from './magpie.mjs'
+import { magpieCompletion, magpiePath } from './magpie.mjs'
 import { CommandError, GoalStore } from './goals.mjs'
 import { home, pipeName } from './ipc.mjs'
 import { beginTurn, completeTurn, failTurn, taskForTurn } from './model-run.mjs'
@@ -418,10 +418,13 @@ async function dispatch(input) {
     if (!['submit', 'submit-guarded', 'submit-tools', 'submit-quality', 'resume', 'message'].includes(input.operation)) throw new CommandError('不支持的 Magpie 操作。')
     const target = input.operation.startsWith('submit') ? null : store.get(input.id)
     if (target?.executor !== 'demo') {
-      if (input.model?.transport !== 'magpie' || !isDeepStrictEqual(input.model, modelConfig())) {
+      // Check the launch path separately so persisted goals keep their original model fields.
+      const { magpieCli, ...model } = input.model || {}
+      if (model.transport !== 'magpie' || !isDeepStrictEqual(model, modelConfig()) ||
+          magpieCli !== undefined && (typeof magpieCli !== 'string' || magpieCli.toLowerCase() !== magpiePath().toLowerCase())) {
         throw new CommandError('后台与所选 Magpie 配置不同，请在设置中停止后台，再按已保存的配置启动。')
       }
-      if (target && !isDeepStrictEqual(input.model, target.model)) throw new CommandError('请先选回这条对话原来使用的模型。')
+      if (target && !isDeepStrictEqual(model, target.model)) throw new CommandError('请先选回这条对话原来使用的模型。')
     }
     input = { ...input, command: input.operation }
   }

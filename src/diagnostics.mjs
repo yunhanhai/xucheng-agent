@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { command } from './command.mjs'
 import { modelConfig } from './chat-completions.mjs'
+import { magpiePath } from './magpie.mjs'
 import { GoalStore } from './goals.mjs'
 import { call, home, isOffline } from './ipc.mjs'
 
@@ -18,7 +19,12 @@ function modelCheck(env) {
   try { model = modelConfig(env) }
   catch (error) { return row('model', '模型配置', 'error', error.message, '修正 API 基址和模型名称，再启动后台。') }
   if (model.transport === 'magpie') {
-    return { ...row('model', 'Magpie · Codex', 'ok', '已指定本机网关与模型，发送时申请该模型的临时密钥。'), ...model }
+    try {
+      const path = magpiePath(env)
+      return { ...row('model', 'Magpie · Codex', 'ok', '已找到本机客户端，发送时核对网关并申请该模型的临时密钥。'), ...model, path }
+    } catch (error) {
+      return { ...row('model', 'Magpie · Codex', 'error', error.message, '核对 Magpie 客户端位置后重新启动。'), ...model }
+    }
   }
   const hasKey = Boolean(env.XUCHENG_MODEL_API_KEY ||
     new URL(model.baseUrl).origin === 'https://api.deepseek.com' && env.DEEPSEEK_API_KEY)
