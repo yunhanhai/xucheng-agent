@@ -4,6 +4,8 @@
 
 ## 当前已完成
 
+- **0.3.14 后续验收覆盖归档恢复与长任务。** 从`edf9705`接续，源码与正式包各3个归档场景完成，包含恢复确认保存故障注入后的核对继续。每段3轮的长规划任务完成36请求／回复／检查点、12段和14报告，归档恢复后第二周期读取旧来源并完成，定向桌面回看通过。目标工作树本地提交恢复后的HEAD限制已实际核对，产品实现沿用0.3.14，实际结果见下方后续验收小节。
+
 - **0.3.14 完成前复验的来源交接。** 从`b098ff3`接续，正常CLI复现了历史finish目录与正文缺少来源，以及首个接手命令中断后接收段不能证明发起段。派发时同事务保存finishExecutions，目录、正文和桌面按原记录派生来源，兼容可证明的旧记录。专项16／16、源码与Windows各6个编码场景、双完整桌面、6目标持久回看和两次启动器验收通过。完整测试实际230通过、1条旧格式断言失败，该断言修正后单项通过，完整结果与交付记录见下方0.3.14小节。
 
 - **0.3.13 完成报告的恢复与历史结果核对。** 从`7211e28`接续，正常CLI复现了有效完成报告遇到PID复用时仍阻挡核对，以及关闭独立复核时接受已改写的历史finish结果。恢复在同一事务先校验本次报告，历史读取统一核对已保存结果。专项7／7、完整测试222／222、源码与Windows完整桌面通过。两端各2个长任务及3个恢复守护场景、正式包持久回看和两次启动器验收通过，实际结果记录于下方0.3.13小节。
@@ -109,6 +111,24 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.14 后续验收覆盖归档恢复与长任务（2026-12-31）
+
+从main的`edf9705e1d899f77475eab964cdd7028a50b48f5`接续，开始时工作树干净。先读项目约定、README、HANDOFF、来源记录及归档／恢复链，验收使用正式0.3.14包与新D盘隔离目录。产品实现保持既有版本，旧Windows／源码ZIP、SHA文件及0.3.14发行报告保留原件。
+
+- 正式包3个正常CLI归档场景完成，直接编码关闭复核7请求／检查点、3段、8报告，开启复核13请求／检查点、6段、8报告，恢复确认保存故障注入7请求／检查点、3段、8报告。合计27请求／回复／检查点、12段、24实际报告，3目标completed。每段上限3轮，实际读取、局部修复、工具构建与Node验收运行。旧退出7与成功finish来源冻结，归档后stop／start及checks／check读取保持归档状态，工作树未重建且模型新增0。恢复后同目标追问增加quantityTotal，实际验收quantityTotal(2)=84，最终finish通过。[正式包归档验收](artifacts/audit-045-archive.json) · [日志](artifacts/audit-045-archive.log)
+- 12条旧finish目录／正文来源与原会话及afterStep一致，来源表独立快照、旧报告SHA和完整归档备份保持。工作树两份忽略二进制文件、空目录和暂存索引原样，原项目用户暂存／未暂存／忽略文件、HEAD与status保持。第三场景在恢复文件已完整匹配后覆盖CodeArchive.completeRestore使最终确认保存抛错，明确为故障注入。新后台从archiveTx现场通过正常archive-reconcile核对恢复，再继续编码并完成。55个保存PID最终退出，附加扫描曾读到一个历史PID暂时存在，查询及复查已退出，未操作该进程。
+- 源码用同一正常CLI helper独立复演3场景，合计27请求／回复／检查点、12段、24报告，三个目标完成。旧finish来源、归档后读取不重建工作树、恢复追问quantityTotal(2)=84、忽略字节／空目录／索引／原项目用户文件及来源快照均通过。481份正式包案例／旧产物路径SHA在运行前后保持，全部自有进程退出。[源码归档验收](artifacts/audit-045-archive-source.json) · [日志](artifacts/audit-045-archive-source.log)
+- 正式包规划长任务每段3轮，cycle1为24检查点，cycle2为12检查点，共36请求／回复／检查点、12段、14报告，目标completed。两子任务中等待项实际修改至revision1，读取多个文件、搜索、局部公式替换和实际工具／验收运行。相同工具回复先退出8后恢复为0，新报告支持继续，工作树Node验证商品7500、运费800、总额8300通过。4次轮数上限自动交接及角色交接均匹配，每段实际3回复。
+- 第一次finish来源为cycle1、afterStep24，正常归档、后台重启读取和恢复后来源表、检查点、报告与工作树字节保持。第二周期新要求读取旧失败tool、model和成功finish，24条保存来源材料仍指向原task／cycle／step，整体finish省略task。第二次finish为cycle2、afterStep36，原项目HEAD和9个源码文件SHA保持，31个保存PID退出，7份旧0.3.14证据SHA保持。[规划长任务](artifacts/audit-045-long.json) · [日志](artifacts/audit-045-long.log) · [原文补证](artifacts/audit-045-long-proof.json)
+- 独立HEAD边界正常CLI探针使用1次本机固定回复、2份实际Node报告。新隔离目标完成后在工作树建立本地提交，归档／恢复保留该HEAD、来源表及报告SHA。随后message在下一次模型请求前按现有ensureWorktree的HEAD守护进入blocked，新增模型请求0。属于README已有的基线限制，成果和历史报告保留，原项目与提交未改，后台及本机服务退出。README补充恢复后继续编码的同一HEAD条件。[HEAD边界核对](artifacts/audit-045-review-head.json) · [日志](artifacts/audit-045-review-head.log)
+- 只读模型线路预检确认Magpie0.1.7900、原GUI11636／3425、指定供应商／主机／完整模型元数据与5份旧证据SHA保持。新增真实供应商请求0，最近真实请求仍为0.3.10的404／model_not_found。[线路预检](artifacts/provider-045-precheck.json)
+- 规划长任务定向桌面回看通过，3份旧tool／model／finish和当前finish的内联、详情与CLI读取一致，6条来源显示为原cycle／task／step／afterStep，当前finish位于第二周期来源段。关闭窗口后台存活，重开同一目标与详情，390px焦点、换行和溢出检查通过。14报告、来源表、goal、工作树、原项目和7份旧证据SHA保持，两图已逐张目视核对，后台10136与窗口23740／33424退出，新增模型请求0。首轮操作已通过，窄截图定位到长详情未完整纳入聚焦输出，保留首次资料后调整私有截图位置，正常回看复验通过。[定向桌面验收](artifacts/audit-045-long-view.json) · [日志](artifacts/audit-045-long-view.log) · [最终补证](artifacts/audit-045-long-view-final.log)
+- 只读架构审查核对12个既有目标、60条人工来源记录和4个中断恢复案例，当前来源、正文与目录匹配原会话和位置，人工及模型报告ID分离。218份旧发布包／摘要／便携文档／代码／目标／报告SHA保持，六产品模块在工作区、便携目录及两个ZIP相同。当前验收未发现需要修改产品实现的缺口。[只读审查](artifacts/audit-045-review.json) · [日志](artifacts/audit-045-review.log)
+
+本轮仅更新README与HANDOFF中的恢复继续说明和实际验收记录。GitHub和Gitee公开main同步本轮文档提交，匿名仓库／分支核对与最终原件校验记录在本轮汇总。产品源码继续使用edf9705，原0.3.14发布包、校验文件及发行汇总保持。新增目标、工作树、备份和私有验收脚本集中保留于D盘，本轮没有新增目录清理标记。[公开核对](artifacts/audit-045-publication.json) · [本轮验收汇总](artifacts/audit-045-final.json)
+
+上述编码回复来自本机固定服务，Node、Git、CLI、后台、Electron与命令报告实际运行，恢复末确认失败属于明确故障注入。本轮真实供应商请求0，全量检查沿用0.3.14原记录，原包为未签名预览版。工作树含本地新提交的目标恢复后保留成果，继续编码仍受现有HEAD检查约束，真实模型生成质量待指定线路恢复后验证。
 
 ### 0.3.14 完成前复验的来源交接（2026-12-31）
 
@@ -1156,6 +1176,8 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 项目环境脚本将临时目录、npm 缓存和默认数据目录分别指向 `scratch\tmp`、`scratch\npm-cache` 和 `data\`。M1 的进程与磁盘测试使用两步演示执行器，M2 的模拟服务覆盖跨会话与限流，M3 已运行真实代码验收命令。线上模型质量、机器并发能力和与 Hermes 的同条件对比仍待后续验证。
 
 ## 下一步可直接执行
+
+0.3.14后续归档验收接手时核对当前Git状态和两个公开main，先加载项目环境。`scratch/audit-045-archive.mjs`默认使用正式0.3.14包，`--app`及`--runtime`可选择源码，`--suffix source`保留独立结果。`scratch/audit-045-long.mjs`重做每段3轮的长规划、实际工具失败修复、归档恢复及第二周期来源读取。保留旧包、报告、原目标和归档副本。工作树HEAD与goal.base一致的目标可继续编码，本地提交的归档／恢复保留成果，继续编码沿用现有HEAD守护。后续可根据新的真实任务核对目标变更和归档中的中断现场，真实线路有新可用性证据后接续原真实目标。
 
 0.3.14接手时核对Git状态、版本、本地HEAD与两个公开main，先加载项目环境。`scratch/audit-044-origins.mjs`和`audit-044-receiver-check.mjs`用`--app`、`--runtime`、`--expect-origins`重做直接和首接手工具／自动验收中断；`scratch/audit-044-plan.mjs`用`--expect-origin`重做两种复核设置下3周期规划；正式包通过其resources/app与runtime/node选择。保留所有before、新来源快照、原工作树和报告，旧unknown资料继续保持。后续依据实际编码任务再检查来源记录和历史报告在归档／恢复及大型任务中的兼容边界。真实线路继续使用指定完整模型，最近实际请求为404／model_not_found，待新的可用性证据后接续原目标。
 
