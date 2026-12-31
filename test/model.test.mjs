@@ -669,6 +669,45 @@ test('停滞检查比较完整读取材料并兼容旧输入，无变化仍耗�
   }
 })
 
+test('重复命令的报告移入或移出目录页仍判停滞，翻页、报告错误和新增诊断可以推进', () => {
+  const first = { id: 'first', purpose: 'model', passed: true, exitCode: 0, reason: null }
+  const older = { ...first, id: 'older' }
+  const newest = { ...first, id: 'newest' }
+  const page = { totalChecks: 4, checks: [first, older], truncated: true, nextBefore: older.id }
+  const shifted = { totalChecks: 5, checks: [newest, first], truncated: true, nextBefore: first.id }
+  const spec = '✔ verifies totals (1.34ms)\n  ﹣ skip (1.34ms) # optional\n  ✔ todo (1.34ms) # TODO\nℹ tests 3\nℹ duration_ms 9.28'
+  const tap = 'ok 1 - verifies totals\n  ---\n  duration_ms: 1.34\n  ...\n# tests 1\n# duration_ms 9.28'
+  const timings = output => output.replaceAll('1.34', '2.4').replace('9.28', '11.4')
+  for (const { name, current, stalled, diagnostics, output = '通过', updated = output } of [
+    { name: '新报告挤出末项', current: shifted, stalled: true },
+    { name: '新报告位于页外', current: { ...page, totalChecks: 5 }, stalled: true },
+    { name: '翻页', current: { ...shifted, before: 'cursor' } },
+    { name: '外部新增报告', current: { ...shifted, totalChecks: 6 } },
+    { name: '新报告损坏', current: { ...shifted, checks: [{ id: newest.id, error: '已损坏' }, first] } },
+    { name: '旧报告损坏', current: { ...shifted, checks: [newest, { id: first.id, error: '已损坏' }] } },
+    { name: '相同输出但新诊断', current: shifted, diagnostics: [{ path: 'app.ts', line: 1, message: '类型变化' }] },
+    { name: '仅 Node 测试耗时变化', current: shifted, output: spec, updated: timings(spec), stalled: true },
+    { name: '仅 TAP 耗时变化', current: shifted, output: tap, updated: timings(tap), stalled: true },
+    { name: '测试名称变化', current: shifted, output: spec, updated: timings(spec).replace('totals', 'taxes') },
+    { name: '跳过原因变化', current: shifted, output: spec, updated: timings(spec).replace('optional', 'platform') },
+    { name: '测试数量变化', current: shifted, output: tap, updated: timings(tap).replace('tests 1', 'tests 2') },
+    { name: '业务耗时变化', current: shifted, output: 'request (1.34ms)', updated: 'request (2.4ms)' }
+  ]) {
+    const { goal, code } = plannedTurnFixture()
+    const result = progress('working', '核对构建')
+    const report = { ...newest, argv: goal.testCmd, output }
+    const run = (checkHistory, check) => {
+      const input = beginTurn(goal, {}, { ...code, checkHistory }).handoff
+      completeTurn(goal, result, input, { reads: [], listChecks: {}, check }, {})
+    }
+    run(page, report)
+    run(current, { ...report, id: 'second', diagnostics, output: updated })
+    assert.equal(goal.errors.at(-1)?.code, stalled ? 'NO_PROGRESS' : undefined, name)
+    assert.equal(goal.lastRealTest.id, 'second', name)
+    assert.equal(goal.lastRealTest.output, updated, name)
+  }
+})
+
 test('兼容旧版演示目标，无密钥与错误预算保留可恢复状态', async t => {
   const f = fixture(t, { XUCHENG_MODEL_API_KEY: '', DEEPSEEK_API_KEY: '', XUCHENG_MODEL_BASE_URL: 'http://127.0.0.1:1' })
   const old = {

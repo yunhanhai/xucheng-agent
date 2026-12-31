@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { json } from 'node:stream/consumers'
 import test from 'node:test'
 import { callbackify } from 'node:util'
+import { estimateTokens } from '../src/context.mjs'
 import { fixture, until, waitForExit } from './support.mjs'
 
 const npmBin = process.env.APPDATA && join(process.env.APPDATA, 'npm', 'node_modules', '@openai', 'codex',
@@ -31,6 +32,9 @@ if (import.meta.url.endsWith('?gateway')) {
   test('Codex 同段复用原生线程，换段使用新线程，缺失或错位时只重建已确认的历史', nativeThreads)
   const skip = !module.registerHooks ? '需要支持 registerHooks 的 Node.js' : !codexBin && '需要安装 Windows Codex CLI'
   test('Codex 原生续接区分相同有效用量与缺失旧量，零用量估算保留开销并持续计轮', { skip }, nativeUsage)
+  test('原生大编辑重启后，下一轮追加输入将超限时先换段', { skip }, t => nativeEdit(t, 'started'))
+  test('原生大编辑重启后，同段续接缺少用量时累加本轮输入和答复', { skip }, t => nativeEdit(t, 'resumed'))
+  test('原生大编辑重启后，重建线程缺少用量时按实际重放估算', { skip }, t => nativeEdit(t, 'rebuilt'))
   test('Magpie 指定便携客户端后按同一实例派发和回收，重启时拒收其他实例', { skip }, portableGateway)
   test('原生空答复、仅进度消息或断流仅计请求，非空格式错误计一轮并自动换段', { skip }, countReplies)
   test('已收到原生终答，网关清理中暂停重启，核对保留回执并在新段编码验收', { skip }, pauseAfterReply)
@@ -350,6 +354,46 @@ function submitCode(f, ...options) {
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'base')
   return f.run('submit', '计算合计', '--executor', 'code', '--project', repo, '--criteria', '单价 199 分',
     '--test', '["node","verify.mjs"]', '--retries', '0', ...options)
+}
+
+async function nativeEdit(t, mode) {
+  const text = source + '// test case\n'.repeat(1500)
+  const first = JSON.stringify({ ...delivered, edits: [{ path: 'total.mjs', beforeSha256: null, text }] })
+  const answer = JSON.stringify(delivered)
+  const f = await nativeFixture(t, [
+    { text: first, usage: { input_tokens: 8900, output_tokens: 7000, total_tokens: 15900 } },
+    { text: answer, usage: null }
+  ])
+  const goal = await submitCode(f, '--context-tokens', mode === 'started' ? '16000' : '24000')
+  const initial = await f.waitForSteps(goal.id, 1)
+  assert.equal(initial.state, 'review')
+  await f.stop()
+  if (mode === 'rebuilt') {
+    const saved = JSON.parse(readFileSync(f.file, 'utf8'))
+    saved.goals[0].checkpoints[0].native.threadId = randomUUID()
+    writeFileSync(f.file, JSON.stringify(saved))
+  }
+  await f.start()
+  await f.run('resume', goal.id)
+  const result = await f.waitForSteps(goal.id, 2)
+  const [edit, next] = result.checkpoints
+  assert.equal(result.state, 'review')
+  assert.equal(edit.usage.tokens, 15900)
+  assert.equal(next.native.mode, mode)
+  assert.equal(next.usage.estimated, true)
+  assert.equal(next.input.guard.round, mode === 'started' ? 1 : 2)
+  assert.equal(f.requests.length, 2)
+  assert.equal(readFileSync(join(goal.workspace, 'total.mjs'), 'utf8'), text)
+  if (mode === 'started') {
+    assert.match(next.input.session.reason, /上下文/)
+    assert.deepEqual(next.input.handoff.editedFiles, ['total.mjs'])
+    assert.equal(next.usage.overhead, 0)
+  } else if (mode === 'resumed') {
+    const added = estimateTokens([{ content: JSON.stringify(next.input) }, { content: answer }])
+    assert.equal(next.usage.tokens, edit.usage.tokens + added)
+  } else {
+    assert.ok(next.usage.tokens < edit.usage.tokens)
+  }
 }
 
 async function pauseAfterReply(t) {

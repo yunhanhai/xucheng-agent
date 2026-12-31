@@ -122,7 +122,16 @@ export function beginTurn(goal, workspace, code, changes) {
       { role: 'assistant', content: JSON.stringify(step.result) })
   }
   const tokens = turn.tokens + estimateTokens(history)
-  if (history.length && tokens + (goal.session.overhead || 0) > limit) {
+  const overhead = goal.session.overhead || 0
+  const last = goal.checkpoints.at(-1)
+  if (goal.model?.transport === 'magpie' && last?.sessionId === goal.session.id && last.native?.threadId && last.native.turnId) {
+    // Native threads keep full edits omitted from replay. Add only the new user input,
+    // keeping client overhead separate so a rebuild can use the shorter replay.
+    turn.previous = last.native
+    const retained = (last.usage?.tokens ?? 0) - overhead
+    turn.resumeTokens = Math.max(tokens, retained + estimateTokens([turn.messages.at(-1)]))
+  }
+  if (history.length && (turn.resumeTokens ?? tokens) + overhead > limit) {
     rotate(goal, '已达到上下文上限')
     turn = turnMessages(goal, workspace, code, changes)
   } else if (history.length) {
@@ -277,13 +286,41 @@ export function acknowledgeUnknown(goal, note, edits) {
   goal.inFlight = null
 }
 
+// Ignore Node test runner timings only for progress detection. Keep the raw reports for handoff.
+function comparableOutput(output) {
+  if (!output || !/^[ℹ#] duration_ms [\d.]+$/m.test(output)) return output
+  return output.replace(/^([ℹ#] duration_ms | +duration_ms: )[\d.]+$/gm, '$1')
+    .replace(/^( *[✔✖﹣▶] .*) \([\d.]+ms\)(?= # |$)/gm, '$1')
+}
+
+function sameCommandResult(goal, last, check) {
+  if (!check) return !last
+  const prior = check.purpose === 'tool' ? goal.lastCommand : goal.lastRealTest
+  // Compare the actual reports before replacing the cache. Each run has its own ID and timestamps.
+  return prior && prior.id === last?.id && prior.purpose === check.purpose &&
+    prior.passed === check.passed && prior.exitCode === check.exitCode && prior.reason === check.reason &&
+    comparableOutput(prior.output) === comparableOutput(check.output) && prior.workspaceHash === check.workspaceHash &&
+    isDeepStrictEqual(prior.argv, check.argv) && isDeepStrictEqual(prior.diagnostics, check.diagnostics)
+}
+
+function sameCheckHistory(before, after, lastCheck) {
+  if (isDeepStrictEqual(before, after)) return true
+  // Repeating a command adds its own report between two directory reads. On a full
+  // page that single insertion can also push the last existing entry out of view.
+  if (!lastCheck || !before?.checks || !after?.checks || before.before !== after.before ||
+      after.totalChecks !== before.totalChecks + 1) return false
+  const other = after.checks.filter(item => item.id !== lastCheck.id || item.error)
+  if (other.length === before.checks.length) return isDeepStrictEqual(before.checks, other)
+  return after.truncated && after.checks.length === before.checks.length &&
+    isDeepStrictEqual(before.checks.slice(0, -1), other)
+}
+
 export function completeTurn(goal, result, input, codeRun, { usage, tasks, native }) {
   const last = goal.checkpoints.at(-1)
   const newNotes = goal.notes.length !== input.notes.length
   if (!goal.inFlight.answered) goal.session.turns++
   const repeated = !codeRun?.error && !codeRun?.changed && !codeRun?.readChanged && !newNotes && result.status === 'working' &&
-    isDeepStrictEqual(last?.result, result) && last.check?.passed === codeRun?.check?.passed &&
-    isDeepStrictEqual(last.check?.argv, codeRun?.check?.purpose === 'tool' ? codeRun.check.argv : undefined) &&
+    isDeepStrictEqual(last?.result, result) && sameCommandResult(goal, last.check, codeRun?.check) &&
     last.input.plan?.stage === input.plan?.stage && last.input.plan?.task?.id === input.plan?.task?.id &&
     last.input.plan?.task?.revision === input.plan?.task?.revision &&
     isDeepStrictEqual(last.input.workspace, input.workspace) && last.input.notes.length === input.notes.length &&
@@ -292,7 +329,7 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
     last.input.code?.lastCommandMatches === input.code?.lastCommandMatches &&
     last.input.code?.lastTestMatches === input.code?.lastTestMatches &&
     isDeepStrictEqual(last.input.code?.checks, input.code?.checks) &&
-    isDeepStrictEqual(last.input.code?.checkHistory, input.code?.checkHistory)
+    sameCheckHistory(last.input.code?.checkHistory, input.code?.checkHistory, last.check)
   const stalled = () => failTurn(goal, Object.assign(new Error('进度、工作区与用户补充均未变化，请核对上次结果再推进。'), { code: 'NO_PROGRESS' }), usage)
   // A repeated command still produced a new report. Commit it before applying the retry policy.
   if (repeated && !codeRun?.check) return stalled()

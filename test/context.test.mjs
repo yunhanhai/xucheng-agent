@@ -108,6 +108,32 @@ test('本地按 UTF-8 估算发送文本，刚好够用时保留同段历史，�
   assert.deepEqual(JSON.parse(packed.messages.at(-1).content).lastProgress, lastProgress)
 })
 
+test('原生续接以末检查点加本轮输入守护，刚好够用时保留线程，Chat 与无回执记录按重放估算', async () => {
+  const { beginTurn } = await import('../src/model-run.mjs')
+  const usage = { tokens: 12000, estimated: false, overhead: 1800 }
+  const goal = { id: 'goal', title: '继续编码', criteria: '验收', executor: 'code', model: { transport: 'magpie' },
+    rounds: 50, contextTokens: 16000, notes: [], errors: [],
+    session: { id: 'current', number: 1, turns: 1, requests: 1, ...usage },
+    checkpoints: [{ number: 1, sessionId: 'current', input: { notes: [] }, usage,
+      native: { threadId: 'thread', turnId: 'turn', mode: 'started' }, editedFiles: ['total.mjs'],
+      result: { status: 'working', summary: '已写入代码', next: '检查输入', evidence: '' } }] }
+  const next = () => beginTurn(structuredClone(goal), null, { files: ['total.mjs'], totalFiles: 1 })
+  const incoming = estimateTokens([next().messages.at(-1)])
+  goal.contextTokens = usage.tokens + incoming
+  assert.equal(next().handoff.guard.round, 2)
+  goal.contextTokens--
+  const rotated = next()
+  assert.equal(rotated.handoff.guard.round, 1)
+  assert.equal(rotated.handoff.session.number, 2)
+  assert.match(rotated.handoff.session.reason, /上下文/)
+  assert.deepEqual(rotated.handoff.handoff.editedFiles, ['total.mjs'])
+  assert.equal(rotated.messages.length, 2)
+  delete goal.checkpoints[0].native
+  assert.equal(next().handoff.guard.round, 2)
+  goal.model = {}
+  assert.equal(next().handoff.guard.round, 2)
+})
+
 test('交接预算不足时压缩旧进度和命令输出，保留任务、用户要求、文件、核对记录和报告 ID', () => {
   const input = {
     title: '整理总价计算', criteria: '保留原接口', notes: [{ text: '小数舍入' }, { text: '再计算每箱价格' }],

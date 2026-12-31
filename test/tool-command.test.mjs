@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { join } from 'node:path'
 import test from 'node:test'
 import { verifyCode } from '../src/acceptance.mjs'
-import { progress, reply, service } from './model-support.mjs'
+import { problem, progress, reply, service } from './model-support.mjs'
 import { fixture, until, waitForExit } from './support.mjs'
 
 const build = ['node', 'build.mjs']
@@ -327,6 +327,103 @@ test('文件预检失败阻止工具启动，未通过的读取和检索请求�
   assert.equal(blocked.search, undefined)
   assert.ok(blocked.errors.every(error => !error.readRequests))
   assert.deepEqual((await f.run('checks', goal.id)).checks, [])
+})
+
+test('换段遇到 403 后重启继续、429 后自动重试，检索和文件同步更新且不重放工具', async t => {
+  const search = { query: 'shipping', path: 'source.txt', offset: 1 }
+  const f = await project(t, (res, { input }, n) => {
+    if (n === 1) return reply(res, { ...progress('working', '查找第二条运费规则'),
+      runCommand: build, readFiles: ['source.txt'], search, listChecks: true })
+    if (n === 2) return problem(res, 403, 'denied', '服务拒绝本次请求')
+    if (n === 3) {
+      writeFileSync(join(input.workspace.path, 'source.txt'), 'shipping first\nshipping C\n')
+      return problem(res, 429, 'rate_limit', '稍后重试')
+    }
+    assert.equal(n, 4)
+    reply(res, progress('done', '已核对最新规则', '交付最新结果'))
+  }, {
+    'source.txt': 'shipping first\nshipping A\n',
+    'build.mjs': "import { appendFileSync } from 'node:fs'\nappendFileSync('runs.txt', 'x')\n"
+  })
+  const goal = await f.submit('跨拒绝恢复检索', '--rounds', '1', '--retries', '1')
+  const blocked = await f.state(goal.id, 'blocked')
+  assert.deepEqual([blocked.session.number, blocked.session.requests, blocked.session.turns], [2, 1, 0])
+  assert.equal(blocked.errors.at(-1).status, 403)
+  await f.stop()
+  writeFileSync(join(goal.workspace, 'source.txt'), 'shipping first\nshipping B\n')
+  await f.run('start')
+  await f.run('resume', goal.id)
+  const review = await f.state(goal.id, 'review')
+  const inputs = f.requests.slice(1).map(call => call.input)
+  assert.deepEqual(inputs.map(input => input.code.contents[0].text), ['A', 'B', 'C'].map(tag => 'shipping first\nshipping ' + tag + '\n'))
+  assert.deepEqual(inputs.map(input => input.code.search.matches), ['A', 'B', 'C'].map(tag =>
+    [{ path: 'source.txt', line: 2, text: 'shipping ' + tag }]))
+  assert.deepEqual(inputs.map(input => input.code.lastCommandMatches), [true, false, false])
+  for (const input of inputs) {
+    assert.equal(input.session.id, blocked.session.id)
+    assert.equal(input.guard.round, 1)
+    assert.equal(input.lastCommand.id, blocked.lastCommand.id)
+    assert.deepEqual(input.code.checkHistory, inputs[0].code.checkHistory)
+  }
+  assert.deepEqual(review.checkpoints[0].search, blocked.checkpoints[0].search)
+  assert.deepEqual(review.checkpoints[1].input.code.search, inputs[2].code.search)
+  assert.deepEqual([review.session.requests, review.session.turns, review.checkpoints.length], [3, 1, 2])
+  assert.equal(readFileSync(join(goal.workspace, 'runs.txt'), 'utf8'), 'x')
+  assert.equal((await f.run('finish', goal.id)).state, 'completed')
+})
+
+test('恢复文件名检索时范围已失效，清除旧命中并按预算停下', async t => {
+  const f = await project(t, (res, _, n) => {
+    if (n === 1) return reply(res, { ...progress('working', '查找配置'),
+      search: { query: 'price', mode: 'files', path: 'generated' } })
+    if (n === 2) return problem(res, 403, 'denied', '等待服务恢复')
+    reply(res, progress('blocked', '旧命中不应发送'))
+  }, { '.gitignore': 'generated/\n' })
+  const goal = await f.submit('恢复文件名检索', '--retries', '0')
+  await f.state(goal.id, 'blocked')
+  const outside = join(f.home, 'outside')
+  mkdirSync(outside)
+  symlinkSync(outside, join(goal.workspace, 'generated'), 'junction')
+  await f.run('message', goal.id, '重新核对生成目录')
+  const blocked = await f.state(goal.id, 'blocked')
+  assert.equal(f.requests.length, 2)
+  assert.equal(blocked.session.turns, 1)
+  assert.equal(blocked.errors.at(-1).code, 'INVALID_PROGRESS')
+  assert.match(blocked.errors.at(-1).message, /链接/)
+  assert.equal(blocked.search, undefined)
+  assert.equal(blocked.pendingSearch, undefined)
+})
+
+test('相同进度下工具返回新输出，下一段可以据此继续交付', async t => {
+  const f = await project(t, (res, { input }, n) => {
+    if (n <= 3) return reply(res, { ...progress('working', '核对外部构建结果'), runCommand: build })
+    assert.equal(n, 4)
+    assert.equal(input.lastCommand.output, 'ready')
+    reply(res, progress('done', '已取得最新构建结果', '依赖就绪'))
+  }, {
+    '.gitignore': 'runs.txt\n',
+    'build.mjs': "import { appendFileSync, readFileSync } from 'node:fs'\nappendFileSync('runs.txt', 'x')\n" +
+      "console.log(readFileSync('runs.txt').length === 3 ? 'ready' : 'pending')\n"
+  })
+  const goal = await f.submit('检查构建队列', '--rounds', '1', '--retries', '0')
+  const review = await f.state(goal.id, 'review')
+  assert.deepEqual(review.errors, [])
+  assert.deepEqual(f.requests.slice(1).map(call => call.input.lastCommand.output), ['pending', 'pending', 'ready'])
+  assert.equal((await f.run('finish', goal.id)).state, 'completed')
+})
+
+test('相同进度反复运行验收并列目录，自己的新报告不能重置停滞预算', async t => {
+  const f = await project(t, (res, _, n) => {
+    if (n > 4) return reply(res, progress('blocked', '多余调用'))
+    reply(res, { ...progress('working', '核对同一验收'), runTest: true, listChecks: true })
+  })
+  const goal = await f.submit('识别自增的命令目录', '--rounds', '1', '--retries', '1')
+  const blocked = await f.state(goal.id, 'blocked')
+  assert.equal(f.requests.length, 4)
+  assert.deepEqual(blocked.errors.map(error => error.code), ['NO_PROGRESS', 'NO_PROGRESS'])
+  assert.deepEqual(blocked.checkpoints.map(step => step.input.code.checkHistory?.totalChecks), [undefined, 1, 2, 3])
+  assert.equal(blocked.lastRealTest.id, blocked.checkpoints.at(-1).check.id)
+  assert.equal((await f.run('checks', goal.id)).checks.length, 4)
 })
 
 test('单独的读取和目录检索请求正常接续，后续完成无需重复执行工具', async t => {

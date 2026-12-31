@@ -42,7 +42,7 @@ function authorizedCommand(goal, argv) {
   return command
 }
 
-async function modelTurn(id, signal) {
+async function modelTurn(id, signal, freshSearch) {
   const saved = store.get(id)
   const reviewing = saved.quality?.stage === 'reviewing'
   let connection, workspace, code, changes, view
@@ -56,16 +56,22 @@ async function modelTurn(id, signal) {
         checkCandidate(saved, view.hash)
         changes = await qualityEvidence(saved, view, signal)
       }
+      // Only the immediately preceding, uninterrupted turn can supply a fresh search.
+      // A stored result also carries the original query, scope, mode and page offset.
       let search = saved.search
-      if (saved.pendingSearch != null) {
+      const query = saved.pendingSearch ?? saved.search
+      if (query && query !== freshSearch) {
         signal.throwIfAborted()
-        if (saved.session.id !== store.get(id).session.id) return
+        const stillRequested = () => {
+          const current = store.get(id)
+          return saved.session.id === current.session.id && isDeepStrictEqual(query, current.pendingSearch ?? current.search)
+        }
+        if (!stillRequested()) return
         try {
-          search = await searchCode(saved.workspace, saved.pendingSearch, signal)
+          search = await searchCode(saved.workspace, query, signal)
         } catch (error) {
           signal.throwIfAborted()
-          if (saved.session.id === store.get(id).session.id &&
-              isDeepStrictEqual(saved.pendingSearch, store.get(id).pendingSearch)) store.change(id, goal => {
+          if (stillRequested()) store.change(id, goal => {
             delete goal.pendingSearch
             delete goal.search
             failTurn(goal, Object.assign(error, { code: 'INVALID_PROGRESS' }))
@@ -73,9 +79,8 @@ async function modelTurn(id, signal) {
           return
         }
         signal.throwIfAborted()
-        if (saved.session.id !== store.get(id).session.id ||
-            !isDeepStrictEqual(saved.pendingSearch, store.get(id).pendingSearch)) return
-        store.change(id, goal => {
+        if (!stillRequested()) return
+        if (saved.pendingSearch != null || !isDeepStrictEqual(saved.search, search)) store.change(id, goal => {
           goal.search = search
           delete goal.pendingSearch
         })
@@ -108,15 +113,14 @@ async function modelTurn(id, signal) {
   worker.request = controller
   let progress, actions, usage, tasks, native, command, verdict
   const responseUsage = (raw, count) => {
-    const estimate = active.inFlight.inputTokens + estimateTokens([{ content: raw }])
+    const input = native?.mode === 'resumed' ? turn.resumeTokens : active.inFlight.inputTokens
+    const estimate = input + estimateTokens([{ content: raw }])
     const overhead = count == null ? active.session.overhead || 0 : Math.max(0, count - estimate)
     return { tokens: count ?? estimate + overhead, estimated: count == null, overhead }
   }
   try {
     const request = connection.transport === 'magpie' ? magpieCompletion : chatCompletion
     const requestSignal = AbortSignal.any([signal, controller.signal])
-    const last = active.checkpoints.at(-1)
-    const previous = last?.sessionId === active.session.id ? last.native : null
     const onDispatch = thread => {
       requestSignal.throwIfAborted()
       store.change(id, goal => {
@@ -143,7 +147,7 @@ async function modelTurn(id, signal) {
           Object.assign(goal.session, receivedUsage)
         })
       }
-    }, { previous, onDispatch, coding: active.executor === 'code' })
+    }, { previous: turn.previous, onDispatch, coding: active.executor === 'code' })
     if (!current()) return
     usage = responseUsage(raw, measured)
     progress = readProgress(raw)
@@ -298,10 +302,12 @@ async function modelTurn(id, signal) {
   }
   run.readChanged = !isDeepStrictEqual(active.readFiles, run.reads) || !isDeepStrictEqual(active.search, run.search) ||
     !isDeepStrictEqual(active.readChecks || [], run.readChecks) || !isDeepStrictEqual(active.listChecks, run.listChecks)
-  complete({ ...run, check })
+  const completed = complete({ ...run, check })
+  if (completed.state === 'running') return run.search
 }
 
 async function drive(id, signal) {
+  let freshSearch
   while (!signal.aborted) {
     const goal = store.get(id)
     if (goal.state !== 'running' && goal.state !== 'retry') return
@@ -312,7 +318,7 @@ async function drive(id, signal) {
     } else if (goal.retryAt > Date.now()) {
       await sleep(Math.min(goal.retryAt - Date.now(), 2147483647), undefined, { signal })
     } else {
-      await modelTurn(id, signal)
+      freshSearch = await modelTurn(id, signal, freshSearch)
     }
   }
 }
