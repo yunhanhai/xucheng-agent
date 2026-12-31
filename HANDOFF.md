@@ -4,6 +4,8 @@
 
 ## 当前已完成
 
+- **0.3.15 补全已发送历史报告的结果绑定并完成真实编码。** 从`24c2ccc`接续，046轮完成人工复验中断恢复与历史报告结果校验，新增专项5／5、报告读取专项28／28、源码与正式包正常CLI副本后验通过。正式包三个控制场景完成36请求／回复／检查点、17段和19报告，完整回归233通过、3项等待超时，三项单独及联合复验通过。指定真实模型在D盘隔离网关下完成9派发／回复、7有效检查点、5段、6原生线程及36项独立断言，实际轮数上限、无效回复恢复、定向桌面回看与本机启动器通过。原GUI配置累计6次派发仍为502／EOF，实际条件与交付记录见下方0.3.15小节。
+
 - **0.3.14 后续验收覆盖归档恢复与长任务。** 从`edf9705`接续，源码与正式包各3个归档场景完成，包含恢复确认保存故障注入后的核对继续。每段3轮的长规划任务完成36请求／回复／检查点、12段和14报告，归档恢复后第二周期读取旧来源并完成，定向桌面回看通过。目标工作树本地提交恢复后的HEAD限制已实际核对，产品实现沿用0.3.14，实际结果见下方后续验收小节。
 
 - **0.3.14 完成前复验的来源交接。** 从`b098ff3`接续，正常CLI复现了历史finish目录与正文缺少来源，以及首个接手命令中断后接收段不能证明发起段。派发时同事务保存finishExecutions，目录、正文和桌面按原记录派生来源，兼容可证明的旧记录。专项16／16、源码与Windows各6个编码场景、双完整桌面、6目标持久回看和两次启动器验收通过。完整测试实际230通过、1条旧格式断言失败，该断言修正后单项通过，完整结果与交付记录见下方0.3.14小节。
@@ -111,6 +113,46 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.15 已发送历史报告的结果绑定（2026-12-31）
+
+从main的`24c2ccc83a844220f3415fbdf1095ae9a7e92c5f`接续，开始时工作树干净。先读项目约定、README、HANDOFF、报告结果绑定与人工复验的恢复流程。046轮使用D盘新隔离目录，保留旧目标、原项目、正式0.3.14包与发布摘要。
+
+- 正式0.3.14包的规划场景完成16请求／回复／检查点、8段和5份实际报告。人工finish保持运行后stop／start恢复cancelled，blocked状态保存note与rounds=3，原来源会话、cycle1和afterStep8保持。`resume --checked`核对后进入cycle2 planning，新段0轮／0请求，新等待任务revision1生效，局部修改目标值为43，实际Node验收与最终finish通过。6条旧取消报告正文／目录来源准确，原项目5文件与旧证据6份SHA保持，13个自有PID退出。[规划验收](artifacts/audit-046-plan.json) · [日志](artifacts/audit-046-plan.log) · [补证](artifacts/audit-046-plan-proof.json)
+
+- 正式0.3.14包的直接编码关闭／开启复核各完成7／13请求与检查点、3／6段、7份实际报告，合计20请求／回复／检查点、9段和14报告。人工finish中断后两次后台重启，blocked状态补充要求并从每段3轮改为2轮。普通resume提示先核对，`resume --checked`继续同一目标，新增quantityTotal(2)=84并重新验收完成。12条旧cancelled正文／目录来源保持，全部自有进程退出。[直接编码验收](artifacts/audit-046-finish-before-verified.json) · [日志](artifacts/audit-046-finish-before-verified.log)
+
+- 旧044首接手自动验收中断目标的成功finish仅在第4检查点目录和第5检查点正文保存true／0，当前lastRealTest已替换，其余已提交与核对记录均缺该ID。新副本只将报告改为false／9后，正常CLI check、codeContext正文与目录仍接受，来源正确但结果绑定缺失。新增模型请求0，旧存档与6报告及旧045记录等10份引用SHA保持。[缺口复现](artifacts/audit-046-review-outcome-before.json) · [日志](artifacts/audit-046-review-outcome-before.log)
+
+- `src/check-history.mjs`在既有在途、工具、最近结果、已发送最近结果、已核对与已提交记录之后，逐检查点检索`input.code.checks`和`input.code.checkHistory.checks`。仅使用匹配ID、passed为布尔值且没有读取error的结果，继续由原解析器核对passed、exitCode、reason、purpose、argv及可用workerPid。原来源派生及恢复事务沿用既有逻辑。README补充历史正文／目录的结果校验范围，产品与锁文件升级为0.3.15。
+
+- 新增5项专项在修复前实际1通过、4失败，修复后5／5通过、0跳过。覆盖仅正文／仅目录保存成功与失败结果，前置读取错误或缺passed后仍绑定有效条目，改写通过状态、退出码和cancelled原因在readCheck、正常CLI、listChecks与模型正文／目录均拒收。7种既有优先级分支通过，恢复原报告后正常读取，目标与存档字节保持。[修复前回归](artifacts/audit-046-regression-before.log) · [修复后回归](artifacts/audit-046-regression-after.log)
+
+- 新源码独立副本后验通过。原字节的CLI、正文与目录成功读取，false／9改写三处均拒收“不匹配”，恢复复制报告原字节后三处再读取true／0。来源会话及afterStep1保持，goal、session、checkpoints、finishExecutions深度一致，10份原引用SHA保持，自有后台退出，新增模型请求0。首次源码后验在版本字段尚为0.3.14时运行，使用本轮新读取器，其SHA与正式0.3.15一致。[源码后验](artifacts/audit-046-review-outcome-after.json) · [日志](artifacts/audit-046-review-outcome-after.log)
+
+- 正式0.3.15包的两条直接编码场景完成20请求／回复／检查点、9段和14报告，12条旧取消报告正文／目录来源及结果保持。新要求quantityTotal(2)=84、两轮交接、两次后台重启及最终finish通过。3032个不同文件的370,730,424字节后验通过，3013份保护文件继承原2865份校验值。33个历史PID按创建时点核对，自有活动进程0。[新版直接编码](artifacts/audit-046-finish-after-win.json) · [日志](artifacts/audit-046-finish-after-win.log)
+
+- 正式0.3.15包的新规划目标完成16请求／回复／检查点、8段和5报告。人工取消报告保持原会话、cycle1与afterStep8，blocked下note与guards=3持久保存，checked进入新cycle2 planning，新等待任务revision1和实际Node43验收通过，最终completed。6条旧正文／目录来源、7核心模块、原目标与5报告SHA、原项目5文件及18份保护证据通过，13个自有PID再次确认退出。[新版规划](artifacts/audit-046-plan-after-win.json) · [日志](artifacts/audit-046-plan-after-win.log) · [补证](artifacts/audit-046-plan-after-win-proof.json)
+
+- 正式0.3.15包用包内Node独立运行旧报告副本后验，CLI、正文与目录的false／9改写均拒收，恢复原字节后重新读取成功。原来源、目标、模型计量、10份旧引用SHA保持，自有后台退出。Windows与源码ZIP的首次完整校验通过，分别2103／79项、52／79份工作区文件，便携目录2057文件与Windows ZIP逐字节一致。[新版旧报告后验](artifacts/audit-046-review-outcome-after-win.json) · [日志](artifacts/audit-046-review-outcome-after-win.log) · [首次包校验](artifacts/audit-046-release-before.json)
+
+- 读取器专项完整28／28通过、0跳过。整套npm首跑实际236项、233通过、3失败、0跳过，退出码1。三项均触发`test/support.mjs`现有30秒等待，分别等待主会话汇总的blocked状态、工具恢复后的第5轮输入，以及反例退回后的blocked状态。三项单独复验各1／1通过，随后用同一命令联合复验3／3通过、0跳过。原始完整失败记录与全部复验日志保留。[读取器完整回归](artifacts/audit-046-check-history.log) · [整套回归](artifacts/audit-046-tests.log) · [联合复验](artifacts/audit-046-timeout-rechecks.log)
+
+- 新增正式0.3.15的指定真实模型任务，使用当前Magpie0.1.7900 GUI网关、官方Codex0.180.0与D盘新隔离工程。目标`ba1bd1d7-9e81-4962-a9b5-3bd54d166814`首次3次原生派发均收到502 BadGateway和`api.xingchiapi.com/v1/responses`连接EOF。核对0回复及0文件操作后，以正常CLI对同一目标note／resume，再追加3次派发，累计6派发、0回复、0检查点、0工具报告，状态blocked。两次运行的自有后台、Codex和临时授权均清理，原GUI存活确认。初次JSON、日志、源码及goals原字节独立保留。[首次真实任务](artifacts/as-sent-real-046.json) · [同目标重试](artifacts/as-sent-real-046-retry-1.json)
+
+- 使用D盘单供应商／单模型私有Magpie配置，沿用同一上游key，设置`codex=as-sent`、`errors=pass`、`proxy=direct`。官方Codex客户端在同一枚完整ID权限的临时key下，对完整ID与metadata wire ID各完成1次派发与非空回复，私有网关两条记录均为200，实际上游模型、供应商和主机匹配指定值。原GUI的6条502记录按原生线程ID核对，上游模型也匹配。原始Node诊断因client限制得到403，wire权限pattern发行被CLI拒绝，原记录保留，后续使用受允许的官方客户端和完整ID权限完成诊断。[官方客户端诊断](artifacts/real-046-private-native.json)
+
+- 正式0.3.15包以正常CLI在私有配置中新建真实代码目标`3d78e054-9978-4486-a796-e370168d8a57`，完成9次原生派发／回复、7有效检查点、5个Agent段、6个原生线程和5报告。4轮编码按每段2轮分为2段，独立复核按同一上限继续，实际第2、4、5段由轮数上限触发。两条复核缺字段的无效回复继续计轮，自动重试后通过，未形成检查点的段按实际新建原生线程记录。实际build1次、Node模型验收3次、finish1次，36项独立计费断言全部通过。工作树仅`pricing.mjs`变化，共享单价由1250分改为1500分，验收器、构建器、数据和原项目SHA保持，目录／正文读取、参数发现与独立复核通过。9条成功网关记录均为指定模型及200／200，自有后台、Codex、私有Magpie和临时授权清理通过。[真实编码](artifacts/as-sent-real-046-private.json) · [日志](artifacts/as-sent-real-046-private.log) · [真实系列汇总](artifacts/real-046-series-final.json)
+
+- 正式0.3.15桌面定向回看通过，目标保持9派发／回复、7检查点、5段和6原生线程。有效回复按段显示为`[2,2,2,0,1]`，第4段两条无效复核答复通过错误执行记录展示，实际已计第1／2轮。5份报告的内联预览、详情和正常CLI逐字匹配，首次失败验收、成功build与最终finish均可读取。1490×1090宽窗和390×920 CSS视口无水平溢出，窄视口输出可滚到结尾，焦点轮廓可见。关窗后后台存活，重开同一目标与段目录保持。自有9个进程身份全部退出，原GUI、目标、工作树、报告及保护文件字节保持，新增模型请求0。首次私有助手因错误事件选择器的嵌套引号导致CDP表达式无法解析，原助手、JSON和日志保留，新副本复用已有选择器编码后通过。执行报告生成时的视觉字段保持原值，独立视觉报告保存逐张目视核对结果。[桌面补验](artifacts/audit-046-real-view-recheck1.json) · [视觉核对](artifacts/audit-046-real-view-visual.json) · [首次助手记录](artifacts/audit-046-real-view.json)
+
+- 本机启动器的Start、Status、Checks、Stop四步通过，使用独立客户端目录复制已完成真实案例的记录与5份报告。后台、completed状态、独立复核、7检查点和第5段由正常CLI核对，停止时按PID、可执行路径与创建时点确认3个自有进程退出。四步新增模型请求0，私有用量、原GUI配置与成功目标原件保持。该入口依赖本机保留的私有Magpie配置，用于已完成案例的本地回看。[启动说明](artifacts/Start-Real-Coding-0.3.15.md) · [启动](artifacts/real-046-launcher-start.json) · [状态](artifacts/real-046-launcher-status.json) · [报告](artifacts/real-046-launcher-checks.json) · [停止](artifacts/real-046-launcher-stop.json)
+
+- Windows与源码ZIP按最终交接文档同步并校验，版本、许可、运行时、源码与排除项由`artifacts/verify-0.3.15.ps1`核对。旧0.3.14包、旧发布摘要及原目标原件保留，最新发布摘要更新为0.3.15。GitHub与Gitee的公开访问、默认main及相同提交由匿名接口核验，交付报告同时核对干净Git状态和两端提交。[最终包校验](artifacts/audit-046-release-final.json) · [公开仓库核验](artifacts/audit-046-publication.json) · [最终交付汇总](artifacts/audit-046-final.json)
+
+编码与规划的控制验证使用本机固定模型回复，Git、文件、Node、独立后台、CLI与Windows包内运行时实际执行，人工复验中断由真实stop／start触发。真实编码使用上述隔离网关条件，原GUI配置502／EOF的具体设置原因仍待定位。上游HTTP及计费尝试总数未直接观测，报告保存null。完整桌面套件沿用0.3.14已有记录，本轮0.3.15完成上述定向回看。390px为CDP CSS视口模拟，原生窗口最小宽度760px，未做正式WCAG全项、屏幕阅读器或系统文字缩放验收。单个小型真实案例的36项断言已通过，总体模型质量与长任务成本仍待更多任务核对。
+
+首次规划助手将正确省略的task字段误期望为null，首次直接编码助手误读CLI checks对象结构与来源入口。私有审查助手误用了保护清单数量，私有汇总助手误读taskRevision对象与PID退出摘要。首次JSON、日志与助手原版保留，修正后新隔离案例与案例汇总通过。只读Magpie预检新增模型请求0，确认安装版本、运行服务和指定供应商／模型元数据，保留当时引用的0.3.10真实404记录。随后本轮新增真实任务及同目标重试结果记录于上方小节。[首次规划记录](artifacts/audit-046-plan-initial.json) · [首次直接编码记录](artifacts/audit-046-finish-before.json) · [首次审查记录](artifacts/audit-046-review-release-initial.log) · [案例汇总](artifacts/audit-046-cases-summary.json) · [线路预检](artifacts/provider-046-precheck.json)
 
 ### 0.3.14 后续验收覆盖归档恢复与长任务（2026-12-31）
 
@@ -1176,6 +1218,8 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 项目环境脚本将临时目录、npm 缓存和默认数据目录分别指向 `scratch\tmp`、`scratch\npm-cache` 和 `data\`。M1 的进程与磁盘测试使用两步演示执行器，M2 的模拟服务覆盖跨会话与限流，M3 已运行真实代码验收命令。线上模型质量、机器并发能力和与 Hermes 的同条件对比仍待后续验证。
 
 ## 下一步可直接执行
+
+0.3.15接手时先核对Git状态、产品版本和两个公开main，并加载项目环境。`node scratch/write-046-release.mjs --cases-only`只读核对六个已完成控制目标、旧报告副本和真实编码原件，`& ./artifacts/verify-0.3.15.ps1`核对两份正式ZIP与SHA。`artifacts/Start-Real-Coding-0.3.15.ps1`的Start／Status／Checks／Stop用于本机完成案例回看，正常编程从正式桌面或`agent.cmd`进入。指定真实模型在D盘私有Magpie的direct、codexAsSent=true、passErrors=true和MAGPIE_NO_ACCOUNTS=1条件下已成功，原GUI的6次502／EOF原因仍待定位。后续先核对两套配置的实际差异，再用正常入口对新的中型编码任务验证需求追问、持续换段、独立复核及成本，保留本轮原目标与报告。重新执行桌面私有助手时使用新结果后缀，保留已有首次和补验记录。
 
 0.3.14后续归档验收接手时核对当前Git状态和两个公开main，先加载项目环境。`scratch/audit-045-archive.mjs`默认使用正式0.3.14包，`--app`及`--runtime`可选择源码，`--suffix source`保留独立结果。`scratch/audit-045-long.mjs`重做每段3轮的长规划、实际工具失败修复、归档恢复及第二周期来源读取。保留旧包、报告、原目标和归档副本。工作树HEAD与goal.base一致的目标可继续编码，本地提交的归档／恢复保留成果，继续编码沿用现有HEAD守护。后续可根据新的真实任务核对目标变更和归档中的中断现场，真实线路有新可用性证据后接续原真实目标。
 

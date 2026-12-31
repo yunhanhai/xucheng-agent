@@ -70,9 +70,16 @@ function expectedCheck(goal, id) {
   if (goal.lastRealTest?.id === id) return goal.lastRealTest
   const prior = goal.checkpoints?.find(step => step.input?.lastRealTest?.id === id)
   if (prior) return prior.input.lastRealTest
-  return goal.errors?.find(error => error.action === 'reconciled' && error.attemptId === id && error.check?.id === id)?.check ||
+  const recorded = goal.errors?.find(error => error.action === 'reconciled' && error.attemptId === id && error.check?.id === id)?.check ||
     goal.errors?.find(error => error.attemptId === id && error.purpose === 'tool') ||
     check && { ...check, purpose: check.purpose || 'model' }
+  if (recorded) return recorded
+  // Bind outcomes preserved in report bodies and directory pages received by the model.
+  for (const step of goal.checkpoints || []) {
+    const reports = [...(step.input?.code?.checks || []), ...(step.input?.code?.checkHistory?.checks || [])]
+    const received = reports.find(report => report.id === id && typeof report.passed === 'boolean' && !Object.hasOwn(report, 'error'))
+    if (received) return received
+  }
 }
 
 export async function readCheck(goal, id, expected = expectedCheck(goal, id)) {

@@ -454,6 +454,131 @@ test('早期验收报告拒收伪改结果，模型读取剔除磁盘伪造的�
   }
 })
 
+for (const body of [true, false]) {
+  for (const passed of [true, false]) {
+    const material = body ? '正文' : '目录'
+    test('历史报告仅由' + material + '保存' + (passed ? '通过' : '失败') + '结果，跳过无效条目后绑定原结果', async t => {
+      const { f, goal, ids, reports, path } = await directoryFixture(t, 2)
+      const id = ids.find(id => id !== goal.lastRealTest.id)
+      const original = { ...reports.get(id), purpose: 'finish', passed, exitCode: passed ? 0 : 7, reason: null,
+        output: 'stored finish ' + (passed ? 'passed' : 'failed') }
+      const originalBytes = Buffer.from(JSON.stringify(original))
+      writeFileSync(path(id), originalBytes)
+      const invalid = [{ id, purpose: 'finish', passed: false, exitCode: 8, reason: null, error: '前次读取失败' },
+        { id, purpose: 'finish', exitCode: 8, reason: null }]
+      const saved = body ? original : checkSummary(original)
+      const code = checks => body ? { checks } : { checkHistory: { totalChecks: 1, checks } }
+      const store = new GoalStore(f.home)
+      store.change(goal.id, current => {
+        current.checkpoints.push({ number: 2, kind: 'model', sessionId: current.session.id,
+          input: { notes: [], code: code(invalid) }, result: progress('working', '保存前次读取错误') })
+        current.checkpoints.push({ number: 3, kind: 'model', sessionId: current.session.id,
+          input: { notes: [], code: code([...invalid, saved]) }, result: progress('working', '保存有效历史结果') })
+      })
+      const current = store.get(goal.id)
+      const before = structuredClone(current)
+      const archiveBytes = readFileSync(f.file)
+      assert.notEqual(current.lastRealTest.id, id)
+      assert.ok(current.checkpoints.every(step => step.check?.id !== id && step.input?.lastRealTest?.id !== id))
+      assert.ok(current.errors.every(error => error.attemptId !== id))
+      await f.run('start')
+      try {
+        assert.deepEqual(await readCheck(current, id), original)
+        assert.deepEqual(await f.run('check', goal.id, id), original)
+        const mutations = [
+          { passed: !passed, exitCode: passed ? 7 : 0, reason: null },
+          { passed: false, exitCode: original.exitCode, reason: 'cancelled' }
+        ]
+        for (const mutation of mutations) {
+          writeFileSync(path(id), JSON.stringify({ ...original, ...mutation }))
+          await assert.rejects(readCheck(current, id), /不匹配/)
+          await assert.rejects(f.run('check', goal.id, id), { code: 1, stderr: /不匹配/ })
+          const listing = await listChecks(current)
+          assert.match(listing.checks.find(check => check.id === id).error, /不匹配/)
+          const context = await codeContext({ ...current, readChecks: [id], listChecks: {} })
+          assert.match(context.checks.find(check => check.id === id).error, /不匹配/)
+          assert.match(context.checkHistory.checks.find(check => check.id === id).error, /不匹配/)
+          assert.deepEqual(current, before)
+          assert.deepEqual(readFileSync(f.file), archiveBytes)
+        }
+      } finally {
+        writeFileSync(path(id), originalBytes)
+      }
+      assert.deepEqual(await readCheck(current, id), original)
+      assert.deepEqual(await f.run('check', goal.id, id), original)
+      const restored = await codeContext({ ...current, readChecks: [id], listChecks: {} })
+      assert.equal(restored.checks[0].passed, passed)
+      assert.equal(restored.checkHistory.checks.find(check => check.id === id).passed, passed)
+      assert.deepEqual(readFileSync(path(id)), originalBytes)
+      assert.deepEqual(readFileSync(f.file), archiveBytes)
+    })
+  }
+}
+
+test('历史报告正文与目录回退保持在途、工具、最近、核对和已提交结果的优先级', async t => {
+  const { f, goal, ids, reports, path } = await directoryFixture(t, 2)
+  const id = ids.find(id => id !== goal.lastRealTest.id)
+  const source = { ...reports.get(id), passed: true, exitCode: 0, reason: null, purpose: 'model' }
+  const originalBytes = readFileSync(path(id))
+  const scenarios = [
+    { name: '在途命令', setup(current, report, alternate) {
+      current.inFlight = { id, phase: 'check', sessionId: current.session.id, workerPid: report.workerPid }
+      return { workerPid: report.workerPid + 1 }
+    } },
+    { name: '已提交工具', tool: true, setup(current, report, alternate) {
+      current.lastRealTest = { ...alternate, purpose: 'finish' }
+      current.checkpoints[1].check = checkRecord(report)
+    } },
+    { name: '最近验收', finish: true, setup(current, report, alternate) {
+      current.lastRealTest = report
+      current.checkpoints[1].input.lastRealTest = alternate
+      current.errors.push({ action: 'reconciled', attemptId: id, check: alternate })
+      current.checkpoints[1].check = checkRecord(alternate)
+    } },
+    { name: '已发送最近验收', finish: true, setup(current, report, alternate) {
+      current.checkpoints[1].input.lastRealTest = report
+      current.errors.push({ action: 'reconciled', attemptId: id, check: alternate })
+      current.checkpoints[1].check = checkRecord(alternate)
+    } },
+    { name: '已核对结果', finish: true, setup(current, report, alternate) {
+      current.errors.push({ action: 'reconciled', attemptId: id, check: checkRecord(report) })
+      current.checkpoints[1].check = checkRecord(alternate)
+    } },
+    { name: '工具中断记录', tool: true, setup(current, report, alternate) {
+      current.errors.push({ attemptId: id, ...checkRecord(report) })
+    } },
+    { name: '已提交验收', setup(current, report, alternate) {
+      current.checkpoints[1].check = { id, passed: report.passed, exitCode: report.exitCode, reason: report.reason }
+    } }
+  ]
+  try {
+    for (const scenario of scenarios) {
+      const original = { ...source, purpose: scenario.tool ? 'tool' : scenario.finish ? 'finish' : 'model',
+        ...(scenario.tool && { argv: ['node', 'old-tool.mjs'] }) }
+      const alternate = { ...original, passed: false, exitCode: 7, reason: null }
+      const current = structuredClone(goal)
+      current.checkpoints.push({ number: 2, kind: 'model', sessionId: 'history-reader',
+        input: { notes: [], code: { checks: [alternate], checkHistory: { totalChecks: 1, checks: [checkSummary(alternate)] } } },
+        result: progress('working', '保存较低优先级历史读取结果') })
+      const mutation = scenario.setup(current, original, alternate) || { passed: false, exitCode: 7, reason: null }
+      const before = structuredClone(current)
+      writeFileSync(path(id), JSON.stringify(original))
+      assert.deepEqual(await readCheck(current, id), original, scenario.name)
+      const listing = await listChecks(current)
+      assert.equal(listing.checks.find(check => check.id === id).passed, true, scenario.name)
+      const context = await codeContext({ ...current, readChecks: [id], listChecks: {} })
+      assert.equal(context.checks.find(check => check.id === id).passed, true, scenario.name)
+      assert.equal(context.checkHistory.checks.find(check => check.id === id).passed, true, scenario.name)
+      writeFileSync(path(id), JSON.stringify({ ...original, ...mutation }))
+      await assert.rejects(readCheck(current, id), /不匹配/, scenario.name)
+      assert.deepEqual(current, before, scenario.name)
+    }
+  } finally {
+    writeFileSync(path(id), originalBytes)
+  }
+  assert.deepEqual(readFileSync(path(id)), originalBytes)
+})
+
 for (const condition of ['valid', 'missing', 'damaged']) {
   const label = { valid: '有效完成报告允许核对继续', missing: '缺失报告保留进程检查', damaged: '损坏报告保留进程检查' }[condition]
   test('完成前复验的存活 PID 复用，' + label, async t => {
