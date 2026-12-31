@@ -157,9 +157,14 @@ function outline(g, parts, scope) {
   const done = tasks.filter(item => item.state === 'done').length
   const current = tasks.map(item => taskItem(g, item, scope, groups.get(item.id) || [])).join('')
   const previous = [...groups].filter(([key]) => key !== 'main' && !tasks.some(task => task.id === key))
-    .map(([, sections]) => {
-      const task = sections.at(-1).task
-      return task ? taskItem(g, task, scope, sections, true) : ''
+    .map(([id, sections]) => {
+      const section = sections.findLast(part => part.task?.id === id)
+      if (!section) return ''
+      const { task, session } = section
+      const past = g.plan.pastExecutions?.[id]
+      const matches = past && past.revision === (task.revision ?? 0) &&
+        (past.cycle == null || session?.cycle == null || past.cycle === session.cycle)
+      return taskItem(g, matches ? { ...task, execution: past.execution } : task, scope, sections, true)
     }).join('')
   const empty = g.state === 'blocked' ? '主会话需要你补充信息后才能继续。' : '主会话分析完成后，在这里查看和修改分工。'
   return `<button type="button" class="all-records" data-action="scope" data-scope="all" aria-pressed="${scope === 'all'}">${icon('layers')}全部记录<span>${parts.length} 段</span></button>

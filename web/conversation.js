@@ -341,10 +341,12 @@ export function conversationParts(g) {
       part.task = event.step.input?.plan?.task
       part.usage = event.step.usage
       part.summary = event.step.result.summary
-    } else if (event.error && !part.summary) {
-      part.session = event.error.session
-      part.task = event.error.task
-      part.summary = event.error.action === 'rotate' ? '服务要求切换会话' : event.error.message
+    } else if (event.error) {
+      // A rejected request costs no turn. A revised task can reuse the same session.
+      part.session ||= event.error.session
+      const task = event.error.task
+      if (task && (!part.task || task.revision > (part.task.revision ?? 0))) part.task = task
+      part.summary ||= event.error.action === 'rotate' ? '服务要求切换会话' : event.error.message
     }
   }
   const current = partFor(g.session?.id || '')

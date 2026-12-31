@@ -2088,6 +2088,18 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     assert.equal(f.onDisk(id).checkpoints.length, 10)
     assert.doesNotMatch(JSON.stringify(f.onDisk(id).checkpoints), /STALE_EVIDENCE_PLAN/)
     assert.equal(readFileSync(join(project, path), 'utf8'), source)
+    await compose('按原任务的报告核对交付，再规划下一次修改。'); await enter()
+    const replan = await until('追问后重新规划', () => evidenceRequests[12])
+    const prior = replan.input.plan.previous.find(task => task.id === taskId)
+    assert.deepEqual(prior.execution.checks.map(check => check.id), firstTaskChecks)
+    reply(replan.res, progress('blocked', '待确认下一次修改'))
+    await until('重新规划后首任务归入历史记录', () => evaluate(
+      `document.querySelector(${JSON.stringify(details)})?.closest('.task-row').dataset.state==='past' && !!document.querySelector('.badge.blocked')`))
+    assert.deepEqual(await evaluate(`[...document.querySelector(${JSON.stringify(details)}).querySelectorAll('.task-checks [data-check]')].map(button=>button.dataset.check)`), firstTaskChecks)
+    await evaluate(`document.querySelector(${JSON.stringify(details)}).querySelector('[data-check="${cancelled.id}"]').click();true`)
+    await until('从历史任务打开核对过的中断报告', () => evaluate(
+      `document.querySelector('[data-check-detail]')?.dataset.checkDetail==='${cancelled.id}' && document.getElementById('check-output').textContent.includes('首任务工具等待暂停')`))
+    await click('tab', '[data-tab="overview"]')
     t.diagnostic('已授权工具暂停、后台重启、核对报告后继续成功，恢复报告留在原任务与来源会话，目录和读取显示任务修订，原要求、跨2轮读取、目录错误恢复、刷新、窄屏与重开通过')
   }
 

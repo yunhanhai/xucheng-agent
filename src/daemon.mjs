@@ -6,7 +6,7 @@ import { CommandError, GoalStore } from './goals.mjs'
 import { home, pipeName } from './ipc.mjs'
 import { beginTurn, completeTurn, failTurn, taskForTurn } from './model-run.mjs'
 import { estimateTokens } from './context.mjs'
-import { checkExecution, readPlan, taskExecution } from './plan.mjs'
+import { checkExecution, pastTaskExecutions, readPlan, taskExecution } from './plan.mjs'
 import { readProgress } from './model-policy.mjs'
 import { inspectWorkspace } from './workspace-evidence.mjs'
 import { ensureWorktree, snapshot } from './code-workspace.mjs'
@@ -358,6 +358,8 @@ function withLiveCheck(goal) {
 
 // The desktop can open any report by ID. Avoid copying replay prompts, file contents and logs on every poll.
 function desktopGoal(goal) {
+  const hasMoreRecords = ({ execution }) => execution &&
+    (execution.editedFiles.length < execution.totalFiles || execution.checks.length < execution.totalChecks)
   const report = check => {
     if (!check) return check
     const { id, purpose, finishedAt, reason, passed, exitCode, argv } = check
@@ -395,8 +397,8 @@ function desktopGoal(goal) {
       partial: Boolean(code?.files?.length < code?.totalFiles || code?.search?.truncated ||
         code?.checks?.some(check => check.outputTruncated) || code?.checkHistory?.truncated ||
         step.input.quality?.changes?.truncated || step.input.quality?.changes?.referencesTruncated ||
-        plan?.tasks?.some(task => task.summary != null || task.evidenceTruncated ||
-          task.execution?.editedFiles.length < task.execution?.totalFiles || task.execution?.checks.length < task.execution?.totalChecks))
+        plan?.tasks?.some(task => task.summary != null || task.evidenceTruncated || hasMoreRecords(task)) ||
+        plan?.previous?.some(task => task.summaryTruncated || hasMoreRecords(task)))
     }
     if (step.input.quality) {
       const { stage, changes, failedTest } = step.input.quality
@@ -414,7 +416,11 @@ function desktopGoal(goal) {
   })
   const { search, finishExecutions, ...view } = goal
   if (goal.quality) view.quality = { stage: goal.quality.stage }
-  if (goal.plan) view.plan = { ...goal.plan, tasks: goal.plan.tasks.map(task => ({ ...task, execution: taskExecution(goal, task) })) }
+  if (goal.plan) {
+    const { previous, tasks, ...plan } = goal.plan
+    view.plan = { ...plan, tasks: tasks.map(task => ({ ...task, execution: taskExecution(goal, task) })),
+      pastExecutions: pastTaskExecutions(goal) }
+  }
   return { ...view, checkpoints, lastRealTest: report(goal.lastRealTest), lastCommand: report(goal.lastCommand) }
 }
 

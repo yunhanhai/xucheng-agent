@@ -16,14 +16,29 @@ export function fitContext(messages, limit, taskSummaries = []) {
   if (tokens <= limit) return { messages: fresh, tokens }
 
   const input = JSON.parse(current.content)
+  const measure = () => {
+    current.content = JSON.stringify(input)
+    return estimateTokens(fresh)
+  }
+  // Shorten old summaries together before dropping current progress. Keep tiny
+  // summaries whose replacement marker would take more space than the text.
+  if (input.plan?.stage === 'planning' && input.plan.previous) {
+    const summaries = input.plan.previous.filter(task => task.summary &&
+      Buffer.byteLength(JSON.stringify(task.summary)) > '"","summaryTruncated":true'.length)
+    while (tokens > limit && summaries.some(task => task.summary.length)) {
+      for (const task of summaries) {
+        const chars = Array.from(task.summary.toWellFormed())
+        task.summary = chars.slice(0, Math.floor(chars.length / 2)).join('')
+        task.summaryTruncated = true
+      }
+      tokens = measure()
+    }
+    if (tokens <= limit) return { messages: fresh, tokens }
+  }
   if (input.lastProgress?.summary && input.recentProgress?.length) input.recentProgress = []
   if (input.recentErrors?.length) {
     input.recentErrors = input.recentErrors.filter((error, index, errors) =>
       error.action === 'interrupted' || error.action === 'reconciled' || index === errors.length - 1)
-  }
-  const measure = () => {
-    current.content = JSON.stringify(input)
-    return estimateTokens(fresh)
   }
   tokens = measure()
   for (const task of input.plan?.tasks || []) {

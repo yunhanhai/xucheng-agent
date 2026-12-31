@@ -446,6 +446,51 @@ test('子任务交接小预算先精简作者成果，保留完整任务约定�
   assert.deepEqual(messages, original)
 })
 
+test('重新规划时均衡精简新旧任务摘要，保持任务约定、执行记录和当前材料完整', () => {
+  const summary = '🧪'.repeat(1001)
+  const previous = [
+    { title: '旧计费任务', description: '金额使用分', revision: 0, state: 'done', summary },
+    { id: 'quote', cycle: 1, title: '核对报价', description: '保留单参数报价', revision: 2,
+      state: 'done', completedStep: 6, summary,
+      execution: { editedFiles: ['quote.mjs'], totalFiles: 1, totalChecks: 1,
+        checks: [{ id: 'build', step: 5, purpose: 'tool', passed: false, exitCode: 1 }] } },
+    { title: '已查调用方', state: 'done', description: '检查调用点', revision: 0, summary: '通过' },
+    { title: '未完成项', state: 'pending', description: '检查空订单', revision: 1 }
+  ]
+  const input = { title: '修正运费', criteria: '通过验收', notes: [{ text: '增加包邮条件' }],
+    plan: { stage: 'planning', cycle: 2, previous },
+    lastProgress: { summary: '已确认旧报价', next: '核对新要求' }, recentProgress: [{ summary: '当前进展' }],
+    code: { files: ['quote.mjs'], contents: [{ path: 'quote.mjs', text: 'export const fee = 600' }],
+      checks: [{ id: 'build', output: 'build failed', passed: false, exitCode: 1 }] } }
+  const messages = [system, handoff(input)]
+  const original = structuredClone(messages)
+  assert.deepEqual(fitContext(messages, estimateTokens(messages)).messages, original)
+  const packed = fitContext(messages, 1024)
+  const sent = JSON.parse(packed.messages.at(-1).content)
+  assert.ok(packed.tokens <= 1024)
+  assert.equal(packed.tokens, estimateTokens(packed.messages))
+  const retained = sent.plan.previous[0].summary
+  assert.ok(retained && retained.length < summary.length && retained.isWellFormed() && summary.startsWith(retained))
+  const expected = structuredClone(input)
+  for (const task of expected.plan.previous.slice(0, 2)) Object.assign(task, { summary: retained, summaryTruncated: true })
+  assert.deepEqual(sent, expected)
+  assert.deepEqual(messages, original)
+})
+
+test('重新规划时旧任务完整要求放不下则停止，调高预算后恢复原摘要', () => {
+  const previous = ['报价', '结算'].map(title => ({ title, state: 'done', revision: 1,
+    description: '保留完整接口和验收要求。'.repeat(100), summary: '已验收'.repeat(1000) }))
+  const messages = [system, handoff({ plan: { stage: 'planning', cycle: 2, previous } })]
+  const original = structuredClone(messages)
+  assert.throws(() => fitContext(messages, 1024), error => {
+    assert.equal(error.code, 'CONTEXT_BUDGET')
+    assert.equal(disposition(error), 'stop')
+    return true
+  })
+  assert.deepEqual(fitContext(messages, 16000).messages, original)
+  assert.deepEqual(messages, original)
+})
+
 test('完整子任务要求超过预算时明确停止，保留原输入供调高预算后继续', () => {
   const description = '保留报价与结算接口，只修改运费计算，空订单和重排均须按约定验收。'.repeat(60)
   const input = { title: '修正运费', notes: [{ text: '金额使用分' }], plan: { stage: 'summarizing', tasks: [

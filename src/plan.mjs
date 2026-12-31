@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 const planning = '你是主会话，职责是分析和安排工作。按用户目标核对约束、现状、依赖和验收方式。' +
+  '重新规划时，plan.previous 是上次分工，state 表示当时状态。按最新 notes 重新判断哪些要求仍适用，summaryTruncated 表示旧摘要有省略。' +
   '分析未完成时用 working 保存累计结论和下一步，换段后仍由你继续，直到能给出完整安排。仅提供公开进度与结论。' +
   '分析完成后返回 done，answer 简短说明安排，同时返回顶层 tasks 数组，按依赖顺序给出 1 至 32 项。' +
   '每项为 {"title":"简短标题","description":"独立、具体的任务范围、交付物及验收要求"}。只安排当前仍需完成的工作。' +
@@ -17,7 +18,8 @@ const summarizing = '你是负责最终交付的主会话。所有子任务均�
   '以 done 和 answer 给出完整交付结果。仅陈述已有的检查证据。'
 
 const codeInstructions = {
-  planning: '主会话只能读取和检索。子任务可使用 code.toolCommands 中的命令准备依赖、编译，也可提前运行 testCmd。把这些步骤编入对应的实现任务。整体验收由后台在汇总完成后统一执行。',
+  planning: '主会话只能读取和检索。上次分工中的 execution 记录该修订实际编辑过的文件和命令结果。用 checks 中的 id 读取原报告，结合当前文件核对，避免重复执行。' +
+    '子任务可使用 code.toolCommands 中的命令准备依赖、编译，也可提前运行 testCmd。把这些步骤编入对应的实现任务。整体验收由后台在汇总完成后统一执行。',
   executing: '整体验收在主会话汇总后运行。若本项要求提前测试，请调用 runTest。已有结果满足要求时直接返回 done。',
   summarizing: '后台在本次 done 后执行整体验收，失败由专门的子任务修复。请直接汇总已知成果，不要等待命令返回。'
 }
@@ -31,16 +33,19 @@ export function activeTask(plan) {
 }
 
 export function taskExecution(goal, task) {
+  const taskCycle = task.cycle ?? goal.plan?.cycle
+  const matches = (assignment, cycle) => task.id && assignment?.id === task.id &&
+    (assignment.revision ?? 0) === (task.revision ?? 0) && (taskCycle == null || cycle == null || taskCycle === cycle)
   const steps = goal.checkpoints.slice(0, task.completedStep ?? goal.checkpoints.length).filter(step => {
-    const assignment = step.input?.plan?.task
-    return assignment?.id === task.id && (assignment.revision ?? 0) === (task.revision ?? 0)
+    const plan = step.input?.plan
+    return matches(plan?.task, plan?.cycle ?? step.input?.session?.cycle)
   })
   const committed = new Set(steps.map(step => step.check?.id).filter(Boolean))
   const recovered = (goal.errors || []).filter(error => {
     const checked = error.check?.id && error.check.id === error.attemptId
     const edited = Array.isArray(error.editStates) && error.editedFiles?.length
     return error.action === 'reconciled' && (checked || edited) && (!checked || !committed.has(error.check.id)) &&
-      error.task?.id === task.id && (error.task.revision ?? 0) === (task.revision ?? 0) &&
+      matches(error.task, error.cycle ?? error.session?.cycle) &&
       (!task.completedStep || error.afterStep < task.completedStep)
   })
   const records = steps.map(step => ({ number: step.number, afterStep: step.number - 1, at: step.at,
@@ -62,6 +67,35 @@ export function taskExecution(goal, task) {
       ...(record.reconciled && { reconciled: true, afterStep: record.afterStep }) })
   }
   return { editedFiles: files.slice(-16), totalFiles: files.length, checks: [...checks.values()].slice(-8), totalChecks: checks.size }
+}
+
+// The desktop groups old sessions by task ID. Index each dispatched task once,
+// including older goals that never saved a plan.previous with IDs.
+export function pastTaskExecutions(goal) {
+  const current = new Set(goal.plan.tasks.map(task => task.id))
+  const past = new Map()
+  function records(task, cycle) {
+    if (!task?.id || current.has(task.id)) return
+    const { id, revision = 0 } = task
+    const prior = past.get(id)
+    if (prior && revision < prior.revision) return
+    if (prior && revision === prior.revision) {
+      prior.cycle ??= cycle
+      return prior
+    }
+    const source = { revision, cycle, checkpoints: [], errors: [], testCmd: goal.testCmd }
+    past.set(id, source)
+    return source
+  }
+  for (const step of goal.checkpoints) {
+    const plan = step.input?.plan
+    records(plan?.task, plan?.cycle ?? step.input?.session?.cycle)?.checkpoints.push(step)
+  }
+  for (const error of goal.errors) records(error.task, error.cycle ?? error.session?.cycle)?.errors.push(error)
+  return Object.fromEntries(Array.from(past, ([id, source]) => {
+    const { revision, cycle } = source
+    return [id, { revision, cycle, execution: taskExecution(source, { id, revision, cycle }) }]
+  }))
 }
 
 export function checkExecution(goal, id) {
@@ -184,10 +218,11 @@ export function repairPlan(goal, issue) {
 
 export function restartPlan(goal) {
   const { cycle, tasks } = goal.plan
-  // Keep the prior assignments available while reconsidering the unfinished work.
-  const previous = tasks.map(({ title, description, revision, state, completedStep }) => ({
-    title, state, description, revision: revision ?? 0,
-    ...(completedStep && { summary: goal.checkpoints[completedStep - 1].result.summary })
-  }))
+  // A second change of brief can arrive before the new planner has assigned any work.
+  const previous = tasks.length ? tasks.map(({ id, title, description, revision = 0, state, completedStep }) => ({
+    id, cycle, title, state, description, revision,
+    ...(completedStep && { completedStep, summary: goal.checkpoints[completedStep - 1].result.summary }),
+    ...(id && { execution: taskExecution(goal, { id, cycle, revision, completedStep }) })
+  })) : goal.plan.previous ?? []
   goal.plan = { stage: 'planning', cycle: cycle + 1, previous, tasks: [] }
 }

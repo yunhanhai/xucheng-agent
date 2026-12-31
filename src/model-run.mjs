@@ -173,13 +173,18 @@ function guardFor(goal) {
 
 function nextStep(goal, last) {
   if (goal.quality?.stage === 'reviewing') return last?.result.next || '核对代码差异和调用点，构造边界输入，独立检查验收是否充分。'
+  const newNotes = last && goal.notes.length > (last.input.notes?.length ?? 0)
+  if (goal.plan?.stage === 'planning' && last && (last.input.plan?.cycle !== goal.plan.cycle ||
+      last.input.plan?.stage !== 'planning' || newNotes)) {
+    return '按最新要求核对已有成果和未完成的工作，重新规划。'
+  }
   if (last?.review?.verdict === 'revise' && goal.quality?.stage === 'repairing') return '先复现复核发现的反例，再修复并重新验收。'
   const task = activeTask(goal.plan)
   if (task && (last?.input.plan?.task?.id !== task.id || last.input.plan.task.revision !== task.revision)) {
     return '按当前分工执行「' + task.title + '」，核对最新要求与已有成果。'
   }
   if (goal.plan?.stage === 'summarizing' && last?.input.plan?.stage !== 'summarizing') return '汇总各项成果并核对整体验收条件。'
-  if (last && goal.notes.length > (last.input.notes?.length ?? 0) && last.result.status !== 'working') return '按新增要求继续，保留已完成的工作。'
+  if (newNotes && last.result.status !== 'working') return '按新增要求继续，保留已完成的工作。'
   if (last?.check?.purpose === 'tool' && !last.check.passed) {
     return '先核对失败命令的诊断、输出和当前文件，再修正问题。'
   }

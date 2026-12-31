@@ -3,8 +3,8 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { checkExecution, taskExecution } from '../src/plan.mjs'
-import { progress, reply, service } from './model-support.mjs'
+import { checkExecution, pastTaskExecutions, planBrief, restartPlan, taskExecution } from '../src/plan.mjs'
+import { problem, progress, reply, service } from './model-support.mjs'
 import { until, waitForExit } from './support.mjs'
 
 const tasks = [
@@ -325,6 +325,132 @@ test('规划中补充与执行中追问立即替换旧请求，跨任务传递�
   assert.deepEqual(reopened.notes.map(note => note.text), ['单价以分为单位', '再加一项核账', '改用元表示合计'])
   assert.deepEqual(final.checkpoints.slice(0, done.checkpoints.length), done.checkpoints)
   assert.equal(final.checkpoints.at(-1).result.answer, '合计 3.75 元')
+})
+
+test('重新规划跨段读取上次任务的真实报告，暂停后再次补充仍保留原周期', async t => {
+  const command = ['node', '-e', "console.log('first build')"]
+  const task = { title: '核对金额', description: '写入金额并构建。' }
+  const assignment = { ...progress('done', '安排核算', '执行金额核对'), tasks: [task] }
+  let held
+  const f = await service(t, (res, { input }, n) => {
+    if (n === 1 || n === 7) return reply(res, assignment)
+    if (n === 2) return reply(res, { ...progress('working', '已准备金额'), runCommand: command,
+      edits: [{ path: 'amount.txt', beforeSha256: null, text: '300' }] })
+    if (n === 3 || n === 8) return reply(res, progress('done', '金额已核对', '单价和数量正确'))
+    if (n === 4 || n === 9) return reply(res, progress('done', '汇总核对', '金额 300 分'))
+    if (n === 5) { held = res; return }
+    assert.equal(n, 6)
+    const check = input.plan.previous[0].execution.checks[0]
+    reply(res, { ...progress('working', '核对旧构建'), next: '核对上次构建的输出', readChecks: [check.id] })
+  })
+  const { repo } = orderProject(f.home, "import assert from 'node:assert/strict'\nimport { readFileSync } from 'node:fs'\n" +
+    "assert.equal(readFileSync('amount.txt', 'utf8'), '300')\n")
+  const goal = await f.run('submit', '计算金额', '--plan', '--executor', 'code', '--project', repo,
+    '--criteria', '保留金额', '--test', '["node","verify.mjs"]', '--allow-command', JSON.stringify(command), '--rounds', '1')
+  await f.state(goal.id, 'review')
+  const done = await f.run('finish', goal.id)
+  const first = done.plan.tasks[0]
+  const report = done.lastCommand
+  await f.run('message', goal.id, '保留金额并核对构建')
+  await until('等待重规划首轮', () => held)
+  const previousTask = f.requests[4].input.plan.previous[0]
+  assert.deepEqual(previousTask, { ...first, cycle: 1, summary: '金额已核对', execution: taskExecution(done, first) })
+  assert.deepEqual(previousTask.execution.editedFiles, ['amount.txt'])
+  assert.deepEqual(previousTask.execution.checks.map(check => check.id), [report.id])
+  await f.run('pause', goal.id)
+  reply(held, assignment)
+  await f.run('note', goal.id, '只读取原报告，不要重复构建')
+  await f.stop()
+  await f.run('start')
+  await f.run('resume', goal.id, '--checked', '已确认主会话没有写入或执行命令')
+  const review = await f.state(goal.id, 'review')
+  const [restarted, handoff, child] = f.requests.slice(5).map(call => call.input)
+  assert.equal(restarted.plan.cycle, 3)
+  assert.deepEqual(restarted.plan.previous, [previousTask])
+  assert.deepEqual(handoff.plan.previous, [previousTask])
+  assert.equal(handoff.next, '核对上次构建的输出')
+  assert.equal(handoff.code.checks[0].execution.cycle, 1)
+  assert.equal(handoff.code.checks[0].execution.task.id, first.id)
+  assert.equal(handoff.code.checks[0].output, 'first build')
+  assert.notEqual(child.plan.task.id, first.id)
+  assert.equal(child.plan.previous, undefined)
+  assert.equal(child.plan.tasks[0].execution.totalChecks, 0)
+  assert.deepEqual(review.checkpoints.slice(0, 4), done.checkpoints)
+  assert.equal(review.workspace, done.workspace)
+  assert.equal((await f.run('checks', goal.id)).checks.filter(check => check.purpose === 'tool').length, 1)
+  assert.equal((await f.run('finish', goal.id)).state, 'completed')
+})
+
+test('重新规划接手进行中的任务时按新要求安排下一步，保留实际编辑和旧进度', async t => {
+  const stale = '接着运行旧构建'
+  const f = await service(t, (res, _, n) => {
+    if (n === 1) return reply(res, { ...progress('done', '安排两项', '先做第一项'), tasks })
+    if (n === 2) return reply(res, { ...progress('working', '已准备文件'), next: stale,
+      edits: [{ path: 'draft.mjs', beforeSha256: null, text: 'export const price = 25' }] })
+    if (n === 3) return problem(res, 403, 'denied', '服务暂时不可用')
+    assert.equal(n, 4)
+    reply(res, progress('blocked', '待用户确认新要求'))
+  })
+  const { repo } = orderProject(f.home, '')
+  const goal = await f.run('submit', '先准备后构建', '--executor', 'code', '--project', repo, '--plan',
+    '--criteria', '核对单价', '--test', '["node","verify.mjs"]', '--rounds', '1')
+  const blocked = await f.state(goal.id, 'blocked')
+  await f.run('message', goal.id, '取消旧构建，重新评估其余需求')
+  await f.state(goal.id, 'blocked')
+  const current = f.requests[3].input
+  assert.equal(current.lastProgress.next, stale)
+  assert.match(current.next, /最新要求.*规划/)
+  assert.deepEqual(current.plan.previous.map(task => task.state), ['running', 'pending'])
+  assert.equal(current.plan.previous[0].id, blocked.plan.tasks[0].id)
+  assert.deepEqual(current.plan.previous[0].execution.editedFiles, ['draft.mjs'])
+  assert.equal(current.plan.previous[1].execution.totalFiles, 0)
+})
+
+test('重新规划仅带入原修订的已核对执行，旧条目没有 ID 时保留已知要求', () => {
+  const task = { ...tasks[0], id: 'price', revision: 1, state: 'running' }
+  const check = { id: 'actual', purpose: 'tool', passed: false, exitCode: null, reason: 'cancelled', argv: ['node', 'build'] }
+  const verified = { action: 'reconciled', task, cycle: 1, afterStep: 1, attemptId: check.id, check,
+    editedFiles: ['confirmed.mjs'], editStates: [{ state: 'after', applied: true }] }
+  const goal = { plan: { stage: 'executing', cycle: 1, tasks: [task] }, errors: [verified,
+    { ...verified, cycle: 2, editedFiles: ['other-cycle.mjs'] },
+    { ...verified, task: { ...task, revision: 0 }, editedFiles: ['obsolete.mjs'] }],
+    checkpoints: [{ number: 1, input: { plan: { task }, session: { cycle: 2 } }, check: { id: 'other' } }] }
+  restartPlan(goal)
+  const prior = planBrief(goal).previous[0]
+  assert.equal(prior.revision, 1)
+  assert.deepEqual(prior.execution.editedFiles, ['confirmed.mjs'])
+  assert.deepEqual(prior.execution.checks, [{ ...check, step: null, afterStep: 1, reconciled: true }])
+  const legacy = [{ title: task.title, description: task.description, revision: 1, state: 'running' }]
+  goal.plan.previous = structuredClone(legacy)
+  restartPlan(goal)
+  assert.deepEqual(planBrief(goal).previous, legacy)
+})
+
+test('桌面从已派发的历史修订恢复执行记录，包含仅在中断后核对的任务', () => {
+  const task = { ...tasks[0], id: 'old', revision: 1 }
+  const interrupted = { ...task, id: 'interrupted' }
+  const current = { ...task, id: 'current' }
+  const check = { id: 'test', passed: true, exitCode: 0, reason: null }
+  const goal = { testCmd: ['node', 'check'], plan: { cycle: 3, tasks: [current] }, checkpoints: [
+    { number: 1, input: { plan: { task: { ...task, revision: 0 } } }, editedFiles: ['obsolete.mjs'] },
+    { number: 2, input: { plan: { task, cycle: 1 } }, editedFiles: ['price.mjs'], check },
+    { number: 3, input: { plan: { task: current, cycle: 3 } }, editedFiles: ['discount.mjs'] }
+  ], errors: [
+    { action: 'reconciled', task: interrupted, session: { cycle: 2 }, afterStep: 2, attemptId: 'build',
+      check: { ...check, id: 'build', purpose: 'tool', argv: ['node', 'build'] } },
+    { action: 'interrupted', task: { ...task, revision: 0 }, session: { cycle: 1 } }
+  ] }
+  const original = structuredClone(goal)
+  const history = pastTaskExecutions(goal)
+  assert.deepEqual(Object.keys(history), ['old', 'interrupted'])
+  assert.equal(history.old.revision, 1)
+  assert.equal(history.old.cycle, 1)
+  assert.deepEqual(history.old.execution.editedFiles, ['price.mjs'])
+  assert.deepEqual(history.old.execution.checks, [{ ...check, step: 2, purpose: 'model', argv: goal.testCmd }])
+  assert.equal(history.interrupted.cycle, 2)
+  assert.equal(history.interrupted.execution.checks[0].id, 'build')
+  assert.equal(history.interrupted.execution.checks[0].reconciled, true)
+  assert.deepEqual(goal, original)
 })
 
 test('空计划或计划中任一无效条目阻止整批派发', async t => {
