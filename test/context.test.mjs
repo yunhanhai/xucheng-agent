@@ -235,6 +235,36 @@ test('复审交接在小预算下压缩差异和引用，区分已通过报告�
   assert.deepEqual(messages, [system, handoff(input)])
 })
 
+test('小预算按整行缩减退出差异的复现依据，保持失败 ID、当前源码和原始记录', () => {
+  const removedLines = Array.from({ length: 20 }, (_, i) => ({
+    path: '价格.test.ts', line: i + 1, text: 'assert.equal(total(' + i + '), 900) // ' + '运费🧪'.repeat(20)
+  }))
+  const input = {
+    code: { contents: [{ path: '价格.test.ts', text: 'testPrice()' }] },
+    quality: { stage: 'reviewing', failedTest: { id: 'failed', exitCode: 1, output: '失败', removedLines } },
+    lastRealTest: { id: 'passed', passed: true, output: '通过' }
+  }
+  const messages = [system, handoff(input)]
+  const result = fitContext(messages, 512)
+  assert.ok(result.tokens <= 512)
+  const sent = JSON.parse(result.messages.at(-1).content)
+  assert.equal(sent.quality.failedTest.id, 'failed')
+  assert.equal(sent.quality.failedTest.linesTruncated, true)
+  const lines = sent.quality.failedTest.removedLines
+  assert.ok(lines.length > 0 && lines.length < removedLines.length)
+  assert.deepEqual(lines, removedLines.slice(0, lines.length))
+  assert.deepEqual(sent.code, input.code)
+  assert.deepEqual(sent.lastRealTest, input.lastRealTest)
+  assert.deepEqual(messages, [system, handoff(input)])
+  const tight = fitContext(messages, 128)
+  const brief = JSON.parse(tight.messages.at(-1).content)
+  assert.equal(brief.quality.failedTest.linesTruncated, true)
+  assert.equal(brief.quality.failedTest.removedLines, undefined)
+  assert.equal(brief.quality.failedTest.id, 'failed')
+  assert.deepEqual(brief.code, input.code)
+  assert.deepEqual(messages, [system, handoff(input)])
+})
+
 test('历史报告小预算优先保留请求的失败与成功尾部，标明省略并保留源码和报告依据', () => {
   const diagnostic = { path: 'src/checkout.ts', line: 5, column: 9, severity: 'error', code: 'TS2322', message: '应使用整数' }
   const checks = [

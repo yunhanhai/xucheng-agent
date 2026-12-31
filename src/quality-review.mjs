@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { git, regularPath, validPath } from './code-workspace.mjs'
+import { patchSections } from './quality-evidence.mjs'
 
 export const reviewInstructions = '你正在新会话里做独立的只读代码复核。依据首问、用户补充、验收要求、实际代码与命令报告自行判断。' +
   'quality.changes 是相对起点的 Git 差异。references 是可能受影响的调用、导出和测试位置。' +
@@ -10,6 +11,7 @@ export const reviewInstructions = '你正在新会话里做独立的只读代码
   '考虑空值、临界值、顺序、重复、整数中间结果溢出、失败恢复和兼容性中与需求有关的情形。复审需重新检验 quality.issue。' +
   'quality.failedTest 是退回修复后实际失败的验收记录。核对其输出、原反例、相关测试和重新验收结果。缺少失败记录时说明验证范围。' +
   'missingFiles 和 restoredFiles 分别是失败时新增和修改过、复验时已离开差异的路径。请读取相关测试和失败报告，核实原反例是否仍有等效覆盖。' +
+  'removedLines 是同一文件复验差异中减少的新增行，行号和原文来自失败时。linesTruncated 表示取样不全。请核对当前源码、改写或迁移后的用例和实际执行范围，按证据判断覆盖。' +
   '有明确缺陷用 revise，证据足够且符合需求才用 pass。无法判断时继续读取，确需用户帮助用 blocked。' +
   'done 时除 summary、answer、非空字符串 evidence，还必须提供顶层 review 对象，含 verdict（pass 或 revise）、scenario（具体输入或步骤）、' +
   'expected（期望）、actual（实际行为或代码推导）、impact（受影响的调用方或接口）、paths（本次复核看到的项目相对路径数组，' +
@@ -50,6 +52,66 @@ export function removedRepairChanges(failedTest, files) {
   const missingFiles = failedTest.addedFiles?.filter(absent)
   const restoredFiles = failedTest.modifiedFiles?.filter(absent)
   return { ...(missingFiles?.length && { missingFiles }), ...(restoredFiles?.length && { restoredFiles }) }
+}
+
+// Only a hunk advances the new-file line number. A source line can itself start with +++.
+function* additions(change) {
+  let line = 0
+  for (const row of change.toString('utf8').split(/\r?\n/)) {
+    if (row.startsWith('@@ ')) {
+      const header = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(row)
+      line = header ? Number(header[1]) : 0
+      continue
+    }
+    if (!line || row.startsWith('-') || row.startsWith('\\')) continue
+    if (row.startsWith('+') && row.slice(1).trim()) yield { line, text: row.slice(1) }
+    line++
+  }
+}
+
+// Retain whole lines only. Leave space for short assertions after a long generated line.
+export function captureRepairLines(view, { addedFiles, modifiedFiles }) {
+  const paths = new Set([...addedFiles, ...modifiedFiles])
+  const lines = []
+  let bytes = 2, truncated = false
+  for (const { path, change, omit } of patchSections(view)) {
+    if (!paths.has(path)) continue
+    if (omit) { truncated = true; continue }
+    for (const addition of additions(change)) {
+      if (lines.length === 64) return { lines, truncated: true }
+      if (Buffer.byteLength(addition.text) > 1024) { truncated = true; continue }
+      const item = { path, ...addition }
+      const cost = Buffer.byteLength(JSON.stringify(item)) + 1
+      if (bytes + cost > 8192) return { lines, truncated: true }
+      lines.push(item)
+      bytes += cost
+    }
+  }
+  return { lines, truncated }
+}
+
+// Compare against the full verified patch, independent of preview and context limits.
+// Files that left the patch entirely are already covered by missingFiles and restoredFiles.
+export function removedRepairLines(sample, view) {
+  if (!sample) return {}
+  const byPath = Map.groupBy(sample.lines, item => pathKey(item.path))
+  const removedLines = []
+  let linesTruncated = sample.truncated
+  for (const { path, change, omit } of patchSections(view)) {
+    const prior = byPath.get(pathKey(path))
+    if (!prior) continue
+    if (omit) { linesTruncated = true; continue }
+    const counts = new Map(prior.map(item => [item.text, 0]))
+    for (const { text } of additions(change)) {
+      if (counts.has(text)) counts.set(text, counts.get(text) + 1)
+    }
+    for (const item of prior) {
+      const count = counts.get(item.text)
+      if (count) counts.set(item.text, count - 1)
+      else removedLines.push(item)
+    }
+  }
+  return { ...(removedLines.length && { removedLines }), ...(linesTruncated && { linesTruncated }) }
 }
 
 // Only count sources delivered to this reviewer, after context compaction and across handoffs.

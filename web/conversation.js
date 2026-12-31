@@ -175,6 +175,11 @@ function qualityReport(step, index) {
     failedTest?.restoredFiles?.length && '修复时修改的文件　' + failedTest.restoredFiles.join('、')
   ].filter(Boolean)
   const missing = removed.length ? `<p class="prose missing-files">这些文件在验收失败后已移出本次变更。请确认测试仍覆盖原反例。<br>${esc(removed.join('\n'))}</p>` : ''
+  const lines = failedTest?.removedLines?.map(item => `${item.path}:${item.line}　${item.text}`)
+  const earlier = lines?.length ? `<details data-detail="removed-${index}"><summary>复验时有变化的新增行（${lines.length}）</summary>
+    <p class="muted">以下为验收失败时的行号和原文。请核对改写或迁移后的用例是否覆盖原反例。</p>
+    <p class="prose">${esc(lines.join('\n'))}</p></details>` : ''
+  const partial = failedTest?.linesTruncated ? '<p class="muted">失败前后的新增行仅作部分比对，请结合原报告核对测试。</p>' : ''
   return `<section class="quality-report" data-verdict="${passed ? 'pass' : 'revise'}" aria-label="独立复核报告">
     <div class="row between"><h3>${icon(passed ? 'circle-check' : 'rotate-ccw')}${passed ? '独立复核通过' : '发现反例，交回修复'}</h3>
       <div class="row">${failure}<button type="button" data-action="tab" data-tab="checks" data-check="${esc(report.id)}">查看验收报告${icon('chevron-right')}</button></div></div>
@@ -183,7 +188,7 @@ function qualityReport(step, index) {
       <dt>实际或推断</dt><dd class="prose">${esc(review.actual)}</dd>
       <dt>影响范围</dt><dd class="prose">${esc(review.impact)}</dd>
       <dt>相关文件</dt><dd class="prose">${esc(review.paths.join('、') || '工作树无文件变更')}</dd></dl>
-    ${missing}${scope}${limited ? '<p class="muted">本轮差异或引用仅包含部分内容。</p>' : ''}
+    ${missing}${earlier}${partial}${scope}${limited ? '<p class="muted">本轮差异或引用仅包含部分内容。</p>' : ''}
   </section>`
 }
 

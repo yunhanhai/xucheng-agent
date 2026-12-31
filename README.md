@@ -6,7 +6,7 @@
 
 本机正式开发根目录为 `D:\Projects\xucheng-agent`。[项目开发约定](AGENTS.md) 记录 D 盘路径与验证规则，[新对话提示词](PROMPTS.md) 可直接复制。
 
-## 从对话开始（0.3.19）
+## 从对话开始（0.3.20）
 
 1. 打开便携版 `Xucheng Agent.exe` 或按下方 M4 步骤从源码启动。首次在“模型与后台设置”选择“Magpie · Codex”或 Chat Completions。先保存配置，发送首条消息时会启动后台。使用旧版后台时，先停止旧版，再用新版连接同一数据目录。
 2. 点“新对话”，输入问题后按 Enter 发送，Shift+Enter 换行。普通对话只处理文字。要编程，点“选择项目”选已有提交的 Git 项目，或从“最近项目”点选目录。
@@ -216,7 +216,7 @@ $current.plan.tasks | Format-Table id, state, revision, title
 
 在 `status` 中，`session.turns` 为当前段的已答复轮数，`session.requests` 为后台派发次数，包含重试。每个模型检查点的 `input.guard` 记录当时轮次、上限及是否提示准备交接。新段第一条进度的 `input.handoff` 指向来源会话。Magpie 下可对照 `checkpoints[].native.threadId` 与 `turnId`，网关请求数和计价以实际路由记录为准。旧记录保留原有字段。
 
-0.3.19 可读取格式 1 至 10 的 `goals.json`。规划目标或自定义上下文上限从格式 5 开始支持，终端权限和按行读取从格式 6 开始支持。数据目录内有启用独立复核的目标时，存档使用格式 7，需用 0.3.3 或更高版本读取。待读取历史报告的请求或已经保存的历史报告输入使用格式 8，需用 0.3.5 或更高版本读取。待查询目录或已保存的目录输入使用格式 9，需用 0.3.6 或更高版本读取，空目录及查询错误也会保存。任务派发快照、已核对报告摘要或报告归属输入使用格式 10，需用 0.3.7 或更高版本读取。升级时先停止旧后台，再用新版连接原数据目录。 中断后接续的读取请求和待执行搜索使用格式 10，由 0.3.9 处理。
+0.3.20 可读取格式 1 至 10 的 `goals.json`。规划目标或自定义上下文上限从格式 5 开始支持，终端权限和按行读取从格式 6 开始支持。数据目录内有启用独立复核的目标时，存档使用格式 7，需用 0.3.3 或更高版本读取。待读取历史报告的请求或已经保存的历史报告输入使用格式 8，需用 0.3.5 或更高版本读取。待查询目录或已保存的目录输入使用格式 9，需用 0.3.6 或更高版本读取，空目录及查询错误也会保存。任务派发快照、已核对报告摘要或报告归属输入使用格式 10，需用 0.3.7 或更高版本读取。升级时先停止旧后台，再用新版连接原数据目录。 中断后接续的读取请求和待执行搜索使用格式 10，由 0.3.9 处理。
 
 0.3.14 的可选 `finishExecutions` 保存人工完成前复验的派发来源，沿用格式10。来源记录与在途复验同事务保存，实际完成结果继续按命令报告与核对流程确认。
 
@@ -241,6 +241,7 @@ node .\src\cli.mjs status $goal.id
 - `status` 中的 `quality.stage` 标明当前处于实现 `coding`、独立复核 `reviewing`、按需修复 `repairing` 或复核通过 `passed`。`state` 表示整体目标状态。`review` 表示等待用户审查，`completed` 表示用户已确认且复验通过。
 - 每次复核结论保存在 `checkpoints[].review`。`verdict` 为 `revise` 时，`quality.issue` 保留待修复的反例。`pass` 表示复核通过。报告的 `scenario`、`expected`、`actual`、`impact` 各须提供 1 至 2,000 字符的说明。`paths` 最多列出 16 个向本次复核展示过的项目路径。有文件变更时，至少一个引用的变更文件须在本次复核收到的差异、检索原文或文件内容中出现。必要时用 `working` 和 `readFiles` 或 `search` 补查，跨段仍可引用。检查依据见同一检查点的 `result.evidence`，验收报告 ID 见 `input.lastRealTest.id`。
 - `input.quality.failedTest` 记录本次退回修复后第一份正常结束且退出码非零的验收报告，包含 `id`、`exitCode`、`output` 摘要和当轮编辑的 `editedFiles`。后台在命令启动前核对本次修复中实际写入的路径与 Git 差异。`addedFiles` 保存修复时新增的路径，`modifiedFiles` 保存其余修改路径。两组路径在重新验收时退出差异的部分分别列入 `missingFiles` 和 `restoredFiles`。复核会话可按路径检查新的测试覆盖，用户可用 `node .\src\cli.mjs check $goal.id <报告ID>` 查看原报告。中断后按启动时保存的清单恢复，旧记录沿用已有字段。
+- 同一文件仍有差异时，`removedLines` 列出复验差异中减少的新增行，包含原路径 `path`、验收失败时的行号 `line` 和原文 `text`。按文件和文本出现次数比较，移动行号仍可匹配。后台在本次修复写过的文件中采集非空新增行，最多 64 行，单行最多 1,024 字节，记录数组最多 8 KiB。超限、二进制、排除目录或发送时因上下文预算缩减记录会标记 `linesTruncated`。复核需结合原失败报告和当前源码判断改写或迁移后是否仍覆盖反例。
 - `--retries` 同时限定自动退回修复的次数，默认 5 次。退回次数独立累计。设为 `0` 时，首次发现反例就保留报告并进入 `blocked`，`forever` 允许持续修复。超出自动修复次数后，先核对反例，执行 `node .\src\cli.mjs resume $goal.id` 可重置次数并从修复阶段继续。
 - 启用复核时，交付前后会比对工作树差异。已编辑的文件被后续忽略规则隐藏、退回后按原要求原样提交，都会要求重新处理。连续交付失败的计数跨读取与检索保留。验收命令本身改动交付文件时，后台保留报告并暂停，核对后再继续。
 
@@ -411,7 +412,7 @@ Electron 44 的 npm 包需单独安装桌面运行文件，`setup:desktop` 下�
 npm.cmd run dist:win
 ```
 
-输出在 `artifacts\Xucheng-Agent-0.3.19-win-x64\`，同目录另有 Windows ZIP、源码 ZIP 和 SHA-256 文件。构建需要本机 Node 发行目录包含 npm 和许可文件，脚本不会覆盖已有输出，可在命令末尾指定新的 `artifacts` 子目录。便携版包含 Node/npm，解压到可写目录后运行 `Xucheng Agent.exe`。代码任务另需 Git for Windows 和项目本身依赖。`agent.cmd` 可在便携目录操作同一后台。
+输出在 `artifacts\Xucheng-Agent-0.3.20-win-x64\`，同目录另有 Windows ZIP、源码 ZIP 和 SHA-256 文件。构建需要本机 Node 发行目录包含 npm 和许可文件，脚本不会覆盖已有输出，可在命令末尾指定新的 `artifacts` 子目录。便携版包含 Node/npm，解压到可写目录后运行 `Xucheng Agent.exe`。代码任务另需 Git for Windows 和项目本身依赖。`agent.cmd` 可在便携目录操作同一后台。
 
 便携版默认在 EXE 同级 `data\` 保存目标与桌面数据。若要继续源码版的目标，启动前设置 `XUCHENG_AGENT_HOME` 为原数据目录。目标工作树路径保存在记录中，移动目录前应停止后台并核对路径。当前包是未签名预览版。本机模拟端点和 Magpie 真实编程样例的记录见[交接记录](HANDOFF.md)。
 
@@ -420,7 +421,7 @@ npm.cmd run dist:win
 npm.cmd test
 npm.cmd run test:desktop
 # 验证便携版，使用同一套真实窗口测试：
-node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.3.19-win-x64\Xucheng Agent.exe'
+node .\scripts\check-desktop.mjs '.\artifacts\Xucheng-Agent-0.3.20-win-x64\Xucheng Agent.exe'
 ```
 
 本项目采用 [MIT 许可](LICENSE)，原型及依赖来源见 [依赖许可说明](LICENSES/DEPENDENCIES.md)。源码与发布包排除运行数据、密钥、测试现场及开发缓存。当前工作名为“续程 Agent”，源码同步至 GitHub 与 Gitee 的同名公开仓库。

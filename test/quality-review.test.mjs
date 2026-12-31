@@ -1296,20 +1296,71 @@ test('失败验收按最近退回、已核对写入和当前差异取证，兼�
   assert.deepEqual(removedRepairChanges({ addedFiles: ['old.mjs'] }, []), { missingFiles: ['old.mjs'] })
 })
 
+test('失败后仅撤回同一测试文件的一行，跨段复核收到失败行原文和报告', async t => {
+  const path = 'check.mjs'
+  const retained = 'if (total(1000) !== 700) process.exit(6)'
+  const withdrawn = 'if (total(1001) !== 900) process.exit(7)'
+  const f = await project(t, (res, { input }, n) => {
+    if (n === 1) return reply(res, deliver())
+    if (n === 2) return reply(res, review(issue))
+    if (n === 3) return reply(res, { ...progress('working', '读取原验收'), readFiles: [path] })
+    if (n === 4) {
+      const file = input.code.contents[0]
+      return reply(res, { ...progress('working', '在同一文件补两个边界'), runTest: true, readFiles: [path], edits: [
+        { path, beforeSha256: file.sha256, text: file.text + retained + '\n' + withdrawn + '\n' }
+      ] })
+    }
+    if (n === 5) {
+      const file = input.code.contents[0]
+      const remove = { path, beforeSha256: file.sha256, replacements: [{ before: withdrawn + '\n', after: '' }] }
+      return reply(res, { ...repair, edits: [...repair.edits, remove] })
+    }
+    if (n === 6) return reply(res, { ...progress('working', '核对复现报告与现有测试'),
+      readChecks: [input.quality.failedTest.id], readFiles: [path] })
+    assert.equal(n, 7)
+    reply(res, progress('blocked', '1001 克覆盖已撤回'))
+  })
+  const goal = await f.submit('核对新补的两个边界', '--rounds', '1')
+  for (let n = 1; n <= 7; n++) await f.request(n)
+  const result = await f.state(goal.id, 'blocked')
+  const [, , , , failing, reviewing, next] = f.requests.map(item => item.input)
+  assert.equal(failing.lastRealTest.exitCode, 7)
+  assert.ok(!failing.lastRealTest.output.includes(withdrawn))
+  assert.ok(!failing.quality.failedTest.removedLines)
+  assert.ok(reviewing.lastRealTest.passed)
+  assert.ok(reviewing.quality.changes.diff.includes(retained))
+  assert.ok(!reviewing.quality.changes.diff.includes(withdrawn))
+  const failure = reviewing.quality.failedTest
+  assert.equal(failure.id, result.checkpoints[3].check.id)
+  assert.deepEqual(failure.modifiedFiles, [path])
+  assert.ok(!failure.restoredFiles && !failure.missingFiles)
+  assert.deepEqual(failure.removedLines, [{ path, line: 7, text: withdrawn }])
+  assert.ok(!failure.linesTruncated)
+  assert.notEqual(next.session.id, reviewing.session.id)
+  assert.deepEqual(next.quality.failedTest, failure)
+  assert.equal(next.code.checks[0].id, failure.id)
+  assert.equal(next.code.checks[0].exitCode, 7)
+  assert.ok(!next.code.contents[0].text.includes(withdrawn))
+  assert.ok(!result.quality.repairLines)
+})
+
 test('中断后按验收启动时的修复记录恢复失败依据，排除工具和未确认报告', () => {
   const check = { id: 'red', purpose: 'model', passed: false, reason: null, exitCode: 7, output: '回归失败' }
   const repairFiles = { addedFiles: ['edge.mjs'], modifiedFiles: ['check.mjs'] }
+  const repairLines = { lines: [{ path: 'edge.mjs', line: 2, text: 'testBoundary()' }], truncated: false }
   const goal = { quality: { stage: 'repairing', addedFiles: ['edge.mjs', 'removed-before-test.mjs'] }, errors: [],
     session: { id: 'fix', turns: 1, qualityStage: 'repairing' }, lastRealTest: check,
-    inFlight: { id: check.id, sessionId: 'fix', phase: 'check', answered: true, repairFiles } }
+    inFlight: { id: check.id, sessionId: 'fix', phase: 'check', answered: true, repairFiles, repairLines } }
   for (const invalid of [{ reportError: '报告无法读取' }, { id: 'other' }, { purpose: 'tool' }]) {
     const other = structuredClone(goal)
     Object.assign(other.inFlight, invalid)
     acknowledgeUnknown(other, '本次未取得验收依据')
     assert.ok(!other.quality.failedTest)
+    assert.ok(!other.quality.repairLines)
   }
   acknowledgeUnknown(goal, '确认失败后继续修复')
   assert.deepEqual(goal.quality.failedTest, { id: 'red', exitCode: 7, output: check.output, editedFiles: [], ...repairFiles })
+  assert.deepEqual(goal.quality.repairLines, repairLines)
   assert.equal(goal.session.turns, 1)
 })
 

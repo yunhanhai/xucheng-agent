@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { disposition, retryTime } from './model-policy.mjs'
 import { estimateTokens, fitContext } from './context.mjs'
 import { activeTask, advancePlan, planBrief, planInstructions, repairPlan, restartPlan } from './plan.mjs'
-import { removedRepairChanges, repairInstructions, reviewInstructions } from './quality-review.mjs'
+import { repairInstructions, reviewInstructions } from './quality-review.mjs'
 
 export const defaultContext = 244000
 
@@ -267,6 +267,7 @@ function rememberFailedTest(goal, check) {
   const { addedFiles = [], modifiedFiles } = inFlight.repairFiles ?? quality
   quality.failedTest = { id: check.id, exitCode: check.exitCode, editedFiles: inFlight.edits || [],
     addedFiles, ...(modifiedFiles?.length && { modifiedFiles }), output: check.output.slice(-1500).toWellFormed() }
+  if (inFlight.repairLines) quality.repairLines = inFlight.repairLines
   delete quality.addedFiles
 }
 
@@ -445,7 +446,8 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
     if (goal.plan) delete goal.plan.failedChecks
     delete goal.quality.failedChecks
     delete goal.quality.addedFiles
-    if (codeRun.verifiedFiles) Object.assign(goal.quality.failedTest, removedRepairChanges(goal.quality.failedTest, codeRun.verifiedFiles))
+    if (codeRun.repairChanges) Object.assign(goal.quality.failedTest, codeRun.repairChanges)
+    delete goal.quality.repairLines
     Object.assign(goal.quality, { stage: 'reviewing', candidateStep: goal.checkpoints.length, errorStart: goal.errors.length })
     changeRole(goal, '验收通过，进入独立复核')
   } else if (result.status === 'done' && !newNotes) {

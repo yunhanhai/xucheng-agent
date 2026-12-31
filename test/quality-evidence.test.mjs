@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { git, snapshot } from '../src/code-workspace.mjs'
 import { qualityEvidence } from '../src/quality-evidence.mjs'
+import { captureRepairLines, removedRepairLines } from '../src/quality-review.mjs'
 import { fixture } from './support.mjs'
 
 async function project(t, files) {
@@ -76,6 +77,56 @@ test('审查预览省略 Git 二进制补丁，按字节截断时保留完整字
   assert.ok(Buffer.byteLength(large.diff) <= 24 * 1024)
   assert.doesNotMatch(large.diff, /\ufffd/)
   assert.ok(large.diff.isWellFormed())
+})
+
+test('修复行按文件和出现次数核对完整差异，行号移动、预览截断和同名断言互不干扰', async t => {
+  const path = '测试/价格 边界.test.ts'
+  const original = Array.from({ length: 30 }, (_, i) => '// ' + i)
+  const { goal, write } = await project(t, { [path]: original.join('\r\n') + '\r\n' })
+  const changed = [...original]
+  const assertion = 'assert.equal(total(1001), 900)'
+  changed[0] = '++calls'
+  changed[20] = assertion
+  changed[21] = assertion
+  write(path, changed.join('\r\n') + '\r\n')
+  write('a.txt', 'irrelevant\n'.repeat(3000))
+  write('another.test.ts', assertion + '\n')
+  const failure = await snapshot(goal)
+  const sample = captureRepairLines(failure, { addedFiles: [], modifiedFiles: [path] })
+  assert.deepEqual(sample, { lines: [
+    { path, line: 1, text: '++calls' }, { path, line: 21, text: assertion }, { path, line: 22, text: assertion }
+  ], truncated: false })
+  write(path, 'prefix\r\n' + changed.join('\r\n') + '\r\n')
+  const moved = await snapshot(goal)
+  const preview = await qualityEvidence(goal, moved)
+  assert.ok(preview.truncated && !preview.diff.includes(assertion))
+  assert.deepEqual(removedRepairLines(sample, moved), {})
+  changed[21] = original[21]
+  write(path, changed.join('\r\n') + '\r\n')
+  const verified = await snapshot(goal)
+  assert.deepEqual(removedRepairLines(sample, verified), { removedLines: [{ path, line: 22, text: assertion }] })
+  assert.deepEqual(removedRepairLines({ lines: [sample.lines[0]] }, { files: [], patch: Buffer.alloc(0) }), {})
+  assert.deepEqual(removedRepairLines(undefined, verified), {})
+})
+
+test('修复行采样跳过二进制、依赖和过长行，限制整行数量与序列化字节', () => {
+  const file = 'check.mjs'
+  const entry = (path, rows) => 'diff --git a/' + path + ' b/' + path + '\n@@ -0,0 +1,' + rows.length + ' @@\n' +
+    rows.map(text => '+' + text + '\n').join('')
+  const paths = { addedFiles: [file, 'vendor/lib.mjs', 'binary.mjs'], modifiedFiles: [] }
+  const sample = rows => captureRepairLines({ files: paths.addedFiles,
+    patch: Buffer.from(entry(file, rows) + entry('vendor/lib.mjs', ['vendor()']) + entry('binary.mjs', ['\0'])) }, paths)
+  const short = sample(['测'.repeat(350), '   ', 'assert.ok(价格)'])
+  assert.deepEqual(short, { lines: [{ path: file, line: 3, text: 'assert.ok(价格)' }], truncated: true })
+  const binary = { files: [file], patch: Buffer.from(entry(file, ['\0'])) }
+  assert.deepEqual(removedRepairLines({ ...short, truncated: false }, binary), { linesTruncated: true })
+  const many = sample(Array(90).fill('check()'))
+  assert.equal(many.lines.length, 64)
+  assert.equal(many.truncated, true)
+  const text = '🧪"'.repeat(140)
+  const large = sample(Array(60).fill(text))
+  assert.ok(large.truncated && large.lines.length > 0 && large.lines.every(line => line.text === text))
+  assert.ok(Buffer.byteLength(JSON.stringify(large.lines)) <= 8192)
 })
 
 test('优先定位对外导出的符号，并标明引用采样超限', async t => {

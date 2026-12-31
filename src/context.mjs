@@ -65,6 +65,15 @@ export function fitContext(messages, limit, taskSummaries = []) {
   }
   if (tokens <= limit) return { messages: fresh, tokens }
 
+  // Keep one complete example of a withdrawn line while compacting other previews.
+  const failure = input.quality?.failedTest
+  while (tokens > limit && failure?.removedLines?.length > 1) {
+    failure.linesTruncated = true
+    failure.removedLines.length = Math.floor(failure.removedLines.length / 2)
+    tokens = measure()
+  }
+  if (tokens <= limit) return { messages: fresh, tokens }
+
   // Search hits are discovery aids. Keep file locations ahead of snippets and retain the precise report.
   const search = input.code?.search
   if (search?.matches?.length) {
@@ -128,6 +137,11 @@ export function fitContext(messages, limit, taskSummaries = []) {
       report.diagnostics.length = Math.floor(report.diagnostics.length / 2)
       tokens = measure()
     }
+  }
+  if (tokens > limit && failure?.removedLines?.length) {
+    failure.linesTruncated = true
+    delete failure.removedLines
+    tokens = measure()
   }
   if (tokens > limit) {
     const message = `本轮必要输入估算为 ${tokens} 个 token，超过当前预算 ${limit}。请提高上下文上限后继续。`

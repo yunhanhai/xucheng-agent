@@ -12,16 +12,22 @@ const excluded = ['node_modules', 'vendor', 'dist', 'build', 'coverage', '.venv'
 const keywords = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'throw', 'function', 'typeof'])
 
 // Use the same ordering as snapshot's name-only diff. Names with spaces need no patch-header parsing.
-function preview({ files, patch }) {
-  const paths = files.slice(0, 80)
-  let diff = '', truncated = paths.length < files.length
+export function* patchSections({ files, patch }) {
   let start = 0
-  for (const path of paths) {
+  for (const path of files) {
     const next = patch.indexOf('\ndiff --git ', start)
     const change = patch.subarray(start, next === -1 ? patch.length : next + 1)
     start += change.length
     const binary = change.includes('\nGIT binary patch\n') || change.includes(0) || !isUtf8(change)
     const omit = binary || path.split('/').some(part => excluded.includes(part))
+    yield { path, change, omit }
+  }
+}
+
+function preview({ files, patch }) {
+  const paths = files.slice(0, 80)
+  let diff = '', truncated = paths.length < files.length
+  for (const { change, omit } of patchSections({ files: paths, patch })) {
     if (omit) truncated = true
     const bytes = omit ? change.subarray(0, change.indexOf(10) + 1) : change
     const remaining = maxBytes - Buffer.byteLength(diff)

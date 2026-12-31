@@ -14,7 +14,7 @@ import { codeActions, codeContext, editHashes, searchCode, validateEdits, writeE
 import { verifyCode } from './acceptance.mjs'
 import { CodeReview } from './code-review.mjs'
 import { qualityEvidence } from './quality-evidence.mjs'
-import { checkCandidate, hiddenEdits, readVerdict, repairFiles } from './quality-review.mjs'
+import { captureRepairLines, checkCandidate, hiddenEdits, readVerdict, removedRepairChanges, removedRepairLines, repairFiles } from './quality-review.mjs'
 import { environmentChecks } from './diagnostics.mjs'
 import { listChecks, readCheck } from './check-history.mjs'
 import { isDeepStrictEqual } from 'node:util'
@@ -257,7 +257,10 @@ async function modelTurn(id, signal, freshSearch) {
       if (!current()) return
       store.change(id, goal => {
         goal.inFlight.phase = 'check'
-        if (repairView) goal.inFlight.repairFiles = repairFiles(goal, repairView.files)
+        if (repairView) {
+          goal.inFlight.repairFiles = repairFiles(goal, repairView.files)
+          goal.inFlight.repairLines = captureRepairLines(repairView, goal.inFlight.repairFiles)
+        }
         if (command) Object.assign(goal.inFlight, { purpose, argv: command })
       })
       check = await verifyCode(active, active.inFlight.id, signal, (workerPid, report) => {
@@ -271,7 +274,10 @@ async function modelTurn(id, signal, freshSearch) {
           run.error = '验收期间工作树发生变化，请核对改动后重新验收。'
           run.errorCode = 'WORKSPACE_CHANGED'
         } else check.workspaceHash = after.hash
-        if (finalCheck && check.passed && active.quality?.failedTest) run.verifiedFiles = after.files
+        if (finalCheck && check.passed && check.workspaceHash && active.quality?.failedTest) {
+          run.repairChanges = { ...removedRepairChanges(active.quality.failedTest, after.files),
+            ...removedRepairLines(active.quality.repairLines, after) }
+        }
       }
     }
   } catch (error) {
@@ -396,6 +402,7 @@ function desktopGoal(goal) {
       partial: Boolean(code?.files?.length < code?.totalFiles || code?.search?.truncated ||
         code?.checks?.some(check => check.outputTruncated) || code?.checkHistory?.truncated ||
         step.input.quality?.changes?.truncated || step.input.quality?.changes?.referencesTruncated ||
+        step.input.quality?.failedTest?.linesTruncated ||
         plan?.tasks?.some(task => task.summary != null || task.evidenceTruncated || hasMoreRecords(task)) ||
         plan?.previous?.some(task => task.summaryTruncated || hasMoreRecords(task)))
     }
@@ -405,7 +412,8 @@ function desktopGoal(goal) {
       input.notesCount = step.input.notes.length
       if (step.review && changes) {
         if (failedTest) input.quality.failedTest = { id: failedTest.id, exitCode: failedTest.exitCode,
-          missingFiles: failedTest.missingFiles, restoredFiles: failedTest.restoredFiles }
+          missingFiles: failedTest.missingFiles, restoredFiles: failedTest.restoredFiles,
+          removedLines: failedTest.removedLines, linesTruncated: failedTest.linesTruncated }
         const { totalFiles, truncated, references, referencesTruncated } = changes
         input.quality.changes = { totalFiles, truncated, references, referencesTruncated }
       }
@@ -415,6 +423,10 @@ function desktopGoal(goal) {
     return { ...step, readFiles, input }
   })
   const { search, finishExecutions, ...view } = goal
+  if (goal.inFlight?.repairLines) {
+    const { repairLines, ...pending } = goal.inFlight
+    view.inFlight = pending
+  }
   if (goal.quality) view.quality = { stage: goal.quality.stage }
   if (goal.plan) {
     const { previous, tasks, ...plan } = goal.plan

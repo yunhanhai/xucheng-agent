@@ -1692,24 +1692,32 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     await cdp('Emulation.clearDeviceMetricsOverride')
 
     const checkSource = readFileSync(join(project, 'check.mjs'), 'utf8')
-    const regression = "import assert from 'node:assert/strict'\nassert.equal(total(1001), 900)\n"
-    reply(repair.res, { ...progress('working', '在现有验收中复现 1001 克少收运费'), runTest: true, readFiles: [path, 'check.mjs'],
-      edits: [{ path: 'check.mjs', beforeSha256: createHash('sha256').update(checkSource).digest('hex'), text: checkSource + regression }] })
+    const imports = "import { total } from './checkout.mjs'\nimport assert from 'node:assert/strict'\n"
+    const regression = 'assert.equal(total(1001), 900) // 1000 < 1001 && 1001 <= 1500'
+    const firstWeight = 'if (total(1000) !== 700) process.exit(1)\n'
+    reply(repair.res, { ...progress('working', '补首重和续重边界，复现 1001 克少收运费'), runTest: true,
+      readFiles: [path, 'check.mjs', 'boundary.mjs'], edits: [
+        { path: 'check.mjs', beforeSha256: createHash('sha256').update(checkSource).digest('hex'), text: checkSource + firstWeight },
+        { path: 'boundary.mjs', beforeSha256: null, text: imports + regression + '\n' }
+      ] })
     const failing = await until('补测复现少收 200 分', () => qualityRequests[3])
     assert.equal(failing.input.lastRealTest.exitCode, 1)
     assert.match(failing.input.lastRealTest.output, /700 !== 900/)
     const file = failing.input.code.contents.find(item => item.path === path)
     const checkFile = failing.input.code.contents.find(item => item.path === 'check.mjs')
+    const boundaryFile = failing.input.code.contents.find(item => item.path === 'boundary.mjs')
+    const cases = 'for (const [grams, amount] of [[1000, 700], [1001, 900]]) assert.equal(total(grams), amount)\n'
     reply(failing.res, { ...progress('done', '修正续重取整，边界用例移入单独文件', '已按每开始 500 克收费。'),
       edits: [{ path, beforeSha256: file.sha256, replacements: [{ before: 'Math.floor', after: 'Math.ceil' }] },
         { path: 'check.mjs', beforeSha256: checkFile.sha256, text: checkSource },
-        { path: 'boundary.mjs', beforeSha256: null, text: "import { total } from './checkout.mjs'\n" + regression }] })
+        { path: 'boundary.mjs', beforeSha256: boundaryFile.sha256, text: imports + cases }] })
     const second = await until('修复后启动新一轮独立复核', () => qualityRequests[4])
     assert.equal(second.input.quality.stage, 'reviewing')
     assert.equal(second.input.lastRealTest.passed, true)
     assert.equal(second.input.quality.failedTest.id, failing.input.lastRealTest.id)
     assert.deepEqual(second.input.quality.failedTest.restoredFiles, ['check.mjs'])
-    assert.ok(second.input.quality.changes.diff.includes('assert.equal(total(1001), 900)'))
+    assert.deepEqual(second.input.quality.failedTest.removedLines, [{ path: 'boundary.mjs', line: 3, text: regression }])
+    assert.ok(second.input.quality.changes.diff.includes(cases.trim()))
     assert.notEqual(second.input.lastRealTest.id, first.input.lastRealTest.id)
     assert.match(second.input.quality.changes.diff, /Math\.ceil/)
     reply(second.res, review({ ...passed, paths: [path, 'boundary.mjs'], impact: '结算金额已计入首段续重，boundary.mjs 保留了 1001 克用例。' }))
@@ -1722,12 +1730,18 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     const card = "main.querySelector('.quality-report[data-verdict=pass]')"
     const removed = card + ".querySelector('.missing-files')"
     assert.match(await evaluate(removed + '.innerText'), /修复时修改的文件.*check\.mjs/)
+    const withdrawn = card + ".querySelector('[data-detail^=removed-]')"
+    const expected = 'boundary.mjs:3　' + regression
+    assert.equal(await evaluate(withdrawn + '.open'), false)
+    await evaluate(withdrawn + ".querySelector('summary').click();true")
+    assert.equal(await evaluate(withdrawn + ".querySelector('.prose').textContent"), expected)
     await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 830, deviceScaleFactor: 1, mobile: false })
-    await evaluate(removed + ".scrollIntoView({block:'center'});true")
+    await evaluate(withdrawn + ".scrollIntoView({block:'center'});true")
+    assert.ok(await evaluate(withdrawn + '.scrollWidth <= ' + withdrawn + '.clientWidth'))
     assert.ok(await evaluate(removed + '.scrollWidth <= ' + removed + '.clientWidth && main.scrollWidth <= main.clientWidth'))
     await capture('quality-restored-narrow')
     await cdp('Emulation.clearDeviceMetricsOverride')
-    await evaluate(`${card}.querySelector('summary').click(); ${card}.scrollIntoView({block:'center'}); true`)
+    await evaluate(`${card}.querySelector('[data-detail^=refs-] summary').click(); ${card}.scrollIntoView({block:'center'}); true`)
     assert.match(await evaluate(`${card}.innerText`), /checkout.mjs:2/)
     await capture('quality-pass')
     const history = [[failing.input.lastRealTest.id, '700 !== 900'], [second.input.lastRealTest.id, '订单运费验收通过']]
@@ -1747,6 +1761,7 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
     await launch()
     await until('重开窗口可查看已完成的复核', () => evaluate(`main.dataset.goal === '${id}' && !!${card}`))
     assert.match(await evaluate(removed + '.innerText'), /修复时修改的文件.*check\.mjs/)
+    assert.equal(await evaluate(withdrawn + ".querySelector('.prose').textContent"), expected)
     assert.deepEqual(await evaluate(`[...${card}.querySelectorAll('[data-check]')].map(link => link.dataset.check)`), history.map(([id]) => id))
     assert.equal(qualityRequests.length, 5)
     t.diagnostic('独立复核跨段查到运费反例，补测失败后修复、再验收、再审和完成前复验通过。重开保留失败和通过记录，长路径在窄屏可读')
