@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { disposition, retryTime } from './model-policy.mjs'
 import { estimateTokens, fitContext } from './context.mjs'
 import { activeTask, advancePlan, planBrief, planInstructions, repairPlan, restartPlan } from './plan.mjs'
-import { repairInstructions, reviewInstructions } from './quality-review.mjs'
+import { removedRepairChanges, repairInstructions, reviewInstructions } from './quality-review.mjs'
 
 export const defaultContext = 244000
 
@@ -171,6 +171,22 @@ function guardFor(goal) {
     prepare: round >= goal.rounds || tokens + growth >= goal.contextTokens }
 }
 
+// A checked worker result may be newer than the last committed model instruction.
+function reconciledStep(goal, task) {
+  const record = goal.errors.findLast(error => error.action === 'reconciled')
+  if (!record?.check?.id || record.afterStep !== goal.checkpoints.length || record.attemptId !== record.check.id ||
+      record.session?.qualityStage !== goal.quality?.stage || (record.cycle ?? record.session?.cycle) !== goal.plan?.cycle ||
+      record.task?.id !== task?.id || (record.task?.revision ?? 0) !== (task?.revision ?? 0)) return
+  const { purpose, id } = record.check
+  if (purpose !== 'model' && purpose !== 'tool') return
+  const report = purpose === 'tool' ? goal.lastCommand : goal.lastRealTest
+  if (!report || report.id !== id || report.passed !== record.check.passed) return
+  const label = purpose === 'tool' ? '工具命令' : '验收'
+  if (report.reason) return '请先核对上次' + label + '的退出原因与当前文件，再判断如何继续。'
+  if (report.passed) return '上次' + label + '已通过，核对报告和当前文件后继续未完成的工作。'
+  return '上次' + label + '失败，先核对已确认的报告和当前文件，再修正未通过的部分。'
+}
+
 function nextStep(goal, last) {
   if (goal.quality?.stage === 'reviewing') return last?.result.next || '核对代码差异和调用点，构造边界输入，独立检查验收是否充分。'
   const newNotes = last && goal.notes.length > (last.input.notes?.length ?? 0)
@@ -178,8 +194,10 @@ function nextStep(goal, last) {
       last.input.plan?.stage !== 'planning' || newNotes)) {
     return '按最新要求核对已有成果和未完成的工作，重新规划。'
   }
-  if (last?.review?.verdict === 'revise' && goal.quality?.stage === 'repairing') return '先复现复核发现的反例，再修复并重新验收。'
   const task = activeTask(goal.plan)
+  const recovered = !newNotes && reconciledStep(goal, task)
+  if (recovered) return recovered
+  if (last?.review?.verdict === 'revise' && goal.quality?.stage === 'repairing') return '先复现复核发现的反例，再修复并重新验收。'
   if (task && (last?.input.plan?.task?.id !== task.id || last.input.plan.task.revision !== task.revision)) {
     return '按当前分工执行「' + task.title + '」，核对最新要求与已有成果。'
   }
@@ -242,12 +260,13 @@ function reportInput(check) {
 }
 
 // Recovery may have a finished worker report even when the model checkpoint was interrupted.
-function rememberFailedTest(goal, check, addedFiles = goal.quality?.addedFiles) {
+function rememberFailedTest(goal, check) {
   const { quality, inFlight } = goal
   if (quality?.stage !== 'repairing' || quality.failedTest || inFlight.reportError ||
       check?.purpose !== 'model' || check.id !== inFlight.id || check.reason !== null || !check.exitCode) return
+  const { addedFiles = [], modifiedFiles } = inFlight.repairFiles ?? quality
   quality.failedTest = { id: check.id, exitCode: check.exitCode, editedFiles: inFlight.edits || [],
-    addedFiles: addedFiles || [], output: check.output.slice(-1500).toWellFormed() }
+    addedFiles, ...(modifiedFiles?.length && { modifiedFiles }), output: check.output.slice(-1500).toWellFormed() }
   delete quality.addedFiles
 }
 
@@ -272,7 +291,7 @@ export function acknowledgeUnknown(goal, note, edits) {
     const { id, passed, reason, exitCode, argv, workerPid, startedAt, finishedAt } = report
     check = { id, passed, reason, exitCode, purpose: reportPurpose, argv, workerPid, startedAt, finishedAt }
   }
-  if (phase === 'check') rememberFailedTest(goal, goal.lastRealTest)
+  if (check?.purpose === 'model') rememberFailedTest(goal, report)
   // Older versions saved the action before counting the model reply. A manual finish has no sessionId.
   if (!answered && phase && sessionId === goal.session.id) goal.session.turns++
   goal.errors.push({
@@ -356,7 +375,7 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
         goal.lastCommand = codeRun.check
       } else {
         goal.lastRealTest = codeRun.check
-        rememberFailedTest(goal, codeRun.check, codeRun.addedFiles)
+        rememberFailedTest(goal, codeRun.check)
       }
     }
     goal.readFiles = codeRun.reads
@@ -426,7 +445,7 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
     if (goal.plan) delete goal.plan.failedChecks
     delete goal.quality.failedChecks
     delete goal.quality.addedFiles
-    if (codeRun.missingFiles?.length) goal.quality.failedTest.missingFiles = codeRun.missingFiles
+    if (codeRun.verifiedFiles) Object.assign(goal.quality.failedTest, removedRepairChanges(goal.quality.failedTest, codeRun.verifiedFiles))
     Object.assign(goal.quality, { stage: 'reviewing', candidateStep: goal.checkpoints.length, errorStart: goal.errors.length })
     changeRole(goal, '验收通过，进入独立复核')
   } else if (result.status === 'done' && !newNotes) {

@@ -170,7 +170,11 @@ function qualityReport(step, index) {
   const limited = changes.truncated || changes.referencesTruncated
   const report = input.lastRealTest
   const failure = failedTest ? `<button type="button" data-action="tab" data-tab="checks" data-check="${esc(failedTest.id)}">修复时的失败记录 · 退出码 ${esc(failedTest.exitCode)}${icon('chevron-right')}</button>` : ''
-  const missing = failedTest?.missingFiles?.length ? `<p class="prose missing-files">失败时新增的文件已不在当前差异中，需核对替代用例。${esc(failedTest.missingFiles.join('、'))}</p>` : ''
+  const removed = [
+    failedTest?.missingFiles?.length && '修复时新增的文件　' + failedTest.missingFiles.join('、'),
+    failedTest?.restoredFiles?.length && '修复时修改的文件　' + failedTest.restoredFiles.join('、')
+  ].filter(Boolean)
+  const missing = removed.length ? `<p class="prose missing-files">这些文件在验收失败后已移出本次变更。请确认测试仍覆盖原反例。<br>${esc(removed.join('\n'))}</p>` : ''
   return `<section class="quality-report" data-verdict="${passed ? 'pass' : 'revise'}" aria-label="独立复核报告">
     <div class="row between"><h3>${icon(passed ? 'circle-check' : 'rotate-ccw')}${passed ? '独立复核通过' : '发现反例，交回修复'}</h3>
       <div class="row">${failure}<button type="button" data-action="tab" data-tab="checks" data-check="${esc(report.id)}">查看验收报告${icon('chevron-right')}</button></div></div>

@@ -4,6 +4,8 @@
 
 ## 当前已完成
 
+- **0.3.19 处理代码冲突、测试撤回和中断后的下一步。** 过期编辑按剩余预算重试。修复中的失败验收保留当时有差异的新增和修改路径，复审时可沿报告 ID 核实用例是否迁移。命令已结束、检查点未提交时，人工核对后按命令结果续做。正式包在本机固定回复下按默认 100 轮完成 104 轮编码，第 101 轮接手失败构建。官方 Codex 对照跑完 5 轮、3 个原生线程，规划任务跑完 15 轮、10 段。指定上游最近一次真实请求为 047 轮的 HTTP 403。详见 0.3.19 小节。
+
 - **0.3.18 让主会话重新规划时找回上一次分工的执行记录。** 追问、暂停、重启后，主会话按最新要求核对旧任务的修订、编辑文件与命令结果。桌面可从“此前的子任务”打开原报告。正式包使用本机固定回复完成 54 轮、30 段的三周期编码演练，并用官方 Codex 完成 11 轮、8 个原生线程的换段与报告读取。指定上游最近一次真实请求为 047 轮的 HTTP 403。详见 0.3.18 小节。
 
 - **0.3.17 修正大段代码后的原生换段、请求恢复时的检索和重复命令判定。** 0.3.16 便携版复现了服务拒绝后旧检索行与最新正文矛盾。0.3.17 在同一目标恢复后读到更新后的费率 41，保留人工编辑再修正到 42，通过独立复核、完成前复验及 101 项断言。演练使用官方 Codex 与本机固定回复。指定上游最近一次真实请求仍为 047 轮记录的 403。详见下方 0.3.17 小节。
@@ -119,6 +121,21 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.19 编码冲突重试、失败测试和中断接续（2027-01-01）
+
+从 `cd42695` 接续，沿用存档格式 1 至 10。050 轮对照了两个指定项目的新版本。Pirten 会话交接 0.11.1 强调恢复前核对现场和有效证据，Pirten Orchestrator 0.1.4 的公开说明强调工具完成后再交接。本项目由后台分别记录派发、答复计轮和命令完成状态。新段沿用同一个目标和工作树，独立复核和角色转换也会开启新段。验证用的新增回复来自本机固定服务，Git、Node 和便携版 CLI 实际执行。下列 artifacts 链接均为本机验收材料。[会话交接](https://github.com/yunhanhai/magpie-handoff/blob/b2c7d8d8898006b972d29e1d79e47d2c6717c6ec/README.md) · [Pirten Orchestrator](https://github.com/wzj1122/pirten-orchestrator/blob/6697af6644195d96ae2ff960770a8be49ad8a3ca/README.md)
+
+- **默认 100 轮。** 重制包用内置 Node 提交代码目标，省略轮数和上下文参数，读取到 100 轮和 244,000 token。分页检索 `ledger.mjs` 中的 1,980 笔订单，第 100 轮准备交接，构建因手续费类型错误退出 2。第 101 轮由轮数上限触发新会话，收到原失败报告、`FEE001` 文件行列、源码、已核对的 413,820 分小计和下一步。按摘要局部修改手续费为整数 120 后构建通过。第 102 轮自动验收，第 103、104 轮独立复核，再确认完成。实际 104 次请求、104 个检查点，段长为 100、2、2，四次命令退出码依次为 2、0、0、0，最终应收 413,940 分。峰值估算 149,992 token。该案例使用本机固定 Chat Completions，实测 ZIP 对应最后同步交接文档前的构建。[默认上限实测](artifacts/audit-050-default.json) · [日志](artifacts/audit-050-default.log) · [实测包清单](artifacts/audit-050-release-rebuilt.json)
+- **构建和回归。** `npm.cmd test` 首轮通过 261／261。补入中断接续和旧档核对后，完整回归通过 263／263，失败、取消、跳过均为 0。`npm.cmd run dist:win` 生成 Windows x64 未签名预览版和源码包。首包与补齐旧档回退前的中间包已分别留作对照。重制包校验覆盖 2,057 个便携文件、52 个应用文件与 79 个源码文件。最终交接文档随包同步。[首轮](artifacts/audit-050-tests.log) · [最终回归](artifacts/audit-050-tests-final.log) · [构建](artifacts/audit-050-build-release.log) · [压缩包校验](artifacts/audit-050-release-final.json) · [交付记录](artifacts/audit-050-final.json)
+- **桌面复核。** Windows 桌面套件初测和重制包复验均通过，各用 57 次模拟请求。复核卡显示已还原的 `check.mjs` 和保留用例的 `boundary.mjs`，能分别打开失败和成功报告。重开后路径与两个报告 ID 一致，390 × 830 CSS 视口下提示和长路径可换行。[桌面复验](artifacts/audit-050-desktop-suite-recheck1.log) · [宽屏](artifacts/desktop-0.3.19/quality-pass.png) · [窄屏](artifacts/desktop-0.3.19/quality-restored-narrow.png)
+- **本机启动。** [Open-Coding-0.3.19.cmd](artifacts/Open-Coding-0.3.19.cmd) 使用 data/coding。验证了启动、查询、停止的互斥锁，附接独立网关后停止客户端保留网关。入口自启网关后关窗再开，两次诊断连接同一后台。5 个窗口和全部测试自有进程均已退出。已存设置、旧版网关归属和原 GUI 均已核对。入口验证新增模型请求 0。[本机说明](artifacts/Start-Coding-0.3.19.md) · [启动验收](artifacts/audit-050-launcher-desktop-recheck1.json)
+- **文件冲突和轮数。** 0.3.18 遇到相同的过期编辑，文件名 `billing.mjs`、`checkout-price.mjs`、`context_length_exceeded.mjs` 分别导致停止、重试、换段。新版只对有 HTTP 状态或原生服务来源的错误解析配额和会话提示，仍识别明确的服务错误码。三个目标都按预算重试，各完成 5 轮，段长 2、2、1。保留后加的人工注释，将单价从 150 分改为 175 分，两件合计 350 分。9 份命令报告均通过。[旧包](artifacts/audit-050-policy-0.3.18.json) · [新版](artifacts/audit-050-policy-0.3.19-recheck1.json) · [修复前 0／3](artifacts/audit-050-policy-before.log) · [修复后 3／3](artifacts/audit-050-policy-after.log) · [相关回归 9／9](artifacts/audit-050-policy-related.log)
+- **官方 Codex 0.180.0 原生线程。** 便携包调用官方 app-server，本机模拟 Magpie、Responses 和人工修改。第 2 轮拟改两个文件，第二个文件的摘要已过期。预检保留两个文件，工具启动 0 次。旧包到此受阻。新版使用 1 次重试，因上段已满 2 轮，第 3 轮开启新线程重读两处源码。第 4 轮按新摘要修改，保留 35 分手续费，构建一次。第 5 轮再换线程，读到 `build due=335`。5 份回复、5 个检查点、3 个原生线程，3 份命令报告与 202 项独立断言通过。[旧包](artifacts/audit-050-native-case-0.3.18.json) · [新版](artifacts/audit-050-native-case-0.3.19-recheck1.json)
+- **修复时撤回测试。** 只收集最近一次退回后已确认的文件写入，包含已核对的中断写入。启动验收前与当前 Git 差异求交，随在途记录保存。首次正常退出且返回非零的验收保留新增和修改路径。复验时已退出差异的部分分别列入 `missingFiles` 和 `restoredFiles`。旧包在 `check.mjs` 被还原后漏掉这条线索，固定回复返回受阻。新版每段 1 轮，13 次派发含一次模拟 403，12 份答复对应 12 个检查点，6 次按轮数换段。重启后复核能按 ID 读回 `700 !== 900`，发现 1001 克用例被撤回，再退回补测。复核顺序为退回、退回、通过。5 份命令报告逐项核对，独立验算 2,501 项。路径退出差异提示复核等效覆盖，同一文件仍有差异时，单条断言的去留需要结合源码判断。[旧包](artifacts/audit-050-quality-0.3.18.json) · [新版](artifacts/audit-050-quality-0.3.19-recheck1.json) · [修复前 0／2](artifacts/audit-050-repair-before.log) · [修复后 2／2](artifacts/audit-050-repair-after.log)
+- **迁移测试与规划。** 正式 CLI 的 `--plan --quality-review --rounds 2` 完成 15 轮、10 段，段长为 1、1、1、2、2、2、2、1、2、1。第 6、7、10 段由轮数触发。第 7 轮用已授权的 Git 命令暂存已有测试，第 8 轮单独验收失败。第 9 轮还原原文件和索引，把同一断言移到 `boundary.test.mjs`。第 15 轮跨段读回第 8 轮失败报告、原修复任务和第 12 轮成功报告，确认两个文件都已执行。重启增发 0，最终完成。7 份报告与原件一致，独立验算 2,501 项通过。[正式包规划报告](artifacts/audit-050-plan-0.3.19-recheck1.json)
+- **命令完成与检查点之间中断。** 在隔离工程中用验收进程保存实际在途快照，命令报告落盘、停止后台后恢复该快照，模拟检查点尚未提交。首包核对后已取回失败报告，但新会话还沿用“运行验收”的旧待办。新版根据最近核对结果、角色、周期、任务修订与检查点位置提示先核对失败报告再修正，保留上一轮原文。重启增发和增命令均为 0，普通继续被拦截。核对后完成 12 个有效段、11 个检查点和 1 条已核对报告。5 次命令逐项匹配，无重放。另三份副本改动进程 ID、参数或用途后均被拒收。旧档缺少顶层周期时从来源会话恢复，初始修订按 0 处理。内存对照覆盖 4 种元数据、2 个版本、32 次显式换段观察。[首次复现](artifacts/audit-050-recovery-0.3.19.json) · [重制包复验](artifacts/audit-050-recovery-0.3.19-recheck1.json) · [旧档对照](artifacts/audit-050-cycle.json) · [修复前 0／2](artifacts/audit-050-next-before.log) · [旧档补验 1／2](artifacts/audit-050-next-legacy-before.log) · [修复后 2／2](artifacts/audit-050-next-legacy-after.log)
+- **真实材料和服务边界。** 用新版便携包离线解析 046 轮真实任务的 9 份历史答复，5 份数组证据和当时被拒收的 2 份复核均通过解析。047 轮的指定上游最后一次实际请求返回 HTTP 403，提示仅支持官方交互式客户端。新版 CLI 读回冻结副本，原目标仍为 1 次派发、0 份回复、0 检查点，原始字节和工作树一致。050 轮新增真实模型请求 0。指定服务当前可用性、真实模型自主编码和复核表现、长链续跑及费用仍待在线验收。[历史答复回放](artifacts/audit-050-evidence-replay.json) · [上游原记录](artifacts/audit-047-provider-result.json) · [新版读回](artifacts/audit-050-readback-recheck1.json) · [离线核对](artifacts/audit-050-live-inspection.json)
 
 ### 0.3.18 重新规划与历史任务回看（2027-01-01）
 
@@ -1268,6 +1285,8 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 项目环境脚本将临时目录、npm 缓存和默认数据目录分别指向 `scratch\tmp`、`scratch\npm-cache` 和 `data\`。M1 的进程与磁盘测试使用两步演示执行器，M2 的模拟服务覆盖跨会话与限流，M3 已运行真实代码验收命令。线上模型质量、机器并发能力和与 Hermes 的同条件对比仍待后续验证。
 
 ## 下一步可直接执行
+
+0.3.19 接手先核对 Git 状态和两个公开 main。在同一 PowerShell 运行 `. ./scripts/project-env.ps1`，再用 `& ./artifacts/verify-0.3.19.ps1` 核对两个 ZIP，用 `node scratch/write-050-release.mjs --cases-only` 检查本机证据。可用 `node scratch/050-native/native.mjs 0.3.19 -recheck2`、`node scratch/050-plan/plan.mjs 0.3.19 -recheck2`、`node scratch/050-recovery-recheck1.mjs 0.3.19 -recheck2` 在新目录复演，重复运行应更换后缀。用 `node scratch/050-live.mjs --inspect` 离线核对 047 轮原目标。待服务方确认支持当前官方客户端的接入方式，在私有网关空闲时用 `node scratch/050-live.mjs --continue-checked` 继续原任务，比较实际交接、工具执行、独立验算和费用。日常入口与验收目标分别使用独立数据目录。
 
 0.3.18 接手先核对工作树和两个公开 main，在同一 PowerShell 运行 `. ./scripts/project-env.ps1`。用 `& ./artifacts/verify-0.3.18.ps1` 核对两个压缩包。本机可用 `node scratch/049-plan.mjs 0.3.18 -recheck1`、`node scratch/049-native/native.mjs -recheck1`、`node scratch/049-desktop-recheck1.mjs 0.3.18 -recheck2` 重放长规划、原生换段和桌面回看，重复演练更换后缀。用 `node scratch/049-live.mjs --inspect` 离线核对 047 轮原目标。指定上游确认支持当前接入方式后，在私有网关空闲时用 `node scratch/049-live.mjs --continue-checked` 验证实际续跑、工具调用、换线程、独立验算及计费。日常编程入口与验收目标分开存放。
 

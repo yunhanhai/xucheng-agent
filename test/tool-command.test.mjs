@@ -329,6 +329,36 @@ test('文件预检失败阻止工具启动，未通过的读取和检索请求�
   assert.deepEqual((await f.run('checks', goal.id)).checks, [])
 })
 
+test('本地路径含 billing 的过期编辑按预算重试，跨段重读后只构建一次', async t => {
+  const path = 'billing.mjs'
+  const initial = 'export const price = 150\n'
+  const updated = '// 用户补充\n' + initial
+  const f = await project(t, (res, { input }, n) => {
+    if (n === 1 || n === 3) return reply(res, { ...progress('working', '核对单价'), readFiles: [path] })
+    if (n === 2 || n === 4) {
+      const file = input.code.contents.find(item => item.path === path)
+      assert.equal(file.text, n === 2 ? initial : updated)
+      if (n === 2) writeFileSync(join(input.workspace.path, path), updated)
+      return reply(res, { ...progress('working', '更新单价并构建'), runCommand: build,
+        edits: [{ path, beforeSha256: file.sha256, replacements: [{ before: '150', after: '175' }] }] })
+    }
+    assert.equal(n, 5)
+    assert.equal(input.lastCommand.output, 'build ok')
+    reply(res, progress('done', '单价已修正', '两件商品合计 350 分'))
+  }, {
+    [path]: initial, 'build.mjs': "console.log('build ok')\n",
+    'check.mjs': "import assert from 'node:assert/strict'\nimport { price } from './billing.mjs'\nassert.equal(price * 2, 350)\n"
+  })
+  const goal = await f.submit('调整单价', '--rounds', '2', '--retries', '1')
+  const review = await f.state(goal.id, 'review')
+  assert.deepEqual(review.errors.map(error => [error.code, error.action]), [['INVALID_PROGRESS', 'retry']])
+  assert.deepEqual(f.requests.map(call => call.input.session.number), [1, 1, 2, 2, 3])
+  assert.match(f.requests[2].input.session.reason, /轮数上限/)
+  assert.equal(readFileSync(join(goal.workspace, path), 'utf8'), updated.replace('150', '175'))
+  assert.equal((await f.run('checks', goal.id)).checks.filter(check => check.purpose === 'tool').length, 1)
+  assert.equal(review.lastRealTest.passed, true)
+})
+
 test('换段遇到 403 后重启继续、429 后自动重试，检索和文件同步更新且不重放工具', async t => {
   const search = { query: 'shipping', path: 'source.txt', offset: 1 }
   const f = await project(t, (res, { input }, n) => {

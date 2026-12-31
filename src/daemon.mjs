@@ -14,7 +14,7 @@ import { codeActions, codeContext, editHashes, searchCode, validateEdits, writeE
 import { verifyCode } from './acceptance.mjs'
 import { CodeReview } from './code-review.mjs'
 import { qualityEvidence } from './quality-evidence.mjs'
-import { checkCandidate, hiddenEdits, readVerdict } from './quality-review.mjs'
+import { checkCandidate, hiddenEdits, readVerdict, repairFiles } from './quality-review.mjs'
 import { environmentChecks } from './diagnostics.mjs'
 import { listChecks, readCheck } from './check-history.mjs'
 import { isDeepStrictEqual } from 'node:util'
@@ -251,8 +251,13 @@ async function modelTurn(id, signal, freshSearch) {
     }
     if (command || finalCheck || actions.runTest && (!active.plan || active.plan.stage === 'executing')) {
       const purpose = command ? 'tool' : 'model'
+      const captureRepair = !command && active.quality?.stage === 'repairing' && !active.quality.failedTest
+      const repairView = captureRepair && (before ?? await snapshot(active))
+      signal.throwIfAborted()
+      if (!current()) return
       store.change(id, goal => {
         goal.inFlight.phase = 'check'
+        if (repairView) goal.inFlight.repairFiles = repairFiles(goal, repairView.files)
         if (command) Object.assign(goal.inFlight, { purpose, argv: command })
       })
       check = await verifyCode(active, active.inFlight.id, signal, (workerPid, report) => {
@@ -266,17 +271,11 @@ async function modelTurn(id, signal, freshSearch) {
           run.error = '验收期间工作树发生变化，请核对改动后重新验收。'
           run.errorCode = 'WORKSPACE_CHANGED'
         } else check.workspaceHash = after.hash
-        const quality = store.get(id).quality
-        if (quality?.stage === 'repairing' && purpose === 'model') {
-          if (!check.passed) run.addedFiles = quality.addedFiles?.filter(path => after.files.includes(path))
-          else if (before && quality.failedTest) {
-            run.missingFiles = quality.failedTest.addedFiles?.filter(path => !after.files.includes(path))
-          }
-        }
+        if (finalCheck && check.passed && active.quality?.failedTest) run.verifiedFiles = after.files
       }
     }
   } catch (error) {
-    if (!signal.aborted) {
+    if (!signal.aborted && current()) {
       if (error instanceof CommandError) return complete({ ...run, error: error.message })
       store.change(id, goal => {
         goal.state = 'blocked'
@@ -405,7 +404,8 @@ function desktopGoal(goal) {
       input.quality = { stage }
       input.notesCount = step.input.notes.length
       if (step.review && changes) {
-        if (failedTest) input.quality.failedTest = { id: failedTest.id, exitCode: failedTest.exitCode, missingFiles: failedTest.missingFiles }
+        if (failedTest) input.quality.failedTest = { id: failedTest.id, exitCode: failedTest.exitCode,
+          missingFiles: failedTest.missingFiles, restoredFiles: failedTest.restoredFiles }
         const { totalFiles, truncated, references, referencesTruncated } = changes
         input.quality.changes = { totalFiles, truncated, references, referencesTruncated }
       }

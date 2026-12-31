@@ -8,7 +8,8 @@ export const reviewInstructions = '你正在新会话里做独立的只读代码
   '先检查实现、调用方、缺失的测试和已有测试是否被削弱。truncated 或 referencesTruncated 表示预览不全，请按需补查。每次 working 都要用 search、readFiles、readChecks 或 listChecks。' +
   '禁止编辑、运行命令或重新规划。主动构造有区分力的边界输入，独立推导期望，按代码核对实际行为。' +
   '考虑空值、临界值、顺序、重复、整数中间结果溢出、失败恢复和兼容性中与需求有关的情形。复审需重新检验 quality.issue。' +
-  'quality.failedTest 是退回修复后实际失败的验收记录。核对其输出、原反例、相关测试和重新验收结果。若 missingFiles 非空，请查证缺失用例有无等效覆盖。缺少失败记录时说明验证范围。' +
+  'quality.failedTest 是退回修复后实际失败的验收记录。核对其输出、原反例、相关测试和重新验收结果。缺少失败记录时说明验证范围。' +
+  'missingFiles 和 restoredFiles 分别是失败时新增和修改过、复验时已离开差异的路径。请读取相关测试和失败报告，核实原反例是否仍有等效覆盖。' +
   '有明确缺陷用 revise，证据足够且符合需求才用 pass。无法判断时继续读取，确需用户帮助用 blocked。' +
   'done 时除 summary、answer、非空字符串 evidence，还必须提供顶层 review 对象，含 verdict（pass 或 revise）、scenario（具体输入或步骤）、' +
   'expected（期望）、actual（实际行为或代码推导）、impact（受影响的调用方或接口）、paths（本次复核看到的项目相对路径数组，' +
@@ -18,6 +19,38 @@ export const reviewInstructions = '你正在新会话里做独立的只读代码
 
 export const repairInstructions = '根据 quality.issue 的具体反例，先核对相关调用，再补一个能暴露问题的回归用例，' +
   '用已授权的验收命令复现失败，修正实现并复测。保留已有测试和接口。缺少可执行的测试入口时，说明检查依据和未测范围。'
+
+const pathKey = path => process.platform === 'win32' ? path.toLowerCase() : path
+
+// A failing test can run several sessions after the edit that introduced it.
+// Freeze only confirmed writes from this repair that still differ at test launch.
+export function repairFiles(goal, files) {
+  const start = goal.checkpoints.findLastIndex(step => step.review?.verdict === 'revise') + 1
+  const edited = new Set(goal.checkpoints.slice(start).flatMap(step => step.editedFiles || []).map(pathKey))
+  for (const error of goal.errors) {
+    if (error.action === 'reconciled' && error.afterStep >= start && error.session?.qualityStage === 'repairing') {
+      for (const path of error.editedFiles || []) edited.add(pathKey(path))
+    }
+  }
+  for (const path of goal.inFlight.writtenFiles || []) edited.add(pathKey(path))
+  const added = new Set((goal.quality.addedFiles || []).map(pathKey))
+  const addedFiles = [], modifiedFiles = []
+  for (const path of files) {
+    const key = pathKey(path)
+    if (!edited.has(key)) continue
+    if (added.has(key)) addedFiles.push(path)
+    else modifiedFiles.push(path)
+  }
+  return { addedFiles, modifiedFiles }
+}
+
+export function removedRepairChanges(failedTest, files) {
+  const current = new Set(files.map(pathKey))
+  const absent = path => !current.has(pathKey(path))
+  const missingFiles = failedTest.addedFiles?.filter(absent)
+  const restoredFiles = failedTest.modifiedFiles?.filter(absent)
+  return { ...(missingFiles?.length && { missingFiles }), ...(restoredFiles?.length && { restoredFiles }) }
+}
 
 // Only count sources delivered to this reviewer, after context compaction and across handoffs.
 function checkSources(paths, changedFiles, inputs) {

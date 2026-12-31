@@ -116,6 +116,60 @@ test('模型发送清除验收与工具缓存的伪造来源，旧存档同段�
   assert.deepEqual(goal.checkpoints[0], savedCheckpoint)
 })
 
+test('中断核对后按刚完成的验收或工具报告续做，保留旧检查点的原始下一步', () => {
+  const stale = '运行命令复现问题'
+  for (const [purpose, passed, reason, expected] of [
+    ['model', false, null, /验收失败.*修正/], ['tool', false, null, /工具命令失败.*修正/],
+    ['model', true, null, /验收.*通过/], ['tool', true, null, /工具命令.*通过/],
+    ['tool', false, 'cancelled', /退出原因/]
+  ]) {
+    const { goal, code } = plannedTurnFixture()
+    const { handoff } = beginTurn(goal, {}, code)
+    const result = { ...progress('working', '准备完毕'), next: stale }
+    completeTurn(goal, result, handoff, { reads: [] }, {})
+    beginTurn(goal, {}, code)
+    const argv = purpose === 'tool' ? ['node', 'build.mjs'] : goal.testCmd
+    Object.assign(goal.inFlight, { phase: 'check', purpose, argv })
+    const report = { id: goal.inFlight.id, purpose, argv, passed, reason, exitCode: passed ? 0 : 1, output: 'checked' }
+    if (purpose === 'tool') goal.lastCommand = report
+    else goal.lastRealTest = report
+    acknowledgeUnknown(goal, '已核对报告')
+    goal.rounds = 2
+    const resumed = beginTurn(goal, {}, code).handoff
+    assert.equal(resumed.lastProgress.next, stale)
+    assert.match(resumed.next, expected)
+    completeTurn(goal, progress('working', '已核对输出'), resumed, { reads: [] }, {})
+    assert.equal(beginTurn(goal, {}, code).handoff.next, '继续核对')
+  }
+})
+
+test('新修订、缺失报告和无关核对记录不能把旧验收用作当前下一步', () => {
+  const { goal, task, code } = plannedTurnFixture()
+  beginTurn(goal, {}, code)
+  goal.inFlight.phase = 'check'
+  goal.lastRealTest = { id: goal.inFlight.id, purpose: 'model', passed: false, reason: null, exitCode: 1, output: 'old' }
+  acknowledgeUnknown(goal, '旧任务验收失败')
+  assert.match(beginTurn(structuredClone(goal), {}, code).handoff.next, /验收失败/)
+  const legacy = structuredClone(goal)
+  delete legacy.errors[0].cycle
+  delete legacy.errors[0].task.revision
+  assert.match(beginTurn(legacy, {}, code).handoff.next, /验收失败/)
+  for (const change of [
+    other => { other.errors[0].attemptId = 'other' },
+    other => { delete other.lastRealTest },
+    other => { other.lastRealTest.id = 'different' },
+    other => { other.errors[0].session.qualityStage = 'repairing' },
+    other => { other.errors[0].cycle-- },
+    other => { other.errors.push({ action: 'reconciled', message: '本次结果未知' }) }
+  ]) {
+    const other = structuredClone(goal)
+    change(other)
+    assert.match(beginTurn(other, {}, code).handoff.next, /当前分工/)
+  }
+  task.revision++
+  assert.match(beginTurn(goal, {}, code).handoff.next, /当前分工/)
+})
+
 test('冻结任务快照在派发后保留完整旧要求和周期，修改当前任务不会改写恢复记录', () => {
   const { goal, task, code } = plannedTurnFixture()
   const frozen = structuredClone(task)
@@ -740,4 +794,32 @@ test('Retry-After 支持 HTTP 日期；停止类与明确会话错误优先于�
   assert.equal(disposition({ status: 429, type: 'insufficient_quota', message: 'new session' }), 'stop')
   assert.equal(disposition({ status: 501 }), 'stop')
   assert.equal(disposition({ code: 'TRANSPORT' }), 'retry')
+})
+
+test('本地路径中的配额与会话字样不改变重试或停止决定', () => {
+  for (const path of ['billing.mjs', '每日限额/金额.ts', 'context_length_exceeded.mjs', '会话轮数上限.md']) {
+    const message = '文件内容已变化，请重新读取：' + path
+    for (const code of ['INVALID_PROGRESS', 'NO_PROGRESS']) {
+      assert.equal(disposition({ code, message }), 'retry', path)
+    }
+    for (const code of ['WORKSPACE', 'WORKSPACE_CHANGED', 'ENOENT', undefined]) {
+      assert.equal(disposition({ code, message }), 'stop', path)
+    }
+  }
+})
+
+test('服务端错误使用状态、错误码和原生提示判断，不能混用本地进度错误', () => {
+  for (const code of ['INVALID_PROGRESS', 'NO_PROGRESS']) {
+    for (const status of [401, 402, 403]) {
+      assert.equal(disposition({ status, code, message: 'Start a new conversation' }), 'stop')
+    }
+    assert.equal(disposition({ status: 400, code, message: 'Invalid request' }), 'stop')
+    assert.equal(disposition({ status: 429, code, message: 'Too many requests' }), 'retry')
+    assert.equal(disposition({ status: 429, code, message: 'Billing limit reached' }), 'stop')
+    assert.equal(disposition({ status: 429, code, message: 'Please start a new conversation' }), 'rotate')
+  }
+  assert.equal(disposition({ code: 'context_length_exceeded' }), 'rotate')
+  assert.equal(disposition({ code: 'QUOTA_EXCEEDED' }), 'stop')
+  assert.equal(disposition(codexError({ message: 'Please start a new conversation' }, sampleKey)), 'rotate')
+  assert.equal(disposition(codexError({ message: 'Stream disconnected: insufficient_quota' }, sampleKey)), 'stop')
 })

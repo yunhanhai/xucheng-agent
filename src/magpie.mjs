@@ -94,7 +94,7 @@ export function codexError(error, key) {
   if (info === 'contextWindowExceeded') code = 'context_length_exceeded'
   else if (!status && /stream disconnected|unexpected EOF|error sending request/i.test(message)) code = 'TRANSPORT'
   const after = message.match(/Retry-After:\s*(\d+(?:\.\d+)?|[^\r\n]+?GMT)/i)?.[1]
-  return Object.assign(new Error(message), { code, status: status || undefined, notBefore: retryAfterAt(after) })
+  return Object.assign(new Error(message), { fromProvider: true, code, status: status || undefined, notBefore: retryAfterAt(after) })
 }
 
 // A native thread can contain many turns. Only the latest usage describes its active context.

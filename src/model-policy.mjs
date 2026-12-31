@@ -1,13 +1,15 @@
 // Error classification and backoff adapted from Xucheng Desk (MIT, see LICENSES/xucheng-desk.txt).
 export function disposition(error) {
   const { status, code, message } = error
-  const detail = [code, error.type, message].join(' ')
+  // Local validation messages can contain arbitrary project and file names.
+  const fromProvider = status != null || error.fromProvider === true
+  const detail = [code, error.type, fromProvider ? message : ''].join(' ')
   if ([401, 402, 403].includes(status) ||
       /^(?:AUTH|QUOTA|QUOTA_EXCEEDED|BILLING_HARD_LIMIT_REACHED)$/i.test(code) ||
       /insufficient[_ ](?:quota|balance|credit)|billing|account[_ ]quota|daily[_ ](?:quota|limit)|余额不足|账户配额|每日限额/i.test(detail)) return 'stop'
   if (/context_(?:window|length)_exceeded|conversation_limit|session_turn_limit|max_conversation_turns|(?:start|open|create) (?:a |another )?new (?:chat|conversation|session)|(?:conversation|session).{0,40}(?:turn|message) limit|maximum context length|context (?:window|length).{0,24}(?:exceeded|too (?:long|large)|full)|(?:会话|对话).{0,12}(?:轮数|轮次).{0,10}(?:上限|限制)|上下文.{0,10}(?:耗尽|过长)/i.test(detail)) return 'rotate'
-  if ([408, 429, 500, 502, 503, 504].includes(status) ||
-      ['TRANSPORT', 'TIMEOUT', 'INVALID_PROGRESS', 'NO_PROGRESS'].includes(code)) return 'retry'
+  if (!fromProvider && ['INVALID_PROGRESS', 'NO_PROGRESS'].includes(code)) return 'retry'
+  if ([408, 429, 500, 502, 503, 504].includes(status) || ['TRANSPORT', 'TIMEOUT'].includes(code)) return 'retry'
   return 'stop'
 }
 
