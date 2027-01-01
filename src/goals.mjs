@@ -60,6 +60,7 @@ function recordSuperseded(goal) {
 
 // Invalidate only a pending model response. A write or check already underway must finish recording its outcome.
 function reconsider(goal) {
+  delete goal.failedCommand
   const restart = ['reviewing', 'repairing', 'passed'].includes(goal.quality?.stage)
   if (!restart && !goal.plan) return
   if (goal.inFlight && (goal.inFlight.phase || goal.state !== 'running')) {
@@ -74,6 +75,7 @@ function reconsider(goal) {
 
 function resetRetries(goal) {
   goal.failures = 0
+  delete goal.failedCommand
   delete goal.failedChecks
   if (goal.plan) delete goal.plan.failedChecks
   if (goal.quality) {
@@ -259,6 +261,7 @@ export class GoalStore {
       task.description = text
       task.revision++
       if (task.state === 'running' && !goal.inFlight?.phase) {
+        delete goal.failedCommand
         recordSuperseded(goal)
         goal.inFlight = null
         if (goal.session.turns) rotate(goal, '子任务已调整')

@@ -20,6 +20,7 @@ const codeSystem = '你是续程 Agent 的代码执行器，在目标专属 Git 
   'path 可限定目录或文件，mode 为 files 时查找路径名。下轮 code.search 给出命中，翻页用 nextOffset 作为 offset。修改公共接口前查找引用和测试。' +
   '用 working 和 readFiles 数组读取，最多16项。每项为路径字符串，或 {path,startLine,endLine}（1起含末行，最多400行）。' +
   '下轮 code.contents 返回 UTF-8 文本和整文件 sha256。有 error 时按提示重新读取。单次整读或片段上限128KiB，搜索、分段和局部替换支持2MiB文件。' +
+  'truncated 表示预算内仅交接了部分行，text 为 null 时本轮未收到原文。按需从 nextStartLine 到 requestedEndLine 分批补读或直接读取诊断行。只看到片段时用局部替换。' +
   '需要查阅早期命令时，用 working 和 readChecks:[报告ID]，每轮最多4个不同ID。下轮 code.checks 返回这些历史报告的命令、退出码、输出和诊断，' +
   '读取失败时带 error，outputTruncated 表示正文有省略。ID 可从计划的 execution.checks 和实际报告取得。历史报告对应执行当时的文件，请核对当前代码与最近验收。' +
   '需要定位报告ID时，用 working 和 listChecks:true 查询目录。下轮 code.checkHistory 返回 checks、totalChecks，按报告ID倒序，每页最多20份。' +
@@ -76,6 +77,7 @@ export function rotate(goal, reason) {
 
 function changeRole(goal, reason) {
   if (goal.executor === 'code') {
+    delete goal.failedCommand
     goal.readFiles = []
     delete goal.readChecks
     delete goal.listChecks
@@ -328,6 +330,19 @@ function sameCommandResult(goal, last, check) {
     isDeepStrictEqual(prior.argv, check.argv) && isDeepStrictEqual(prior.diagnostics, check.diagnostics)
 }
 
+// A narrower preview of the same range (for example after adding a retry error)
+// is not new evidence. A wider preview, a different request or changed bytes are.
+function sameSources(before, after) {
+  if (!before || !after) return before === after
+  return before.length === after.length && after.every((file, index) => {
+    const prior = before[index]
+    if (!file.truncated || !prior.sha256) return isDeepStrictEqual(prior, file)
+    return file.path === prior.path && file.sha256 === prior.sha256 && file.startLine === (prior.startLine ?? 1) &&
+      file.requestedEndLine === (prior.requestedEndLine ?? prior.endLine ?? file.totalLines) &&
+      file.endLine <= (prior.endLine ?? file.totalLines)
+  })
+}
+
 function sameCheckHistory(before, after, lastCheck) {
   if (isDeepStrictEqual(before, after)) return true
   // Repeating a command adds its own report between two directory reads. On a full
@@ -349,7 +364,7 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
     last.input.plan?.stage === input.plan?.stage && last.input.plan?.task?.id === input.plan?.task?.id &&
     last.input.plan?.task?.revision === input.plan?.task?.revision &&
     isDeepStrictEqual(last.input.workspace, input.workspace) && last.input.notes.length === input.notes.length &&
-    isDeepStrictEqual(last.input.code?.contents, input.code?.contents) &&
+    sameSources(last.input.code?.contents, input.code?.contents) &&
     isDeepStrictEqual(last.input.code?.search, input.code?.search) &&
     last.input.code?.lastCommandMatches === input.code?.lastCommandMatches &&
     last.input.code?.lastTestMatches === input.code?.lastTestMatches &&
@@ -366,10 +381,17 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
   })
   if (goal.executor === 'code') {
     const step = goal.checkpoints.at(-1)
+    if (codeRun.changed || newNotes || result.status !== 'working') delete goal.failedCommand
     if (goal.inFlight.edits?.length) step.editedFiles = goal.inFlight.edits
     if (goal.inFlight.patches) step.patches = goal.inFlight.patches
     if (codeRun.check) {
       const { id, passed, reason, exitCode, purpose, argv, workerPid } = codeRun.check
+      // Reads can separate identical failures. Compare before replacing the full report.
+      if (!passed && result.status === 'working' && !newNotes) {
+        const count = sameCommandResult(goal, goal.failedCommand, codeRun.check) ? goal.failedCommand.count : 0
+        goal.failedCommand = { id, count: count + 1 }
+        goal.failures = Math.max(goal.failures, count)
+      } else delete goal.failedCommand
       step.check = { id, passed, reason, exitCode }
       if (purpose === 'tool') {
         Object.assign(step.check, { purpose, argv, workerPid })
@@ -396,6 +418,7 @@ export function completeTurn(goal, result, input, codeRun, { usage, tasks, nativ
   if (newNotes && goal.quality?.stage === 'repairing') {
     restartCoding(goal)
   } else if (goal.plan && (newNotes || revised)) {
+    delete goal.failedCommand
     // A file write already in progress must be recorded before adopting a new brief.
     if (newNotes && goal.plan.stage !== 'planning') replan(goal)
     else if (revised) rotate(goal, '子任务已调整')

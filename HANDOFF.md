@@ -4,6 +4,8 @@
 
 ## 当前已完成
 
+- **0.3.21 支持大批源码分段交接和补读。** 旧版两次卡在同一目标，新版在原预算下读完 9 份明细，修正构建错误并验收 10,800 笔订单。重复失败的工具或提前验收跨只读轮次累计失败次数。默认 100 轮案例在第 101 轮接手失败构建。详见 0.3.21 小节。
+
 - **0.3.20 复核可找回失败时新增、复验时被撤回或改写的代码行。** 同一文件仍有其他改动时，复核会话和桌面都能看到原路径、失败时的行号和原文。正式包分别演练了遗漏断言、跨文件迁移和等效改写，默认 100 轮案例在第 101 轮接续失败构建。使用本机固定回复，指定服务的真实任务仍停在 047 轮的 HTTP 403。详见 0.3.20 小节。
 
 - **0.3.19 处理代码冲突、测试撤回和中断后的下一步。** 过期编辑按剩余预算重试。修复中的失败验收保留当时有差异的新增和修改路径，复审时可沿报告 ID 核实用例是否迁移。命令已结束、检查点未提交时，人工核对后按命令结果续做。正式包在本机固定回复下按默认 100 轮完成 104 轮编码，第 101 轮接手失败构建。官方 Codex 对照跑完 5 轮、3 个原生线程，规划任务跑完 15 轮、10 段。指定上游最近一次真实请求为 047 轮的 HTTP 403。详见 0.3.19 小节。
@@ -123,6 +125,17 @@
 本项目沿用原型 `57d6473` 中 `src/desk.mjs` 的临时文件替换保存方式，M2 的错误分类和指数退避改自该版本的 `src/policy.mjs`，M3 的 worktree、临时索引、补丁核对及参数数组命令执行参考其 `src/workspace.mjs`。M4 复用 Electron 隔离方式、加密本地设置、桌面布局/调色、几何图标及打包/测试经验。后台与 CLI 不依赖第三方 npm 模块，桌面和构建新增锁定 Electron、rcedit 依赖。后台、命令行与进程测试均在本仓库运行。[原型版权声明和 MIT 许可](LICENSES/xucheng-desk.txt) · [完整依赖说明](LICENSES/DEPENDENCIES.md)
 
 ## 已验证与待验证
+
+### 0.3.21 大批源码交接、读取保护和跨段重试（2027-01-01）
+
+从 `527e591` 接续。以下结果来自隔离 Git 工程、本机固定模型答复和实际运行的命令。报告、包和截图保存在本机。
+
+- **跨版恢复。** 0.3.20 正式 CLI 请求 9 份共 945,798 字节的源码，构建失败后，下一轮输入估算 380,974 token。首次交接和普通继续都停在 244,000 上限。0.3.21 在相同目标、工作树和预算下接手第 2 段，保留旧检查点及原报告，分批补完 10,818 行。第 4 轮修正第 9 个文件第 1201 行并重建。共 8 轮、8 段，4 份命令报告退出码 2、0、0、0。核对 10,800 笔应收 3,159,000 分，旧命令重放 0 次。[旧包](artifacts/audit-052-large-0.3.20.json) · [新版](artifacts/audit-052-large-0.3.21.json)
+- **文件保护。** 只读取材料时普通文件逐项反馈错误。编辑和命令仍先做整批预检。必要材料优先，超预算后仅缩短发送副本，保留项目规则、整文件摘要、实际行号和待补读范围。自动缩减后禁止用片段整写或删除，局部替换校验整文件摘要。仅有行号时，复核须补查原文。更短的重复摘录消耗停滞预算。[修复前](artifacts/audit-052-before.log) · [修复后](artifacts/audit-052-after.log) · [保护回归](artifacts/audit-052-safety-after.log)
+- **跨段重试。** 每段 1 轮、额外重试 1 次，分别交替调用工具和读源码、提前验收和读源码。旧版在两次相同失败后仍收到第 4 次请求，由测试服务主动叫停。新版在第 3 轮保存第 2 份失败报告并停止，手工继续后两例均在第 8 轮修复并完成。改变工作树、命令、诊断或输出时重新比较实际结果。[旧版](artifacts/audit-052-alternating-0.3.20.json) · [新版](artifacts/audit-052-alternating-0.3.21.json) · [重试回归](artifacts/audit-052-retry-after.log)
+- **原生和默认轮次。** 官方 Codex 0.180.0、本机模拟网关和固定 Responses 运行 8 轮、6 个原生线程，分布 2、1、2、1、1、1。输入估算峰值 15,990，上限 16,000。实现和复核从第 121 和 116 行补读，1001 克结算从 700 修正到 900 分，5 份命令报告和 20,004 项独立验算通过。另用默认上限跑了 104 轮，分布 100、2、2。第 101 轮接手第 100 轮失败构建，修正手续费后 1,980 笔合计 413,940 分。[原生](artifacts/audit-052-native-case-0.3.21.json) · [默认上限](artifacts/audit-052-default.json)
+- **交付。** `npm.cmd test` 运行 275 项全部通过。便携版桌面套件完成 57 次模拟请求，执行详情显示实际交接的 1–240 行、待补读范围和另一份文件的错误。重开后 390 像素 CSS 视口可查。启动器 5 个测试窗口均已关闭，重连使用同一后台。Windows x64 预览包未签名，核对 2,057 个便携文件、52 个应用文件和 79 个源码文件。[回归](artifacts/audit-052-tests.log) · [桌面](artifacts/audit-052-desktop-suite.log) · [宽屏](artifacts/desktop-0.3.21/source-ranges.png) · [窄屏](artifacts/desktop-0.3.21/source-ranges-narrow.png) · [启动器](artifacts/audit-052-launcher-desktop.json) · [包校验](artifacts/audit-052-release-final.json) · [双仓记录](artifacts/audit-052-final.json)
+- **待实测。** 回放 046 轮 9 份真实历史答复，解析成功。047 轮的指定服务请求仍是 1 次派发、0 回复、HTTP 403。052 轮新增真实请求 0 次。线上自主编码质量与费用待服务确认支持当前接入方式后验证。[历史回放](artifacts/audit-052-evidence-replay.json) · [冻结目标](artifacts/audit-052-readback.json) · [服务核对](artifacts/audit-052-provider-public.json)
 
 ### 0.3.20 同一文件内撤回或改写失败用例（2027-01-01）
 
@@ -1301,6 +1314,8 @@ node --test test/daemon.test.mjs 2>&1 | Tee-Object -FilePath .\artifacts\m1-proc
 项目环境脚本将临时目录、npm 缓存和默认数据目录分别指向 `scratch\tmp`、`scratch\npm-cache` 和 `data\`。M1 的进程与磁盘测试使用两步演示执行器，M2 的模拟服务覆盖跨会话与限流，M3 已运行真实代码验收命令。线上模型质量、机器并发能力和与 Hermes 的同条件对比仍待后续验证。
 
 ## 下一步可直接执行
+
+0.3.21 接手时先在项目根目录运行 `. ./scripts/project-env.ps1`，再核对 Git 和两个公开 main。可执行 `& ./artifacts/verify-0.3.21.ps1` 和 `node scratch/write-052-release.mjs --all-local` 核验本版。用 `node scratch/052-live.mjs --inspect` 离线核对指定目标。下一步对照 Hermes 与 DeepSeek Harness，在重复请求已缩减的文件时提供可用的补读范围，并验证重启或文件变化后按当前版本继续。[本机入口](artifacts/Open-Coding-0.3.21.cmd)
 
 0.3.20 接手先核对 Git 状态和两个公开 main，在项目根目录打开终端，运行 `. ./scripts/project-env.ps1`。用 `& ./artifacts/verify-0.3.20.ps1` 核对两个压缩包，`node scratch/write-051-release.mjs --cases-only` 校验本机案例。重放可用 `node scratch/051-native/native.mjs -recheck1`、`node scratch/051-plan/plan.mjs 0.3.20 -recheck1`、`node scratch/051-withdrawn-check.mjs 0.3.20 -recheck1`。重复运行请用新后缀保留原件。用 `node scratch/051-live.mjs --inspect` 离线核对 047 轮原目标。指定服务确认支持当前接入方式且私有网关空闲后，用 `node scratch/051-live.mjs --continue-checked` 接续真实任务，核对真实跨段工具调用、测试覆盖与费用。日常入口为 [Open-Coding-0.3.20.cmd](artifacts/Open-Coding-0.3.20.cmd)。
 

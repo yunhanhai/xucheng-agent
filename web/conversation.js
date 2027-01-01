@@ -219,6 +219,10 @@ function assistant(g, step, index, check) {
     if (step.input.plan?.task) details.push('本轮任务要求\n' + step.input.plan.task.description)
     if (context.noteCount) details.push('已收到 ' + context.noteCount + ' 条补充\n' + g.notes[context.noteCount - 1].text)
     if (context.rules.length) details.push('已读项目规则\n' + context.rules.join('、'))
+    for (const file of context.readIssues || []) {
+      if (file.error) details.push('读取失败 · ' + file.path + '\n' + file.error)
+      else details.push(`本轮因上下文上限省略 ${file.path} 第 ${file.nextStartLine}–${file.requestedEndLine} 行。`)
+    }
     if (context.toolCommands.length) details.push('本轮可用命令\n' + context.toolCommands.map(commandLabel).join('\n'))
     if (context.partial) details.push('本轮目录、检索、差异或任务成果只包含部分内容。')
   }

@@ -5,6 +5,7 @@ import { chatCompletion } from '../src/chat-completions.mjs'
 import { estimateTokens, fitContext } from '../src/context.mjs'
 import { codexTokenCount } from '../src/magpie.mjs'
 import { disposition } from '../src/model-policy.mjs'
+import { readVerdict } from '../src/quality-review.mjs'
 import { progress, reply, sampleKey, service } from './model-support.mjs'
 
 const system = { role: 'system', content: '按计划推进' }
@@ -540,6 +541,66 @@ test('完整子任务要求超过预算时明确停止，保留原输入供调�
   const resumed = fitContext(messages, 8192, ['已检查运费'])
   assert.deepEqual(resumed.messages, original)
   assert.equal(JSON.parse(resumed.messages.at(-1).content).plan.tasks[0].description, description)
+})
+
+test('源码合计超预算时按完整行交接，保留小文件、重复路径的区间、整文件摘要和报告', () => {
+  const line = 'const 价格 = "🧪"\t// C:\\报价\r\n'
+  const source = { path: 'src/price.mjs', text: line.repeat(360) + '// 末行', sha256: 'a'.repeat(64) }
+  const range = { ...source, startLine: 41, endLine: 340, totalLines: 361, text: line.repeat(300) }
+  const small = { path: 'main.mjs', sha256: 'b'.repeat(64), text: 'start()\n' }
+  const rules = { path: 'src/AGENTS.md', sha256: 'c'.repeat(64), text: '金额单位为分。\n'.repeat(18) }
+  const input = { title: '核对报价', notes: [{ text: '保持精度' }], criteria: '总额一致',
+    code: { contents: [source, small, range, rules], checks: [{ id: 'last', exitCode: 1, output: 'price mismatch' }] } }
+  const messages = [system, handoff(input)]
+  const before = structuredClone(messages)
+  const packed = fitContext(messages, 1600)
+  assert.ok(packed.tokens <= 1600)
+  assert.equal(packed.tokens, estimateTokens(packed.messages))
+  const sent = JSON.parse(packed.messages.at(-1).content)
+  const [whole, kept, excerpt, instructions] = sent.code.contents
+  for (const [file, start, end] of [[whole, 1, 361], [excerpt, 41, 340]]) {
+    assert.equal(file.truncated, true)
+    assert.equal(file.startLine, start)
+    assert.ok(file.endLine >= start && file.endLine < end)
+    assert.equal(file.nextStartLine, file.endLine + 1)
+    assert.equal(file.requestedEndLine, end)
+    assert.equal(file.totalLines, 361)
+    assert.equal(file.sha256, source.sha256)
+    assert.equal(file.text, line.repeat(file.nextStartLine - start))
+  }
+  assert.deepEqual(kept, small)
+  assert.deepEqual(instructions, rules)
+  assert.deepEqual(sent.notes, input.notes)
+  assert.equal(sent.criteria, input.criteria)
+  assert.equal(sent.code.checks[0].id, 'last')
+  assert.equal(sent.code.checks[0].exitCode, 1)
+  assert.deepEqual(messages, before)
+  assert.deepEqual(fitContext(messages, estimateTokens(messages)).messages, before)
+})
+
+test('源码首行放不下时标明待补读，复核只能引用实际送达的原文', () => {
+  const path = '价目.mjs'
+  const file = { path, sha256: 'd'.repeat(64), text: '测'.repeat(3000) + '\nsecond()\n' }
+  const changes = { files: [path], references: [], truncated: true, diff: '' }
+  const messages = [system, handoff({ code: { contents: [file], files: [] }, quality: { changes } })]
+  const sent = JSON.parse(fitContext(messages, 512).messages.at(-1).content)
+  assert.deepEqual(sent.code.contents[0], { ...file, text: null, truncated: true,
+    startLine: 1, endLine: 0, nextStartLine: 1, requestedEndLine: 2, totalLines: 2 })
+  const review = { verdict: 'pass', paths: [path], scenario: '查看第二行', expected: 'second()', actual: 'second()', impact: '调用正常' }
+  const check = input => readVerdict(JSON.stringify({ review }), progress('done', '核对价格', '通过'), [path],
+    { checkpoints: [], quality: { candidateStep: 0 } }, input)
+  assert.throws(() => check(sent), /变更原文/)
+  sent.code.contents = [{ ...file, text: 'second()\n', startLine: 2, endLine: 2, totalLines: 2 }]
+  assert.deepEqual(check(sent), review)
+})
+
+test('根目录和子目录的项目规则超预算时保留原文并停止派发', () => {
+  for (const path of ['AGENTS.md', 'src/Agents.md']) {
+    const rules = { path, text: '规则\n'.repeat(900), sha256: 'a'.repeat(64) }
+    const messages = [system, handoff({ code: { contents: [rules] } })]
+    assert.throws(() => fitContext(messages, 512), { code: 'CONTEXT_BUDGET' })
+    assert.deepEqual(JSON.parse(messages.at(-1).content).code.contents, [rules])
+  }
 })
 
 test('必要文件本身超出预算时等待人调整，避免无限换会话或截断后发送', () => {

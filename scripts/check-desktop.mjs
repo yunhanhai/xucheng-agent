@@ -49,6 +49,8 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   const task = '修复购物车总价计算错误'
   const followUp = '再补一个购买数量为 0 的测试。'
   const quickTask = '给购物车工具补上文件说明'
+  writeFileSync(join(repo, '价格示例.txt'), '购买 3 件，每件 25 元，合计 75 元。\n'.repeat(1200))
+  writeFileSync(join(repo, '订单明细.txt'), '历史订单\n'.repeat(12000))
   writeFileSync(join(repo, 'verify.mjs'), "import {existsSync,writeFileSync} from 'node:fs'; if(existsSync('hold.flag')) { writeFileSync('child.pid',String(process.pid)); setInterval(()=>{},1000) } else console.log('复验测试命令通过')\n")
   writeFileSync(join(repo, '.gitignore'), 'hold.flag\nchild.pid\n')
   commitProject(repo)
@@ -133,7 +135,10 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
       }
       if (input.title === quickTask) {
         assert.deepEqual(input.testCmd, ['git', 'diff', '--check', 'HEAD'])
-        if (!input.completedTurns) return reply(res, { ...progress('working', '查看文件'), search: 'function-not-present', readFiles: ['cart.mjs'] })
+        if (!input.completedTurns) return reply(res, { ...progress('working', '查看文件'), search: 'function-not-present',
+          readFiles: ['cart.mjs', '价格示例.txt', '订单明细.txt'] })
+        assert.equal(input.code.contents[1].truncated, true)
+        assert.match(input.code.contents[2].error, /128 KiB/)
         if (input.session.number === 2) return problem(res, 400, 'context_length_exceeded', '需要开启新会话')
         assert.equal(input.session.number, 3)
         assert.equal(input.recentErrors.at(-1).action, 'rotate')
@@ -733,7 +738,7 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
 
   await click('new')
   await until('新对话未沿用上个项目的命令', () => evaluate("!document.querySelector('#context').textContent && document.getElementById('project').textContent.includes('选择项目')"))
-  await click('options'); await fill({ project: repo, rounds: '1' })
+  await click('options'); await fill({ project: repo, rounds: '1', contextTokens: '6000' })
   await skipQualityReview()
   await capture('session-options')
   await submit()
@@ -766,6 +771,16 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   assert.ok(await evaluate("document.getElementById('part-2').textContent.includes('需要开启新会话')"))
   assert.ok(await evaluate("document.getElementById('part-1').innerText.includes('搜索「function-not-present」 · 0 处')"))
   assert.ok(await evaluate("document.querySelector('#part-3 .round-count').textContent.includes('1 / 1 轮')"))
+  const excerpt = result.checkpoints.at(-1).input.code.contents[1]
+  assert.ok(excerpt.endLine > 0 && excerpt.endLine < 1200)
+  await evaluate("document.querySelector('#part-3 .message-controls summary').click();true")
+  const details = await evaluate("document.getElementById('part-3').innerText")
+  assert.ok(details.includes(`价格示例.txt:1–${excerpt.endLine}（部分，共 1200 行）`))
+  assert.ok(details.includes(`省略 价格示例.txt 第 ${excerpt.nextStartLine}–1200 行`))
+  assert.match(details, /读取失败 · 订单明细\.txt/)
+  await evaluate("document.querySelector('#part-3 .message-controls details').scrollIntoView({block:'center'});true")
+  await capture('source-ranges')
+  await evaluate("document.querySelector('#part-3 .message-controls summary').click();true")
   await evaluate("document.querySelector('.handoff summary').focus();true")
   await enter()
   await until('按回车读取交接内容', () => evaluate("document.querySelector('.handoff[open]')?.innerText.includes('查看文件')"))
@@ -839,6 +854,10 @@ test('桌面对话、代码追问、关闭后续跑、文件审查、归档恢�
   assert.equal(await evaluate("document.getElementById('prompt').value"), '保留选段时的草稿')
   await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 760, deviceScaleFactor: 1, mobile: false })
   await until('窄屏折叠侧栏', () => evaluate("document.body.classList.contains('rail-hidden')"))
+  await evaluate("document.querySelector('#part-3 .message-controls details').open=true;document.querySelector('#part-3 .message-controls details').scrollIntoView({block:'center'});true")
+  assert.ok(await evaluate("main.scrollWidth <= main.clientWidth && document.getElementById('part-3').innerText.includes('读取失败 · 订单明细.txt')"))
+  await capture('source-ranges-narrow')
+  t.diagnostic(`跨段源码交接显示价格示例 1–${excerpt.endLine} 行、后续省略范围和订单明细读取错误，重开后窄屏可查`)
   await press('k', ctrl)
   assert.ok(await evaluate("document.querySelector('.board').inert && document.activeElement.id==='conversation-search'"))
   await cdp('Input.insertText', { text: '文件说明' })

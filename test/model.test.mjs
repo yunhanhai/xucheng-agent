@@ -723,6 +723,64 @@ test('停滞检查比较完整读取材料并兼容旧输入，无变化仍耗�
   }
 })
 
+test('缩减源码后重复整读，错误提示挤掉的行不重置停滞预算，换范围补读可以继续', () => {
+  const { goal } = plannedTurnFixture()
+  Object.assign(goal, { rounds: 1, contextTokens: 4500, retries: 1 })
+  const path = 'price.mjs'
+  const file = { path, sha256: 'a'.repeat(64), text: 'cost()\n'.repeat(5000) }
+  const result = progress('working', '核对报价')
+  const usage = { tokens: 4500, estimated: true, overhead: 0 }
+  const run = (target, source, request) => {
+    const input = beginTurn(target, {}, { contents: [source] }).handoff
+    completeTurn(target, result, input, { reads: [request] }, { usage })
+    return input.code.contents[0]
+  }
+  const first = run(goal, file, path)
+  assert.equal(first.truncated, true)
+  const moved = structuredClone(goal)
+  const next = { path, startLine: first.nextStartLine, endLine: first.nextStartLine + 10 }
+  run(moved, { ...file, ...next, totalLines: 5000, text: 'cost()\n'.repeat(11) }, next)
+  assert.equal(moved.state, 'running')
+  assert.equal(moved.checkpoints.length, 2)
+  run(goal, file, path)
+  assert.equal(goal.state, 'retry')
+  const smaller = run(goal, file, path)
+  assert.ok(smaller.endLine < first.endLine)
+  assert.equal(goal.state, 'blocked')
+  assert.equal(goal.checkpoints.length, 1)
+  assert.deepEqual(goal.errors.map(error => error.code), ['NO_PROGRESS', 'NO_PROGRESS'])
+})
+
+test('编程命令在读取、换段和存档后重复失败时累计次数，新的实际结果允许再次诊断', () => {
+  for (const purpose of ['tool', 'model']) {
+    const { goal, code } = plannedTurnFixture()
+    Object.assign(goal, { rounds: 1, retries: 1 })
+    const first = { id: 'first', purpose, argv: ['node', 'build.mjs'], passed: false, exitCode: 2, reason: null,
+      workspaceHash: 'initial', output: '✖ total (1.34ms)\nℹ duration_ms 9.28' }
+    const run = (target, check) => {
+      const input = beginTurn(target, {}, code).handoff
+      const result = progress('working', check ? '运行检查' : '读取诊断行')
+      completeTurn(target, result, input, { reads: check ? [] : ['total.mjs'], readChanged: true, check }, {})
+    }
+    run(goal, first)
+    run(goal)
+    const saved = JSON.stringify(goal)
+    for (const change of [{ output: '另一个错误' }, { workspaceHash: 'fixed' }, { exitCode: 3 },
+      { diagnostics: [{ line: 2 }] }, { argv: ['node', 'check.mjs'] }]) {
+      const restored = JSON.parse(saved)
+      run(restored, { ...first, ...change, id: 'second' })
+      assert.equal(restored.state, 'retry')
+      assert.equal(restored.failures, 1)
+    }
+    const restored = JSON.parse(saved)
+    run(restored, { ...first, id: 'second', output: first.output.replace('1.34', '2.4').replace('9.28', '11.4') })
+    assert.equal(restored.state, 'blocked')
+    assert.equal(restored.failures, 2)
+    assert.equal(restored.session.number, 3)
+    assert.deepEqual(restored.checkpoints.map(step => step.check?.id), ['first', undefined, 'second'])
+  }
+})
+
 test('重复命令的报告移入或移出目录页仍判停滞，翻页、报告错误和新增诊断可以推进', () => {
   const first = { id: 'first', purpose: 'model', passed: true, exitCode: 0, reason: null }
   const older = { ...first, id: 'older' }

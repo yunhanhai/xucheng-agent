@@ -197,9 +197,11 @@ async function modelTurn(id, signal, freshSearch) {
   }
   let check, prepared
   try {
-    prepared = await validateEdits(active, actions.edits)
-    // Resolve every requested path before performing any writes.
-    if (actions.reads.length) await codeContext({ ...active, readFiles: actions.reads, readChecks: [], listChecks: null })
+    prepared = await validateEdits(active, actions.edits, handoff.code.contents)
+    // Pure reads resolve individually on the next turn. Preflight the whole batch before side effects.
+    if (actions.reads.length && (actions.edits.length || command || actions.runTest)) {
+      await codeContext({ ...active, readFiles: actions.reads, readChecks: [], listChecks: null })
+    }
   } catch (error) {
     signal.throwIfAborted()
     if (current()) complete({ reads: [], error: error.message })
@@ -383,7 +385,8 @@ function desktopGoal(goal) {
       .map(file => {
         if (!file.startLine) return file.path
         if (file.startLine > file.endLine) return `${file.path}（共 ${file.totalLines} 行，所选范围为空）`
-        return `${file.path}:${file.startLine}–${file.endLine}`
+        const range = `${file.path}:${file.startLine}–${file.endLine}`
+        return file.truncated ? `${range}（部分，共 ${file.totalLines} 行）` : range
       })
     const input = { session, guard, lastRealTest: report(lastRealTest), lastCommand: report(lastCommand), plan: plan && { task: plan.task } }
     if (code?.checks?.length) input.code = { checks: code.checks.map(check => ({ ...report(check),
@@ -406,6 +409,9 @@ function desktopGoal(goal) {
         plan?.tasks?.some(task => task.summary != null || task.evidenceTruncated || hasMoreRecords(task)) ||
         plan?.previous?.some(task => task.summaryTruncated || hasMoreRecords(task)))
     }
+    const readIssues = code?.contents?.filter(file => file.error || file.truncated)
+      .map(({ path, error, nextStartLine, requestedEndLine }) => ({ path, error, nextStartLine, requestedEndLine }))
+    if (readIssues?.length) input.context.readIssues = readIssues
     if (step.input.quality) {
       const { stage, changes, failedTest } = step.input.quality
       input.quality = { stage }

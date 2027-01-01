@@ -42,6 +42,55 @@ async function submit(f, repo, title, ...args) {
     '--test', '["node","check.mjs"]', ...args)
 }
 
+test('源码合计超预算且同批有超大文件，纯读取逐项交接，按行补读后局部修改并验收', async t => {
+  const path = 'calc.mjs'
+  const body = '// 运费按分计算。\r\n'.repeat(2000) + 'export const answer = 0\r\n'
+  const f = await service(t, (res, { input }, n) => {
+    if (n === 1) return reply(res, { ...progress('working', '核对实现、说明和测试'), readFiles: ['large.txt', path, 'check.mjs'] })
+    const [first, file, check, rules] = input.code.contents
+    if (n === 2) {
+      assert.match(first.error, /128 KiB/)
+      assert.equal(first.text, null)
+      assert.equal(file.truncated, true)
+      assert.equal(file.sha256, hash(body))
+      assert.equal(file.totalLines, 2001)
+      assert.ok(file.text.endsWith('\r\n') && body.startsWith(file.text))
+      assert.match(check.text, /verified 42/)
+      assert.equal(rules.text, 'Keep the acceptance check intact.\n')
+      return reply(res, { ...progress('working', '补读末行和大文件首行'), readFiles: [
+        { path, startLine: file.totalLines, endLine: file.totalLines }, { path: first.path, startLine: 1, endLine: 1 }] })
+    }
+    assert.equal(n, 3)
+    assert.equal(first.text, 'export const answer = 0\r\n')
+    assert.equal(file.text, '说明\n')
+    reply(res, { ...progress('done', '修正答案', '已按分核算'), edits: [{ path, beforeSha256: first.sha256,
+      replacements: [{ before: 'answer = 0', after: 'answer = 42' }] }] })
+  })
+  const { repo } = project(f.home, { [path]: body, 'large.txt': '说明\n'.repeat(20000) })
+  const goal = await submit(f, repo, '核对并修正结果', '--rounds', '1', '--context-tokens', '6000', '--retries', '0')
+  const done = await f.state(goal.id, 'review')
+  assert.deepEqual(f.requests.map(call => call.input.session.number), [1, 2, 3])
+  assert.deepEqual(done.checkpoints[1].input, f.requests[1].input)
+  assert.deepEqual(done.errors, [])
+  assert.equal(done.lastRealTest.exitCode, 0)
+  assert.equal(readFileSync(join(done.workspace, path), 'utf8'), body.replace('answer = 0', 'answer = 42'))
+  assert.equal(readFileSync(join(repo, path), 'utf8'), body)
+})
+
+test('源码读取与写入或验收同轮时，任一预检失败都应在产生副作用前停止', async t => {
+  const f = await service(t, (res, { input }) => reply(res, { ...read('large.txt'),
+    ...(input.title === '写入' ? { edits: [edit('new.txt', null, 'write')] } : { runTest: true }) }))
+  const { repo } = project(f.home, { 'large.txt': 'x'.repeat(128 * 1024 + 1) })
+  for (const title of ['写入', '验收']) {
+    const goal = await submit(f, repo, title, '--retries', '0')
+    const blocked = await f.state(goal.id, 'blocked')
+    assert.match(blocked.errors.at(-1).message, /128 KiB/)
+    assert.deepEqual(blocked.readFiles, [])
+    assert.equal(blocked.lastRealTest, null)
+    assert.equal(existsSync(join(goal.workspace, 'new.txt')), false)
+  }
+})
+
 test('项目搜索按原文匹配并限制结果，排除忽略文件、二进制和超大文件', async t => {
   const f = fixture(t)
   const { repo } = project(f.home, { '.gitignore': 'ignored.txt\n' })

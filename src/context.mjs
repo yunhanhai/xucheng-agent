@@ -5,6 +5,55 @@ export function estimateTokens(messages) {
   return tokens
 }
 
+const jsonBytes = value => Buffer.byteLength(JSON.stringify(value))
+
+// Keep each read addressable even when its first complete line cannot fit.
+// Only ordinary, hashed source can be requested again. Project instructions are mandatory.
+function fitSources(contents, limit, measure) {
+  const pending = []
+  for (const [index, file] of contents.entries()) {
+    if (!file.text || !file.sha256 || /(^|\/)AGENTS\.md$/i.test(file.path)) continue
+    const lines = file.text.split('\n')
+    if (lines.at(-1) === '') lines.pop()
+    const startLine = file.startLine ?? 1
+    const marker = { ...file, text: null, startLine, endLine: startLine - 1, totalLines: file.totalLines ?? lines.length,
+      truncated: true, nextStartLine: startLine, requestedEndLine: file.endLine ?? lines.length }
+    const saved = jsonBytes(file) - jsonBytes(marker)
+    if (saved <= 0) continue
+    contents[index] = marker
+    pending.push({ index, file, lines, saved })
+  }
+
+  // Restore small files first, then share the remaining encoded bytes across the larger reads.
+  pending.sort((a, b) => a.saved - b.saved)
+  let available = (limit - measure()) * 3
+  for (const [position, { index, file, lines, saved }] of pending.entries()) {
+    if (available <= 0) break
+    const share = Math.floor(available / (pending.length - position))
+    if (saved <= share) {
+      contents[index] = file
+      available -= saved
+      continue
+    }
+    const marker = contents[index]
+    const bytes = jsonBytes(marker)
+    let low = 0, high = lines.length
+    while (high - low > 1) {
+      const count = Math.floor((low + high) / 2)
+      const nextStartLine = marker.startLine + count
+      // Every proper prefix ends with LF. Splitting on LF preserves the original CR in CRLF.
+      const excerpt = { ...marker, text: lines.slice(0, count).join('\n') + '\n', endLine: nextStartLine - 1, nextStartLine }
+      if (jsonBytes(excerpt) - bytes > share) high = count
+      else {
+        low = count
+        contents[index] = excerpt
+      }
+    }
+    available -= jsonBytes(contents[index]) - bytes
+  }
+  return measure()
+}
+
 export function fitContext(messages, limit, taskSummaries = []) {
   let tokens = estimateTokens(messages)
   if (tokens <= limit) return { messages, tokens }
@@ -143,6 +192,7 @@ export function fitContext(messages, limit, taskSummaries = []) {
     delete failure.removedLines
     tokens = measure()
   }
+  if (tokens > limit && input.code?.contents?.length) tokens = fitSources(input.code.contents, limit, measure)
   if (tokens > limit) {
     const message = `本轮必要输入估算为 ${tokens} 个 token，超过当前预算 ${limit}。请提高上下文上限后继续。`
     throw Object.assign(new Error(message), { code: 'CONTEXT_BUDGET' })

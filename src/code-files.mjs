@@ -249,13 +249,33 @@ function replaceFragments(source, edit) {
   return result
 }
 
-export async function validateEdits(goal, edits) {
+// A digest identifies the whole file even when the model saw only its prefix.
+// Keep that restriction across handoffs until the same revision is delivered in full.
+function needsFullRead(checkpoints = [], contents, path, sha256) {
+  const key = name => process.platform === 'win32' ? name.toLowerCase() : name
+  for (let index = checkpoints.length; index >= 0; index--) {
+    const files = index === checkpoints.length ? contents : checkpoints[index].input?.code?.contents
+    let partial = false
+    for (const file of files || []) {
+      if (file.sha256 !== sha256 || key(file.path) !== key(path)) continue
+      if (file.truncated) partial = true
+      else if (!file.startLine || file.startLine === 1 && file.endLine === file.totalLines) return false
+    }
+    if (partial) return true
+  }
+  return false
+}
+
+export async function validateEdits(goal, edits, contents) {
   const prepared = []
   let changed = false
   for (const edit of edits) {
     const { path, beforeSha256 } = edit
     const current = await readSource(goal.workspace, path, edit.replacements ? maxSource : maxFile)
     if (current.sha256 !== beforeSha256) throw new Error('文件内容已变化，请重新读取：' + path)
+    if (beforeSha256 && !edit.replacements && needsFullRead(goal.checkpoints, contents, path, beforeSha256)) {
+      throw new Error('上下文仅提供了部分源码，请用局部替换，整写或删除前需完整读取：' + path)
+    }
     const text = edit.replacements ? replaceFragments(current, edit) : edit.text
     if ((text === null ? null : digest(text)) !== beforeSha256) changed = true
     const ignored = await git(goal.workspace, ['check-ignore', '--', path])

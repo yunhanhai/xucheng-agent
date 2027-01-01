@@ -177,6 +177,32 @@ test('接力时读取失败仅标记受影响的文件，严格预检和根目�
   await assert.rejects(codeContext({ ...goal, readFiles: ['AGENTS.md'] }, config), /AGENTS\.md/)
 })
 
+test('自动缩减源码后，跨段拦截整写和删除，允许局部修改与重新整读后的写入', async t => {
+  const goal = repo(t)
+  const path = 'price.mjs'
+  const source = 'const price = 32\nexport { price }\n'
+  writeFileSync(join(goal.workspace, path), source)
+  const sha256 = digest(source)
+  const excerpt = { path, sha256, text: 'const price = 32\n', truncated: true, startLine: 1, endLine: 1,
+    nextStartLine: 2, requestedEndLine: 2, totalLines: 2 }
+  const write = { path, beforeSha256: sha256, text: 'const price = 42\n' }
+  const patch = { path, beforeSha256: sha256, replacements: [{ before: '32', after: '42' }] }
+  const checkpoint = contents => ({ input: { code: { contents } } })
+  for (const item of [excerpt, { ...excerpt, text: null, endLine: 0, nextStartLine: 1 }]) {
+    await assert.rejects(validateEdits(goal, [write], [item]), /局部替换/)
+    const remove = { ...write, path: process.platform === 'win32' ? 'PRICE.mjs' : path, text: null }
+    await assert.rejects(validateEdits(goal, [remove], [item]), /局部替换/)
+  }
+  goal.checkpoints = [checkpoint([excerpt]), checkpoint([])]
+  await assert.rejects(validateEdits(goal, [write]), /局部替换/)
+  assert.equal((await validateEdits(goal, [patch])).edits[0].text, source.replace('32', '42'))
+  const full = { path, sha256, text: source }
+  assert.equal((await validateEdits(goal, [write], [full])).changed, true)
+  goal.checkpoints.push(checkpoint([full]))
+  assert.equal((await validateEdits(goal, [write])).changed, true)
+  assert.equal(readFileSync(join(goal.workspace, path), 'utf8'), source)
+})
+
 test('局部补丁按修改前的原文定位，保护 BOM、换行和其他文件，拒绝歧义、重叠及过期修改', async t => {
   const goal = repo(t)
   const { workspace } = goal
